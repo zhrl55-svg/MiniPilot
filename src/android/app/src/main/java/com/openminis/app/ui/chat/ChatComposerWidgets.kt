@@ -421,7 +421,7 @@ internal fun ChatModeChip(
             .clip(RoundedCornerShape(10.dp))
             .background(ChatColors.inputIconBg)
             .border(
-                1.dp,
+                0.5.dp,
                 if (chatting) chatModeOrange else ChatColors.inputIconBorder,
                 RoundedCornerShape(10.dp),
             )
