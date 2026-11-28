@@ -379,6 +379,56 @@ object LocalCapabilityRegistry {
     fun action(capability: String, action: String): CapabilityAction? =
         capabilities[capability]?.action(action)
 
+    /**
+     * [T-low-risk-direct] 气泡/卡片上给用户看的动作名。
+     *
+     * 路由的 label 是英文（"Change system setting"），直接显示在中文界面里
+     * 很突兀。这里给出能力 + 动作的中文说法；翻不出来返回 null，调用方
+     * 退回原 label。
+     */
+    fun displayLabel(capability: String, action: String): String? {
+        val noun = when (capability) {
+            "settings" -> "系统设置"
+            "calendar" -> "日程"
+            "alarm" -> "闹钟"
+            "reminder" -> "提醒"
+            "note" -> "笔记"
+            "scheduled_task" -> "定时任务"
+            "media" -> "播放"
+            "contacts" -> "通讯录"
+            "weather" -> "天气"
+            "device" -> "设备"
+            "flashlight" -> "手电筒"
+            "volume" -> "音量"
+            "app_launch" -> "应用"
+            "amap_search" -> "周边搜索"
+            "shell_execute" -> "命令"
+            "file_read", "file_write", "file_edit" -> "文件"
+            "memory_write", "memory_get" -> "记忆"
+            else -> null
+        } ?: return null
+        val verb = when (action) {
+            "set" -> "修改"
+            "create" -> "新建"
+            "update" -> "修改"
+            "delete" -> "删除"
+            "cancel" -> "取消"
+            "run" -> "运行"
+            "write" -> "写入"
+            "edit" -> "修改"
+            "read" -> "读取"
+            "dial" -> "拨打"
+            "open" -> "打开"
+            "search" -> "搜索"
+            "play" -> "播放"
+            "pause" -> "暂停"
+            "next" -> "下一首"
+            "previous" -> "上一首"
+            else -> null
+        } ?: return null
+        return verb + noun
+    }
+
     fun isReadOnly(capability: String, action: String): Boolean =
         this.action(capability, action)?.readOnly ?: false
 

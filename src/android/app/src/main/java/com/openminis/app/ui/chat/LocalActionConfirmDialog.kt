@@ -87,7 +87,8 @@ fun LocalActionConfirmDialog(
         }
     }
 
-    val title = actionTitleZh(action.capability, action.action, action.title)
+    val title = com.openminis.app.assistant.routing.LocalCapabilityRegistry
+        .displayLabel(action.capability, action.action) ?: action.title
     val subtitle = action.summary
         .takeIf { it.isNotBlank() && it != action.title && !it.contains('/') }
         ?.take(80)
@@ -319,55 +320,6 @@ fun LocalActionConfirmDialog(
     }
 }
 
-/**
- * 路由标签是英文（"Change system setting"），直接给用户看很突兀。
- * 用能力/动作翻成中文；翻不出来才退回原标签。
- */
-private fun actionTitleZh(capability: String, action: String, fallback: String): String {
-    val noun = when (capability) {
-        "settings" -> "系统设置"
-        "calendar" -> "日程"
-        "alarm" -> "闹钟"
-        "reminder" -> "提醒"
-        "note" -> "笔记"
-        "scheduled_task" -> "定时任务"
-        "media" -> "播放"
-        "contacts" -> "通讯录"
-        "weather" -> "天气"
-        "device" -> "设备"
-        "flashlight" -> "手电筒"
-        "volume" -> "音量"
-        "app_launch" -> "应用"
-        "amap_search" -> "周边搜索"
-        "shell_execute" -> "命令"
-        "file_read" -> "文件"
-        "file_write" -> "文件"
-        "file_edit" -> "文件"
-        "memory_write" -> "记忆"
-        "memory_get" -> "记忆"
-        else -> null
-    } ?: return fallback
-    val verb = when (action) {
-        "set" -> "修改"
-        "create" -> "新建"
-        "update" -> "修改"
-        "delete" -> "删除"
-        "cancel" -> "取消"
-        "run" -> "运行"
-        "write" -> "写入"
-        "edit" -> "修改"
-        "read" -> "读取"
-        "dial" -> "拨打"
-        "open" -> "打开"
-        "search" -> "搜索"
-        "play" -> "播放"
-        "pause" -> "暂停"
-        "next" -> "切换到下一首"
-        "previous" -> "切换到上一首"
-        else -> null
-    } ?: return fallback
-    return verb + noun
-}
 
 /**
  * [T-android-approval-overlay] 根布局里的审批宿主。

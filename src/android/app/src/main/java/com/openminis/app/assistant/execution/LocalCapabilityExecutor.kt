@@ -195,7 +195,10 @@ class LocalCapabilityExecutor(private val context: Context) {
             output = result.output.trim(),
             success = success,
             toolName = decision.capability,
-            title = titleArgs.optString("tool_title").ifBlank { decision.route.label },
+            title = titleArgs.optString("tool_title").ifBlank {
+                com.openminis.app.assistant.routing.LocalCapabilityRegistry
+                    .displayLabel(decision.capability, decision.action) ?: decision.route.label
+            },
             answer = answer,
             spokenSummary = LocalSpokenSummary.forCapability(
                 capability = decision.capability,
