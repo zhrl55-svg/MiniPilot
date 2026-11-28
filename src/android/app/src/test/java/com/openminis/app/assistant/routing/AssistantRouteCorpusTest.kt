@@ -327,7 +327,6 @@ class AssistantRouteCorpusTest {
             "删除日程 项目评审",
             "取消提醒 会议",
             "删除笔记 3",
-            "把亮度调到50%",
             "打电话给张三",
             "运行命令 ls -la /var/minis",
         )
@@ -340,6 +339,9 @@ class AssistantRouteCorpusTest {
     @Test
     fun `everyday commands run without confirmation`() {
         val everyday = listOf(
+            // [T-low-risk-direct] 亮度这类可撤销的设置调整曾经列在「破坏性」里；
+            // 2026-11-28 起口径改为：确定性 + 可撤销 + 用户直接说的，不再弹卡。
+            "把亮度调到50%",
             "明天下午3点安排会议",
             "明天早上7点设个闹钟",
             "30分钟后提醒我开会",

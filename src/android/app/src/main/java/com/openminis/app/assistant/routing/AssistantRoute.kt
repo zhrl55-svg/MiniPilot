@@ -100,6 +100,14 @@ data class CapabilityAction(
     val readOnly: Boolean,
     val risk: CapabilityRisk = if (readOnly) CapabilityRisk.LOW else CapabilityRisk.MEDIUM,
     val slots: List<SlotSpec> = emptyList(),
+    /**
+     * 执行后能不能原样改回来。
+     *
+     * [T-low-risk-direct] 确认卡的判据是「不可撤销 + 高风险」，不是「写操作」：
+     * 「把亮度调到 40%」用户刚亲口说的、随手就能再调回去，再弹一次卡只是
+     * 摩擦。默认按读写推断（写=不可撤销），个别能力单独声明。
+     */
+    val reversible: Boolean = readOnly,
 ) {
     val requiredSlots: Set<String>
         get() = slots.filter { it.required }.mapTo(linkedSetOf()) { it.name }

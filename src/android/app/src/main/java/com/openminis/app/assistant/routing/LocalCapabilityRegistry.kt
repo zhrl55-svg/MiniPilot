@@ -19,7 +19,12 @@ object LocalCapabilityRegistry {
         readOnly: Boolean,
         risk: CapabilityRisk = if (readOnly) CapabilityRisk.LOW else CapabilityRisk.MEDIUM,
         vararg slots: SlotSpec,
-    ) = CapabilityAction(name, readOnly, risk, slots.toList())
+        /**
+         * [T-low-risk-direct] 覆盖默认的「写=不可撤销」。只有确实能原样改回来
+         * 的写操作才声明 true —— 亮度/旋转/勿扰/开关这类，执行完随时能调回。
+         */
+        reversible: Boolean? = null,
+    ) = CapabilityAction(name, readOnly, risk, slots.toList(), reversible ?: readOnly)
 
     private val capabilities: Map<String, LocalCapability> = listOf(
         LocalCapability(
@@ -228,9 +233,14 @@ object LocalCapabilityRegistry {
             "settings", "System settings",
             mapOf(
                 "open" to action("open", true, slots = arrayOf(slot("target", SlotType.ENUM))),
+                // [T-low-risk-direct] 改亮度/旋转/勿扰/开关都是可撤销的设置调整：
+                // 用户说一句、随手能改回去，不该再拦一张确认卡（真机反馈：
+                // 「亮度调到 40%」弹卡，用户觉得比操作本身还费事）。
+                // 语义仍是 HIGH（会改系统状态），但 reversible 让确认卡放行。
                 "set" to action(
                     "set", false, CapabilityRisk.HIGH,
                     slot("target", SlotType.ENUM), slot("value", SlotType.TEXT),
+                    reversible = true,
                 ),
             ),
         ),

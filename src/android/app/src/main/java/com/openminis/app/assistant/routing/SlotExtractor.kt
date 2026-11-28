@@ -286,8 +286,16 @@ class SlotExtractor(
         }
         if (target != null) args.put("target", target)
         val value = when (target) {
+            // [T-low-risk-direct] 「调到最高/最低」是确定性指令，不该因为抽不出
+            // 数字就落到云端再失败一次。100 = 全亮；最低给 10 而不是 0 ——
+            // 0 会把屏幕压到接近全黑，用户当场就看不见了。
             "brightness" -> Regex("""(?:亮度|brightness).{0,8}?(\d{1,3})\s*%?""")
                 .find(text)?.groupValues?.get(1)
+                ?: when {
+                    text.contains("最高") || text.contains("最亮") || text.contains("最大") -> "100"
+                    text.contains("最低") || text.contains("最暗") || text.contains("最小") -> "10"
+                    else -> null
+                }
             "screen_timeout" -> Regex("""(\d{1,4})\s*(秒|分钟|minute|second)""")
                 .find(text)?.let { m ->
                     val n = m.groupValues[1].toInt()

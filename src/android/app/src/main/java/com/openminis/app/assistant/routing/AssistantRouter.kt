@@ -101,13 +101,18 @@ class AssistantRouter(
         // 变得又慢又啰嗦，比它做的事还费事。
         //
         // 现在按破坏性分级：CapabilityRisk.HIGH（删除、取消、覆盖文件、
-        // 改系统设置、拨号、跑命令）仍然确认；其余（创建日程、提醒、笔记、
-        // 定时任务、播放控制）直接执行。ALWAYS 仍然强制确认，NEVER 则
-        // 连破坏性操作也不问 —— 用户自己设的开关。
+        // 拨号、跑命令）仍然确认；其余（创建日程、提醒、笔记、定时任务、
+        // 播放控制）直接执行。ALWAYS 仍然强制确认，NEVER 则连破坏性操作也
+        // 不问 —— 用户自己设的开关。
+        //
+        // [T-low-risk-direct] 再加一条：**可撤销**的 HIGH 也直接执行。
+        // 「把亮度调到 40%」会改系统状态，但用户刚亲口说的、随手能改回，
+        // 确认卡在这里只是摩擦（真机反馈：弹卡比调亮度本身还费事）。
+        // 删除/覆盖/拨号/跑命令没有这条豁免 —— 它们改不回来。
         val needsConfirmation = when (best.route.confirm) {
             ConfirmMode.ALWAYS -> true
             ConfirmMode.NEVER -> false
-            ConfirmMode.WRITE -> highRisk
+            ConfirmMode.WRITE -> highRisk && !action.reversible
         }
 
         // 「句子里出现『天气』两个字」不等于「用户要查天气」。
