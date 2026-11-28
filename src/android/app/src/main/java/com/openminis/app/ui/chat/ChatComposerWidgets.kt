@@ -400,6 +400,9 @@ internal fun InputCircleButton(
  * 闲聊用 primary 淡底 + primary 文字，一眼能看出当前模式。点击即切换，
  * 语音口令切换时由 ChatViewModel.chatMode 同步刷新。
  */
+/** 闲聊态强调色：与「已中断」横幅同一个橙。 */
+private val chatModeOrange = Color(0xFFFF9500)
+
 @Composable
 internal fun ChatModeChip(
     mode: com.openminis.app.data.model.ChatMode,
@@ -410,17 +413,16 @@ internal fun ChatModeChip(
         text = if (chatting) "闲聊" else "助手",
         fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
-        // [T-chat-mode-chip] 闲聊态：描边用卡片边框色（ChatColors.separator，
-        // 就是弹出卡片的那一条描边），文字用同色系的实色 —— separator 本身
-        // 带透明度，直接当字色会看不清。
-        color = if (chatting) MaterialTheme.colorScheme.onSurface
+        // [T-chat-mode-chip] 闲聊态：文字与描边都用橙色（和「已中断」
+        // 横幅同一个 iOS systemOrange），助手态保持中性灰。
+        color = if (chatting) chatModeOrange
         else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .background(ChatColors.inputIconBg)
             .border(
                 1.dp,
-                if (chatting) ChatColors.separator else ChatColors.inputIconBorder,
+                if (chatting) chatModeOrange else ChatColors.inputIconBorder,
                 RoundedCornerShape(10.dp),
             )
             .clickable(onClick = onClick)
