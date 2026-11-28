@@ -410,10 +410,10 @@ internal fun ChatModeChip(
         text = if (chatting) "闲聊" else "助手",
         fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
-        // [T-chat-mode-chip] 闲聊态的字色与描边统一用卡片边框色
-        // （ChatColors.separator，就是审批/停止那些弹出卡片用的描边）：
-        // 不再用主色金，和弹卡视觉一致。
-        color = if (chatting) ChatColors.separator
+        // [T-chat-mode-chip] 闲聊态：描边用卡片边框色（ChatColors.separator，
+        // 就是弹出卡片的那一条描边），文字用同色系的实色 —— separator 本身
+        // 带透明度，直接当字色会看不清。
+        color = if (chatting) MaterialTheme.colorScheme.onSurface
         else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
