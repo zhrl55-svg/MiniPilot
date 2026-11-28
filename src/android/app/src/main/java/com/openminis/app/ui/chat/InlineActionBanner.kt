@@ -63,6 +63,8 @@ fun InlineActionBanner(
     actions: List<InlineBannerAction>,
     modifier: Modifier = Modifier,
     subtitleMaxLines: Int = 2,
+    /** 覆盖标题字号；null = 主题 titleSmall。 */
+    titleSize: androidx.compose.ui.unit.TextUnit? = null,
 ) {
     val shape = RoundedCornerShape(18.dp)
     Surface(
@@ -94,6 +96,7 @@ fun InlineActionBanner(
                         color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.SemiBold,
                         style = MaterialTheme.typography.titleSmall,
+                        fontSize = titleSize ?: androidx.compose.ui.unit.TextUnit.Unspecified,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

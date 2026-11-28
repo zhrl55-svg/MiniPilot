@@ -1034,6 +1034,8 @@ internal fun ResumeBanner(onResume: () -> Unit) {
         } else {
             stringResource(R.string.resume_banner_title)
         },
+        // 用户口径：这条卡片字号比默认小 2 号。
+        titleSize = 12.sp,
         actions = listOf(
             InlineBannerAction(
                 label = stringResource(R.string.resume_action),
