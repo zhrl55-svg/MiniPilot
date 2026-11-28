@@ -66,6 +66,13 @@ fun LocalActionApprovalHost(modifier: Modifier = Modifier) {
     val subtitle = action.summary
         .takeIf { it.isNotBlank() && it != action.title && !it.contains('/') }
         ?.take(80)
+        ?: stringResource(
+            if (destructive) {
+                R.string.assistant_local_action_destructive_hint
+            } else {
+                R.string.assistant_local_action_reversible_hint
+            },
+        )
     val total = action.timeoutSeconds.coerceAtLeast(1)
 
     InlineActionBanner(
