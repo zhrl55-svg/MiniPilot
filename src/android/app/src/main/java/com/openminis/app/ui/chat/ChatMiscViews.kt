@@ -1034,7 +1034,8 @@ internal fun ResumeBanner(onResume: () -> Unit) {
         } else {
             stringResource(R.string.resume_banner_title)
         },
-        // 用户口径：这条卡片字号比默认小 2 号。
+        // 用户口径：这条卡片一句话就够 —— 单行模式、字号比默认小 2 号。
+        compact = true,
         titleSize = 12.sp,
         actions = listOf(
             InlineBannerAction(

@@ -65,8 +65,82 @@ fun InlineActionBanner(
     subtitleMaxLines: Int = 2,
     /** 覆盖标题字号；null = 主题 titleSmall。 */
     titleSize: androidx.compose.ui.unit.TextUnit? = null,
+    /**
+     * 单行模式：图标 + 标题 + 按钮挤在一行，没有副标题/进度/页脚。
+     * 给「已中断 - 点击继续」这种一句话提醒用。
+     */
+    compact: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(if (compact) 12.dp else 18.dp)
+    if (compact) {
+        Surface(
+            shape = shape,
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            shadowElevation = 4.dp,
+            modifier = modifier
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .border(1.dp, tint.copy(alpha = 0.32f), shape),
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(tint.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
+                }
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    text = title,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = titleSize ?: 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.size(6.dp))
+                actions.forEachIndexed { index, action ->
+                    if (index > 0) Spacer(Modifier.size(6.dp))
+                    if (action.primary) {
+                        Button(
+                            onClick = action.onClick,
+                            shape = RoundedCornerShape(9.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (action.destructive) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    tint
+                                },
+                                contentColor = if (action.destructive) {
+                                    MaterialTheme.colorScheme.onError
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                            ),
+                        ) {
+                            Text(action.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        TextButton(onClick = action.onClick, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text(action.label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Surface(
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
