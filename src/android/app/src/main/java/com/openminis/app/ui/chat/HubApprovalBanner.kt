@@ -36,10 +36,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openminis.app.R
 import com.openminis.app.agent.userask.PendingAsk
 import com.openminis.app.agent.userask.UserAskAnswer
 import com.openminis.app.agent.userask.UserAskCenter
@@ -91,93 +93,26 @@ private fun HubApprovalBannerCard(
     options: List<String>,
     onOption: (Int) -> Unit,
 ) {
-    val danger = MaterialTheme.colorScheme.error
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 8.dp,
-        shadowElevation = 8.dp,
-        modifier = Modifier
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-            .widthIn(max = 520.dp)
-            .fillMaxWidth()
-            .border(
-                width = 1.dp,
-                color = danger.copy(alpha = 0.35f),
-                shape = RoundedCornerShape(18.dp),
-            ),
-    ) {
-        Column(Modifier.padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 8.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(danger.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Filled.Warning,
-                        contentDescription = null,
-                        tint = danger,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-                Spacer(Modifier.size(12.dp))
-                Column(Modifier.weight(1f).padding(top = 2.dp)) {
-                    if (header.isNotEmpty()) {
-                        Text(
-                            header,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.size(3.dp))
-                    }
-                    Text(
-                        body,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                        lineHeight = 17.sp,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Spacer(Modifier.size(10.dp))
-            Row(
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                options.forEachIndexed { index, label ->
-                    val refusing = label.contains("拒绝") ||
-                        label.contains("reject", ignoreCase = true) ||
-                        label.contains("deny", ignoreCase = true)
-                    if (index > 0) Spacer(Modifier.size(6.dp))
-                    if (refusing) {
-                        TextButton(onClick = { onOption(index) }) {
-                            Text(label, color = danger, fontWeight = FontWeight.Medium)
-                        }
-                    } else {
-                        Button(
-                            onClick = { onOption(index) },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                        ) {
-                            Text(label, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // [T-inline-banner] 与本地审批、「已中断」共用同一条式横幅：不再是一整块
+    // 纯红背景，改为卡片 + 红色图标徽章，「允许」实心、「拒绝」文字。
+    InlineActionBanner(
+        icon = Icons.Filled.Warning,
+        tint = MaterialTheme.colorScheme.error,
+        title = header.ifBlank { stringResource(R.string.local_action_notif_title) },
+        subtitle = body,
+        actions = options.mapIndexed { index, label ->
+            val refusing = label.contains("拒绝") ||
+                label.contains("reject", ignoreCase = true) ||
+                label.contains("deny", ignoreCase = true)
+            InlineBannerAction(
+                label = label,
+                onClick = { onOption(index) },
+                primary = !refusing,
+                destructive = refusing,
+            )
+        },
+        modifier = Modifier,
+    )
 }
 
 /**

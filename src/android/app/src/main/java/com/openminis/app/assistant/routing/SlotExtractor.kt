@@ -893,7 +893,11 @@ class SlotExtractor(
                 }
             }
         }
-        return if (key.isBlank()) route.label else "${route.label}: ${key.replace(Regex("\\s+"), " ").take(32)}"
+        // [T-low-risk-direct] 气泡标题给中文：路由 label 是英文（"Change system
+        // setting"），直接显示在中文界面里很突兀。翻不出来才用原 label。
+        val label = LocalCapabilityRegistry.displayLabel(route.capability, route.action)
+            ?: route.label
+        return if (key.isBlank()) label else "$label: ${key.replace(Regex("\\s+"), " ").take(32)}"
     }
 
     private fun summaryFor(route: AssistantRoute, args: JSONObject): String {

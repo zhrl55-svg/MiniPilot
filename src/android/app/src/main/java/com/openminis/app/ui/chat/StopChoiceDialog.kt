@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -120,96 +122,49 @@ private fun StopActionSheet(
     onDismiss: () -> Unit,
     actions: List<SheetAction>,
 ) {
-    // [T-stop-sheet-polish] 跟随应用主题，而不是硬编码 iOS 色：卡片用
-    // surface + 描边，动作按「安全/破坏」分色，标题加粗一档，按钮加高到
-    // 56dp（原来 19sp 的居中文字贴在底部，安卓上显得又松又旧）。
-    val card = MaterialTheme.colorScheme.surface
-    val accent = MaterialTheme.colorScheme.primary
-    val red = MaterialTheme.colorScheme.error
-    val hairline = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-    val shape = RoundedCornerShape(14.dp)
+    // [T-inline-banner] 与审批、「已中断」统一成一条式横幅：不再用 iOS 底部
+    // 动作表，横幅贴在顶部，点外面或「取消」都会退出。仍然保持模态（停止
+    // 必须是一个明确的选择），只是画法统一。
     val noRipple = remember { MutableInteractionSource() }
-
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        // Full-window so the sheet can sit at the bottom; a tap above it
-        // dismisses, as outside an iOS action sheet.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(interactionSource = noRipple, indication = null, onClick = onDismiss),
-            contentAlignment = Alignment.BottomCenter,
+            contentAlignment = Alignment.TopCenter,
         ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 480.dp)
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 8.dp)
-                    // Taps on the sheet itself do not dismiss it.
-                    .clickable(interactionSource = noRipple, indication = null, onClick = {}),
-            ) {
-                // [T-stop-sheet-fits] In landscape or at a large font scale the
-                // sheet can be taller than the window. Cancel is measured first
-                // (this card is weighted, not filling), and inside the card the
-                // buttons come before the title and message, which scroll in
-                // what is left - as the platform alert dialog does. Before,
-                // the bottom buttons laid out past the window edge.
-                Column(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .fillMaxWidth()
-                        .clip(shape)
-                        .background(card)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), shape),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .fillMaxWidth()
-                            .verticalScroll(androidx.compose.foundation.rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            text = title,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center,
+            InlineActionBanner(
+                icon = Icons.Filled.Close,
+                tint = MaterialTheme.colorScheme.primary,
+                title = title,
+                subtitle = message,
+                actions = buildList {
+                    actions.forEach { action ->
+                        add(
+                            InlineBannerAction(
+                                label = action.label,
+                                onClick = action.onClick,
+                                primary = !action.destructive,
+                                destructive = action.destructive,
+                            ),
                         )
-                        if (message.isNotEmpty()) {
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = message,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
                     }
-                    for (action in actions) {
-                        Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
-                        SheetButton(action.label, if (action.destructive) red else accent, FontWeight.Normal) {
-                            action.onClick()
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(shape)
-                        .background(card)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), shape),
-                ) {
-                    SheetButton(stringResource(R.string.cancel), accent, FontWeight.SemiBold, onDismiss)
-                }
-            }
+                    add(
+                        InlineBannerAction(
+                            label = stringResource(R.string.cancel),
+                            onClick = onDismiss,
+                        ),
+                    )
+                },
+                subtitleMaxLines = 5,
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(top = 8.dp)
+                    .clickable(interactionSource = noRipple, indication = null) {},
+            )
         }
     }
 }

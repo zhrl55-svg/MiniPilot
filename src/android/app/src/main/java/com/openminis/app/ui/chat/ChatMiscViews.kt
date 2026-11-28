@@ -1025,59 +1025,24 @@ internal fun ResumeBanner(onResume: () -> Unit) {
     // the first tap only armed the warning and a second tap was required; that
     // extra confirm was friction on an already-explicit gesture.)
     val showCrashWarning = com.openminis.app.diagnostics.LaunchCycleBeacon.lastCycleWasCrash
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(orange.copy(alpha = 0.10f))
-            .border(1.dp, orange.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
-            .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(24.dp)
-                .clip(CircleShape)
-                .background(orange.copy(alpha = 0.18f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Default.PlayArrow,
-                contentDescription = null,
-                tint = orange,
-                modifier = Modifier.size(14.dp),
-            )
-        }
-        Spacer(modifier = Modifier.width(10.dp))
-        Text(
-            text = if (showCrashWarning) {
-                stringResource(R.string.chat_resume_crash_warning)
-            } else {
-                stringResource(R.string.resume_banner_title)
-            },
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-            color = if (showCrashWarning) MaterialTheme.colorScheme.error else ChatColors.secondaryText,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .background(orange)
-                .clickable(onClick = { onResume() })
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.resume_action),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-            )
-        }
-    }
+    // [T-inline-banner] 与审批、远程审批同一条式横幅：图标 + 标题 + 一个主按钮。
+    InlineActionBanner(
+        icon = Icons.Default.PlayArrow,
+        tint = if (showCrashWarning) MaterialTheme.colorScheme.error else orange,
+        title = if (showCrashWarning) {
+            stringResource(R.string.chat_resume_crash_warning)
+        } else {
+            stringResource(R.string.resume_banner_title)
+        },
+        actions = listOf(
+            InlineBannerAction(
+                label = stringResource(R.string.resume_action),
+                onClick = onResume,
+                primary = true,
+                destructive = showCrashWarning,
+            ),
+        ),
+    )
 }
 
 /// Floating "send arrow + Release to send capsule" hint shown while the

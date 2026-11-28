@@ -636,13 +636,14 @@ class MainActivity : ComponentActivity() {
                 // [T-hub-approval-banner] The slot below holds the remote
                 // approval banner: it shares the same column, so the two
                 // never cover each other.
+                // [T-inline-banner] 三条提醒（网络、远程审批、本地审批）排在同一列，
+                // 统一成一条式横幅：谁先来谁在上，互相不遮挡。
                 com.openminis.app.ui.settings.NetworkAlertBannerHost(navController) {
                     com.openminis.app.ui.chat.HubApprovalBanner()
+                    // [T-android-approval-overlay] 本地写操作的审批：根级渲染，
+                    // 用户在任何页面都能看到并回答。
+                    com.openminis.app.ui.chat.LocalActionApprovalHost()
                 }
-
-                // [T-android-approval-overlay] 本地写操作的审批卡：根级渲染，
-                // 用户在任何页面都能看到并回答，而不是只在发起它的那个聊天里。
-                com.openminis.app.ui.chat.LocalActionApprovalHost()
             }
         }
     }
