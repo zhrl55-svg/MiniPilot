@@ -458,6 +458,8 @@
     <string name="assistant_local_action_message">%1$s\n\n%2$s\n\nThis action runs on this phone. If it fails after execution starts, it will not be retried automatically.</string>
     <string name="assistant_local_action_confirm">Run</string>
     <string name="assistant_local_action_choices">Multiple calendar events match. Choose the one to use:</string>
+    <string name="assistant_local_action_reversible_hint">You can change it back at any time.</string>
+    <string name="assistant_local_action_destructive_hint">This cannot be undone. It runs as soon as you confirm.</string>
     <string name="assistant_voice_confirm_prompt">Confirm %1$s? Say "confirm" or "cancel".</string>
     <string name="assistant_voice_confirm_retry">I didn\'t catch that. Say "confirm" or "cancel".</string>
     <string name="assistant_voice_confirm_choices">Multiple results match. Please choose on screen.</string>

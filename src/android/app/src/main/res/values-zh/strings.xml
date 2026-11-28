@@ -417,6 +417,8 @@
     <string name="assistant_local_action_message">%1$s\n\n%2$s\n\n此操作将在这台手机上执行；开始后如果失败，不会自动重试。</string>
     <string name="assistant_local_action_confirm">执行</string>
     <string name="assistant_local_action_choices">找到多个匹配的日程，请选择要操作的一个：</string>
+    <string name="assistant_local_action_reversible_hint">执行后可以随时改回。</string>
+    <string name="assistant_local_action_destructive_hint">此操作不可撤销，确认后立即执行。</string>
     <string name="assistant_voice_confirm_prompt">要%1$s吗？请说“确认”或“取消”。</string>
     <string name="assistant_voice_confirm_retry">没听清，请再说一次“确认”或“取消”。</string>
     <string name="assistant_voice_confirm_choices">匹配到多个结果，请在屏幕上选择。</string>

@@ -5,17 +5,24 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -27,10 +34,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.openminis.app.agent.userask.PendingAsk
 import com.openminis.app.agent.userask.UserAskAnswer
 import com.openminis.app.agent.userask.UserAskCenter
@@ -82,51 +91,88 @@ private fun HubApprovalBannerCard(
     options: List<String>,
     onOption: (Int) -> Unit,
 ) {
+    val danger = MaterialTheme.colorScheme.error
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xF2E53935),
-        shadowElevation = 6.dp,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 8.dp,
+        shadowElevation = 8.dp,
         modifier = Modifier
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .widthIn(max = 480.dp)
-            .fillMaxWidth(),
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .widthIn(max = 520.dp)
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                color = danger.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(18.dp),
+            ),
     ) {
-        Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp)) {
+        Column(Modifier.padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 8.dp)) {
             Row(verticalAlignment = Alignment.Top) {
-                Icon(
-                    Icons.Filled.Warning,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.size(10.dp))
-                Column(Modifier.weight(1f)) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(danger.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.Warning,
+                        contentDescription = null,
+                        tint = danger,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                Spacer(Modifier.size(12.dp))
+                Column(Modifier.weight(1f).padding(top = 2.dp)) {
                     if (header.isNotEmpty()) {
                         Text(
                             header,
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        Spacer(Modifier.size(3.dp))
                     }
                     Text(
                         body,
-                        color = Color.White.copy(alpha = 0.92f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 17.sp,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
+            Spacer(Modifier.size(10.dp))
             Row(
                 horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 options.forEachIndexed { index, label ->
-                    TextButton(onClick = { onOption(index) }) {
-                        Text(label, color = Color.White)
+                    val refusing = label.contains("拒绝") ||
+                        label.contains("reject", ignoreCase = true) ||
+                        label.contains("deny", ignoreCase = true)
+                    if (index > 0) Spacer(Modifier.size(6.dp))
+                    if (refusing) {
+                        TextButton(onClick = { onOption(index) }) {
+                            Text(label, color = danger, fontWeight = FontWeight.Medium)
+                        }
+                    } else {
+                        Button(
+                            onClick = { onOption(index) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                        ) {
+                            Text(label, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }

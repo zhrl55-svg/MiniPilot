@@ -1,6 +1,7 @@
 package com.openminis.app.ui.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -11,11 +12,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -118,13 +120,13 @@ private fun StopActionSheet(
     onDismiss: () -> Unit,
     actions: List<SheetAction>,
 ) {
-    val dark = ChatColors.isDark
-    // iOS system colours for an action sheet: the grouped card, the tint and
-    // the destructive red, in each appearance.
-    val card = if (dark) Color(0xFF2C2C2E) else Color(0xFFF9F9F9)
-    val accent = if (dark) Color(0xFF0A84FF) else Color(0xFF007AFF)
-    val red = if (dark) Color(0xFFFF453A) else Color(0xFFFF3B30)
-    val hairline = ChatColors.separator
+    // [T-stop-sheet-polish] 跟随应用主题，而不是硬编码 iOS 色：卡片用
+    // surface + 描边，动作按「安全/破坏」分色，标题加粗一档，按钮加高到
+    // 56dp（原来 19sp 的居中文字贴在底部，安卓上显得又松又旧）。
+    val card = MaterialTheme.colorScheme.surface
+    val accent = MaterialTheme.colorScheme.primary
+    val red = MaterialTheme.colorScheme.error
+    val hairline = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     val shape = RoundedCornerShape(14.dp)
     val noRipple = remember { MutableInteractionSource() }
 
@@ -161,7 +163,8 @@ private fun StopActionSheet(
                         .weight(1f, fill = false)
                         .fillMaxWidth()
                         .clip(shape)
-                        .background(card),
+                        .background(card)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), shape),
                 ) {
                     Column(
                         modifier = Modifier
@@ -173,18 +176,18 @@ private fun StopActionSheet(
                     ) {
                         Text(
                             text = title,
-                            fontSize = 13.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = ChatColors.secondaryText,
+                            color = MaterialTheme.colorScheme.onSurface,
                             textAlign = TextAlign.Center,
                         )
                         if (message.isNotEmpty()) {
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(8.dp))
                             Text(
                                 text = message,
                                 fontSize = 13.sp,
-                                lineHeight = 17.sp,
-                                color = ChatColors.secondaryText,
+                                lineHeight = 19.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )
                         }
@@ -197,7 +200,13 @@ private fun StopActionSheet(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Box(modifier = Modifier.fillMaxWidth().clip(shape).background(card)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(card)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), shape),
+                ) {
                     SheetButton(stringResource(R.string.cancel), accent, FontWeight.SemiBold, onDismiss)
                 }
             }
@@ -210,14 +219,14 @@ private fun SheetButton(label: String, color: Color, weight: FontWeight, onClick
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .heightIn(min = 54.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            fontSize = 19.sp,
+            fontSize = 17.sp,
             fontWeight = weight,
             color = color,
             textAlign = TextAlign.Center,
