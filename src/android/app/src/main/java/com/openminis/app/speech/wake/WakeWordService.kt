@@ -1675,6 +1675,13 @@ class WakeWordService : Service() {
                 VoiceWakeState.trace(this, "聆听上限到点，回到待命")
                 sleepConversation()
             }
+            conversationState == ConversationState.LISTENING &&
+                VoiceOutputState.isSpeaking.value -> {
+                // [T-wake-listen-after-speech] Something is being spoken over
+                // the window (a late announce, a streamed sentence): the user
+                // cannot answer yet, so the sleep window must not run out.
+                conversationDeadline = maxOf(conversationDeadline, now + conversationWindowMs)
+            }
             conversationState == ConversationState.LISTENING && now > conversationDeadline -> {
                 // A segment may have been cut and handed to the recogniser
                 // just before the clock ran out. Let that transcription
@@ -2171,6 +2178,31 @@ class WakeWordService : Service() {
      *   end there.
      */
     private fun resumeListening(renewWindow: Boolean) {
+        if (conversationState != ConversationState.REPLYING) return
+        // [T-wake-listen-after-speech] Never enter LISTENING while audio is
+        // still audible. Before, a race (announce/stream hand-off) could flip
+        // the state mid-playback: the composer then showed the listening
+        // border and the voice-sleep window started counting under a reply
+        // that was still being spoken — "听 5 秒就睡了，其实还在念".
+        if (VoiceOutputState.isSpeaking.value) {
+            scope.launch {
+                val limit = SystemClock.elapsedRealtime() + 60_000L
+                while (VoiceOutputState.isSpeaking.value &&
+                    SystemClock.elapsedRealtime() < limit &&
+                    conversationState == ConversationState.REPLYING
+                ) {
+                    delay(100)
+                }
+                if (conversationState != ConversationState.REPLYING) return@launch
+                enterListening(renewWindow)
+            }
+            return
+        }
+        enterListening(renewWindow)
+    }
+
+    /** [T-wake-listen-after-speech] The actual state flip, once audio is silent. */
+    private fun enterListening(renewWindow: Boolean) {
         if (conversationState != ConversationState.REPLYING) return
         conversationState = ConversationState.LISTENING
         // A reply ends the previous listening phase: the hard cap and the
