@@ -7534,6 +7534,9 @@ class ChatViewModel(
         // the old model's failure.
         lastTurnWasCancelled = true
         streamJob?.cancel()
+        // [T-android-tts-stream-replies] Stop speaking immediately and drop
+        // queued sentences — a stop must not finish reading the queue.
+        stopReplyReader()
         _isStreaming.value = false
         // The countdown text ("… — retrying (2/3)…") names the old model and
         // is the ghost the user actually sees. It is owned by the ladder we
@@ -11245,6 +11248,63 @@ class ChatViewModel(
     private var localActionDeferred: CompletableDeferred<LocalConfirmationResult>? = null
 
     /** 写操作的语音确认：念出动作、听「确认/取消」。见 LocalActionVoiceConfirmer。 */
+    /**
+     * [T-android-tts-stream-replies] Streaming read-aloud of the assistant
+     * reply. A single main-thread consumer drains [replyDelta] in order —
+     * one launch per SSE delta would be both wasteful (50-100 deltas/s) and
+     * able to reorder the text fed to the splitter. The player itself is
+     * created lazily, only when read-replies is actually on: construction
+     * binds a TextToSpeech engine that most sessions never need.
+     */
+    private var replyDelta = kotlinx.coroutines.channels.Channel<String>(
+        kotlinx.coroutines.channels.Channel.UNLIMITED,
+    )
+    private var replyReader: com.openminis.app.speech.ReadAloudPlayer? = null
+    private var replyReaderJob: kotlinx.coroutines.Job? = null
+
+    /** Enqueue one raw SSE delta for the main-thread reader. */
+    private fun feedReplyDelta(text: String) {
+        if (text.isEmpty()) return
+        if (!com.openminis.app.speech.VoiceOutputState.canPlay) return
+        replyDelta.trySend(text)
+        ensureReplyReaderJob()
+    }
+
+    /** Enqueue an end-of-stream marker (empty string) so the tail is spoken. */
+    private fun flushReplyDelta() {
+        if (!com.openminis.app.speech.VoiceOutputState.canPlay) return
+        replyDelta.trySend("")
+        ensureReplyReaderJob()
+    }
+
+    private fun ensureReplyReaderJob() {
+        if (replyReaderJob?.isActive == true) return
+        replyReaderJob = viewModelScope.launch(Dispatchers.Main.immediate) {
+            for (chunk in replyDelta) {
+                if (chunk.isEmpty()) {
+                    replyReader?.flush()
+                    continue
+                }
+                if (!com.openminis.app.speech.VoiceOutputState.canPlay) continue
+                val reader = replyReader
+                    ?: com.openminis.app.speech.ReadAloudPlayer(context).also { replyReader = it }
+                reader.appendText(chunk)
+            }
+        }
+    }
+
+    /** Stop speaking immediately and drop all queued deltas — a stop is final. */
+    private fun stopReplyReader() {
+        replyDelta.close()
+        replyReaderJob?.cancel()
+        replyReaderJob = null
+        replyReader?.stop()
+        replyReader = null
+        replyDelta = kotlinx.coroutines.channels.Channel(
+            kotlinx.coroutines.channels.Channel.UNLIMITED,
+        )
+    }
+
     private val localActionVoice = com.openminis.app.ui.chat.voice.LocalActionVoiceConfirmer(context)
 
     /** 语音确认当前在聆听还是在播报；确认卡用它显示状态。 */
@@ -13180,6 +13240,9 @@ class ChatViewModel(
                         if (!didStopStaleReadAloud) {
                             didStopStaleReadAloud = true
                             _stopStaleReadAloud.tryEmit(Unit)
+                            // [T-android-tts-stream-replies] Drop any sentences
+                            // left over from an interrupted earlier reply.
+                            stopReplyReader()
                         }
                         // Mark thinking block as done when text starts flowing
                         val thinkIdx = allToolBlocks.indexOfFirst { it.kind == "thinking" && it.id == "thinking_$turn" }
@@ -13189,6 +13252,10 @@ class ChatViewModel(
                         // T307: append-only on the StringBuilder; .toString()
                         // is taken once below at flush time, not per delta.
                         turnTextSb.append(chunk.text)
+                        // [T-android-tts-stream-replies] Feed the RAW delta —
+                        // not the throttled UI snapshot — so the first complete
+                        // sentence starts speaking before the rest is generated.
+                        feedReplyDelta(chunk.text)
                         // Append to the trailing text block — or open a new one if the last
                         // block isn't a text block (i.e. a tool call or thinking was in between).
                         // This preserves the chronological interleaving of text and tool calls
@@ -13543,6 +13610,9 @@ class ChatViewModel(
                             updateAssistantMessage(assistantId, accumulatedText + turnSnap, true, allToolBlocks)
                         }
                     }
+                    // [T-android-tts-stream-replies] No more deltas: speak the
+                    // buffered tail (a final sentence without punctuation).
+                    flushReplyDelta()
                     // T256: reset throttle bookkeeping for the next turn so the
                     // first delta of the next assistant message fires immediately
                     // rather than coalescing against this turn's stale baseline.
@@ -18935,6 +19005,9 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
             com.openminis.app.agent.jobs.AgentJobRegistry.cancelAll(activeSessionId, "user-stopped")
         }
         streamJob?.cancel()
+        // [T-android-tts-stream-replies] Stop speaking immediately and drop
+        // queued sentences — a stop must not finish reading the queue.
+        stopReplyReader()
         _isStreaming.value = false
         // T-streaming-side-channel: flush any in-flight delta back into the
         // canonical message so the rest of cancelStream's cleanup (publish
@@ -19647,6 +19720,11 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
             com.openminis.app.agent.jobs.AgentJobRegistry.unregisterQueuedStarter(key)
             com.openminis.app.agent.jobs.AgentJobRegistry.unregisterInterruptedCounter(key)
         }
+        // [T-android-tts-stream-replies] Stop the streaming reader and release
+        // its TTS engine with the VM.
+        val dyingReader = replyReader
+        stopReplyReader()
+        dyingReader?.shutdown()
         localActionVoice.release()
         localConfirmBridgeId?.let {
             com.openminis.app.assistant.execution.LocalConfirmationBridge.unregister(it)
