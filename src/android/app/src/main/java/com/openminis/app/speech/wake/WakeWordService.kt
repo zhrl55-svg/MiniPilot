@@ -298,18 +298,6 @@ class WakeWordService : Service() {
         fun isWakeConversationRunning(): Boolean = wakeConversationRunning
 
         /**
-         * [T-wake-reply-state] True only while the wake conversation is actually
-         * SPEAKING its reply. The chat VM must yield its streaming read-aloud
-         * only in that window — yielding for the whole conversation (listening,
-         * thinking) silenced the first reply after a mode switch and, when the
-         * service died mid-conversation, every later reply.
-         */
-        @Volatile
-        private var wakeReplySpeaking = false
-
-        fun isWakeReplySpeaking(): Boolean = wakeReplySpeaking
-
-        /**
          * [T-chat-mode-voice-notice] A mode switch the model performed on its
          * own. The voice turn speaks it before its reply, so the user hears
          * that the assistant left casual chat instead of only seeing the chip
@@ -735,10 +723,9 @@ class WakeWordService : Service() {
         destroying = true
         isAlive = false
         // [T-wake-reply-state] A process can outlive the service. A leftover
-        // "conversation running / reply speaking" flag would keep the chat VM
-        // from ever streaming its read-aloud again.
+        // "conversation running" flag would keep the chat VM from ever
+        // streaming its read-aloud again.
         wakeConversationRunning = false
-        wakeReplySpeaking = false
         pendingModeSwitchNotice = null
         if (instance === this) instance = null
         gateJob?.cancel()
@@ -1480,24 +1467,28 @@ class WakeWordService : Service() {
      * 不用拍脑袋的固定延时 —— announce 是延迟起播（1.2 秒），一篇新闻
      * 摘要能念近一分钟。
      *
-     * @return true 表示播报确实起播并结束；false 表示没播起来，或等到
-     *   上限仍未真正结束（后者不能当作播完来恢复聆听）。
+     * @return 三态结果：压根没起播 / 起播并结束 / 起播但等到上限仍未结束。
+     *   后两者都必须阻止回退朗读正文，否则同一段话会被两路音频同时念。
      */
-    private suspend fun awaitAnnouncePlaybackEnd(): Boolean {
+    private sealed interface AnnounceEnd {
+        /** TTS 没有起播（失败或被静音）：可以回退到语音通道念正文。 */
+        data object NeverStarted : AnnounceEnd
+
+        /** 播报真正结束，或被停止词/唤醒词打断。 */
+        data object Finished : AnnounceEnd
+
+        /** 起播了，但等待上限内仍未结束：音频可能仍在响。 */
+        data object StillPlaying : AnnounceEnd
+    }
+
+    private suspend fun awaitAnnouncePlaybackEnd(): AnnounceEnd {
         val started = withTimeoutOrNull(ANNOUNCE_START_WAIT_MS) {
             VoiceOutputState.isSpeaking.first { it }
-        } ?: return false
+        } ?: return AnnounceEnd.NeverStarted
         val ended = withTimeoutOrNull(ANNOUNCE_FINISH_WAIT_MS) {
             VoiceOutputState.isSpeaking.first { !it }
         } != null
-        if (!ended) {
-            // Never claim a 60-second announcement finished just because the
-            // bound expired: that was the race which flipped LISTENING under
-            // a still-audible reply.
-            AppLogger.info(TAG, "播报结束等待超时，保持 REPLYING 直到真正静音")
-            VoiceWakeState.trace(this, "播报结束等待超时，保持 REPLYING")
-        }
-        return started && ended
+        return if (ended) AnnounceEnd.Finished else AnnounceEnd.StillPlaying
     }
 
     /**
@@ -1562,8 +1553,6 @@ class WakeWordService : Service() {
      */
     private fun stopSpeakingNow() {
         speechStopRequested = true
-        // Whatever the phase, speech has ended: stop yielding the chat VM.
-        wakeReplySpeaking = false
         runCatching { tts?.stop() }
         // [T-android-voice-synthesis-settings] Wake replies may now be playing
         // through ReadAloudPlayer (cloud or system voice).
@@ -1584,7 +1573,6 @@ class WakeWordService : Service() {
         // in that phase; publishing it here would show a speaker that never
         // answered anything.
         if (conversationState != ConversationState.IDLE) {
-            wakeReplySpeaking = false
             VoiceWakeState.update(this, VoiceWakePhase.REPLYING, "播报已停止")
         }
         AppLogger.info(TAG, "停止播报")
@@ -2188,21 +2176,47 @@ class WakeWordService : Service() {
             // 等播报**结束**再回到普通聆听：播完，或者被停止词/唤醒词打断，
             // 都会立刻返回。等的不只是延迟起播（1.2 秒），新闻摘要能念近一
             // 分钟 —— 这期间断开的是普通 VAD，不是麦克风。
-            val spoke = awaitAnnouncePlaybackEnd()
-            removeBargeInVad()
-            if (spoke) {
-                if (speechStopRequested) {
-                    AppLogger.info(TAG, "端侧播报被用户中止，直接回到聆听")
+            when (awaitAnnouncePlaybackEnd()) {
+                AnnounceEnd.Finished -> {
+                    removeBargeInVad()
+                    if (speechStopRequested) {
+                        AppLogger.info(TAG, "端侧播报被用户中止，直接回到聆听")
+                    }
+                    if (conversationState != ConversationState.REPLYING) return
+                    resumeListening()
+                    return
                 }
-                if (conversationState != ConversationState.REPLYING) return
-                resumeListening()
-                return
+                AnnounceEnd.StillPlaying -> {
+                    // [T-voice-single-speak] The announce is STILL audible.
+                    // Never fall through to the model reply channel here —
+                    // that is the double-reading bug. Keep REPLYING and wait
+                    // on the real audio end (barge-in can cut it short).
+                    AppLogger.info(TAG, "端侧播报超时未完，保持回复态等待真正静音")
+                    VoiceWakeState.trace(this, "voice: announce timeout, still playing")
+                    val limit = SystemClock.elapsedRealtime() + ANNOUNCE_FINISH_WAIT_MS
+                    while (VoiceOutputState.isSpeaking.value &&
+                        SystemClock.elapsedRealtime() < limit &&
+                        conversationState == ConversationState.REPLYING
+                    ) {
+                        delay(100)
+                    }
+                    removeBargeInVad()
+                    if (speechStopRequested) {
+                        AppLogger.info(TAG, "端侧播报被用户中止，直接回到聆听")
+                    }
+                    if (conversationState != ConversationState.REPLYING) return
+                    resumeListening()
+                    return
+                }
+                AnnounceEnd.NeverStarted -> {
+                    removeBargeInVad()
+                    // announce 根本没播出来（TTS 引擎失败、被静音丢弃）：没有重复
+                    // 风险，回退到下面的语音通道念正文。
+                    AppLogger.info(TAG, "端侧播报未开始，回退朗读正文")
+                    VoiceWakeState.trace(this, "voice: announce never started")
+                    delay(ECHO_GUARD_MS)
+                }
             }
-            // announce 根本没播出来（TTS 引擎失败、被静音丢弃）：没有重复
-            // 风险，回退到下面的语音通道念正文。
-            AppLogger.info(TAG, "端侧播报未开始，回退朗读正文")
-            VoiceWakeState.trace(this, "voice: announce never started")
-            delay(ECHO_GUARD_MS)
         }
 
         if (reply.isNullOrBlank()) {
@@ -2217,7 +2231,6 @@ class WakeWordService : Service() {
         // bug: keep the REPLYING phase for the UI, but let the app's reader
         // own the audio and wait for it to finish.
         if (VoiceOutputState.streamingReplyActive) {
-            wakeReplySpeaking = false
             VoiceWakeState.update(this, VoiceWakePhase.REPLYING, "回复中")
             VoiceWakeState.trace(this, "回复：${reply.take(80)}")
             AppLogger.info(TAG, "App 内流式朗读已接手，跳过重复播报")
@@ -2438,7 +2451,6 @@ class WakeWordService : Service() {
     /** The listening window closed without an accepted utterance: sleep. */
     private fun sleepConversation() {
         wakeConversationRunning = false
-        wakeReplySpeaking = false
         pendingModeSwitchNotice = null
         if (conversationState == ConversationState.IDLE) return
         conversationState = ConversationState.IDLE
@@ -2454,7 +2466,6 @@ class WakeWordService : Service() {
     /** Something interrupted the conversation (in-app voice input, disabled). */
     private fun abortConversation(reason: String) {
         wakeConversationRunning = false
-        wakeReplySpeaking = false
         pendingModeSwitchNotice = null
         if (conversationState == ConversationState.IDLE) return
         val wasReplying = conversationState == ConversationState.REPLYING
@@ -2488,7 +2499,6 @@ class WakeWordService : Service() {
     // ---------------------------------------------------------------- notification
 
     private fun publish(phase: VoiceWakePhase, detail: String) {
-        wakeReplySpeaking = phase == VoiceWakePhase.REPLYING
         VoiceWakeState.update(this, phase, detail)
     }
 

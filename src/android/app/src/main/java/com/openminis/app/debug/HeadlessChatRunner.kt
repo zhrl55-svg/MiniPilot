@@ -10,6 +10,7 @@ import com.openminis.app.ui.chat.ChatViewModel
 import com.openminis.app.ui.chat.ChatViewModelStore
 import com.openminis.app.ui.chat.InputAttachment
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -30,6 +31,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * on the same session can collect the same `isStreaming` Flow.
  */
 internal object HeadlessChatRunner {
+
+    /** [T-wake-db-race] Bounded wait for the assistant text row to land. */
+    private const val REPLY_PERSIST_WAIT_MS = 2_000L
+    private const val REPLY_PERSIST_POLL_MS = 100L
 
     /**
      * A cached provider together with the store it was built on, so the cache
@@ -347,11 +352,32 @@ internal object HeadlessChatRunner {
                 true
             } ?: false
 
-            // Best-effort: read the last assistant text from the DB so we don't
-            // depend on the in-memory UI list (which may not have flushed yet).
+            // [T-wake-db-race] The VM clears isStreaming before the assistant
+            // text row is written. Reading the DB exactly once here used to
+            // see only a toolUse row and report an empty reply while the text
+            // was already in vm.messages — the wake service then said
+            // "本轮没有拿到可朗读的回复" with a visible answer on screen.
+            // Prefer the VM's in-memory text (authoritative for this turn),
+            // then poll the DB briefly for the case where the VM is cleared.
             val app = app(context)
-            val msgs = app.chatRepository.dao.loadMessages(sessionId)
-            val responseText = responseTextFor(text, msgs.map { it.role to it.partsJson }, rowsBeforeSubmit)
+            var responseText: String? = null
+            var readAttempts = 0
+            val deadline = System.currentTimeMillis() + REPLY_PERSIST_WAIT_MS
+            while (System.currentTimeMillis() < deadline) {
+                readAttempts++
+                responseText = vmMessageText(vm) ?: run {
+                    val msgs = app.chatRepository.dao.loadMessages(sessionId)
+                    responseTextFor(text, msgs.map { it.role to it.partsJson }, rowsBeforeSubmit)
+                }
+                if (!responseText.isNullOrBlank()) break
+                delay(REPLY_PERSIST_POLL_MS)
+            }
+            if (responseText.isNullOrBlank()) {
+                AppLogger.info(
+                    "HeadlessChat",
+                    "no reply text after ${readAttempts} reads (finished=$finished, pollMs=$REPLY_PERSIST_WAIT_MS)",
+                )
+            }
             // [T-wake-origin-hint] The turn is over — do not leak the modality
             // hint into the next send of this session.
             vm.turnContextHint = null
@@ -671,6 +697,21 @@ internal object HeadlessChatRunner {
      * reply to an earlier fire of the same task. [rows] are (role, partsJson)
      * in transcript order.
      */
+    /**
+     * [T-wake-db-race] Latest assistant text still in the live VM. The DB row
+     * for a tool-boundary turn can be a toolUse row when isStreaming flips
+     * false; the VM's own message list already contains the text block.
+     */
+    internal fun vmMessageText(vm: ChatViewModel): String? =
+        vm.messages.value.lastOrNull { it.role == "assistant" }
+            ?.let { message ->
+                message.toolBlocks.asSequence()
+                    .filter { it.kind == "text" && it.content.isNotBlank() }
+                    .map { it.content }
+                    .lastOrNull()
+                    ?: message.content.takeIf { it.isNotBlank() }
+            }
+
     internal fun responseTextFor(sentText: String, rows: List<Pair<String, String>>, fromIndex: Int): String? {
         val marker = com.openminis.app.scheduled.ScheduledTaskMarker.parse(sentText)
         if (marker == null || fromIndex < 0) {
