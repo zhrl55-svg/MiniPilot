@@ -194,7 +194,7 @@ class WakeWordService : Service() {
          * back. Without this gap the VAD would cut the echo as a new
          * utterance and the assistant would answer itself.
          */
-        private const val ECHO_GUARD_MS = 1_000L
+        private const val ECHO_GUARD_MS = 300L
 
         /**
          * [T-voice-single-speak] 等端侧 announce 真正起播的最长时间。
