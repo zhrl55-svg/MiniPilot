@@ -309,6 +309,19 @@ class WakeWordService : Service() {
 
         fun isWakeReplySpeaking(): Boolean = wakeReplySpeaking
 
+        /**
+         * [T-chat-mode-voice-notice] A mode switch the model performed on its
+         * own. The voice turn speaks it before its reply, so the user hears
+         * that the assistant left casual chat instead of only seeing the chip
+         * change.
+         */
+        @Volatile
+        private var pendingModeSwitchNotice: String? = null
+
+        fun queueModeSwitchNotice(text: String) {
+            pendingModeSwitchNotice = text
+        }
+
         /** 麦克风所有权交接守卫：暂停必须能取消正在异步启动的引擎。 */
         private val captureGuard = CapturePauseGuard()
 
@@ -726,6 +739,7 @@ class WakeWordService : Service() {
         // from ever streaming its read-aloud again.
         wakeConversationRunning = false
         wakeReplySpeaking = false
+        pendingModeSwitchNotice = null
         if (instance === this) instance = null
         gateJob?.cancel()
         gateJob = null
@@ -1203,6 +1217,7 @@ class WakeWordService : Service() {
         // A new voice turn invalidates any "app already streamed this reply"
         // claim left by a normal app reply; the wake service owns this turn.
         VoiceOutputState.streamingReplyActive = false
+        pendingModeSwitchNotice = null
         if (conversationState != ConversationState.IDLE) return
         conversationState = ConversationState.LISTENING
         conversationDeadline = SystemClock.elapsedRealtime() + conversationWindowMs
@@ -2135,6 +2150,21 @@ class WakeWordService : Service() {
         }
         if (conversationState != ConversationState.REPLYING) return
 
+        // [T-chat-mode-voice-notice] The model switched from chat to assistant
+        // by itself. Say so before the reply — the chip alone is silent and a
+        // voice user cannot see it.
+        pendingModeSwitchNotice?.let { notice ->
+            pendingModeSwitchNotice = null
+            AppLogger.info(TAG, "模式切换通知：$notice")
+            VoiceWakeState.trace(this, "模式切换通知：$notice")
+            engine?.setDetecting(true)
+            val speaker = tts ?: com.openminis.app.speech.TextToSpeechManager().also {
+                it.init(applicationContext)
+                tts = it
+            }
+            WakeConversation.speakQuietly(speaker, notice)
+        }
+
         // [T-voice-single-speak] 端侧已经播过真实结果 → 抑制模型文本的
         // 朗读，只播一次。
         //
@@ -2409,6 +2439,7 @@ class WakeWordService : Service() {
     private fun sleepConversation() {
         wakeConversationRunning = false
         wakeReplySpeaking = false
+        pendingModeSwitchNotice = null
         if (conversationState == ConversationState.IDLE) return
         conversationState = ConversationState.IDLE
         stopPreviewLoop()
@@ -2424,6 +2455,7 @@ class WakeWordService : Service() {
     private fun abortConversation(reason: String) {
         wakeConversationRunning = false
         wakeReplySpeaking = false
+        pendingModeSwitchNotice = null
         if (conversationState == ConversationState.IDLE) return
         val wasReplying = conversationState == ConversationState.REPLYING
         conversationState = ConversationState.IDLE

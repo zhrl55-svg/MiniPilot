@@ -17409,8 +17409,25 @@ class ChatViewModel(
                 false, toolTitle = toolTitle,
             )
         }
-        val already = _chatMode.value == target
+        val previous = _chatMode.value
+        val already = previous == target
         if (!already) setChatMode(target)
+        // [T-chat-mode-voice-notice] The model switching itself out of casual
+        // chat is invisible to a voice user. A voice turn queues the notice
+        // for the wake service (it owns that turn's audio); an app chat speaks
+        // it through the same reply reader, which also stops the current
+        // sentence so the notice cannot overlap it.
+        if (!already && previous == ChatMode.CHAT && target == ChatMode.ASSISTANT) {
+            val notice = "已切回助手模式"
+            AppLogger.info(TAG, "[ChatMode] voice notice: $notice")
+            if (com.openminis.app.speech.wake.WakeWordService.isWakeConversationRunning()) {
+                com.openminis.app.speech.wake.WakeWordService.queueModeSwitchNotice(notice)
+            } else {
+                viewModelScope.launch {
+                    ensureReplyReader().speakLocal(notice)
+                }
+            }
+        }
         return ToolExecutionResult(
             JSONObject().put("ok", true)
                 .put("mode", target.wireValue)
