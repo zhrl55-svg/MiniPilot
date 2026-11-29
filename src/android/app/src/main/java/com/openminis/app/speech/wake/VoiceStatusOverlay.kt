@@ -501,6 +501,7 @@ class VoiceStatusOverlay(private val context: Context) {
         var mode: RingMode = RingMode.NONE
         var phase: Float = 0f
         private val spinRect = android.graphics.RectF()
+        private val gradientMatrix = android.graphics.Matrix()
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
@@ -509,6 +510,7 @@ class VoiceStatusOverlay(private val context: Context) {
             // Start at the hoop's own edge so the pulse looks like it
             // leaves the ball rather than appearing inside it.
             val base = ballRadius - paint.strokeWidth / 2f
+            paint.shader = null
             paint.color = color
             when (mode) {
                 RingMode.NONE -> {
@@ -517,7 +519,16 @@ class VoiceStatusOverlay(private val context: Context) {
                     canvas.drawCircle(cx, cy, base, paint)
                 }
                 RingMode.PULSE -> {
-                    paint.alpha = 210
+                    // [T-voice-listening-rainbow] Listening must not look like
+                    // the slow green sleep breath: the hoop is a rotating
+                    // rainbow sweep, while the icon stays green for "active".
+                    val sweep = android.graphics.SweepGradient(
+                        cx, cy, LISTENING_RAINBOW, null,
+                    )
+                    gradientMatrix.setRotate(phase * 360f, cx, cy)
+                    sweep.setLocalMatrix(gradientMatrix)
+                    paint.shader = sweep
+                    paint.alpha = 230
                     canvas.drawCircle(cx, cy, base, paint)
                     if (phase > 0f) {
                         paint.alpha = ((1f - phase) * 180).toInt()
@@ -580,5 +591,17 @@ class VoiceStatusOverlay(private val context: Context) {
         const val COLOR_PAUSED = 0xF5FF9F0A.toInt()
         const val COLOR_ERROR = 0xF5FF453A.toInt()
         const val COLOR_OFF = 0xF58E8E93.toInt()
+
+        /** [T-voice-listening-rainbow] Rotating gradient for the listening hoop. */
+        val LISTENING_RAINBOW = intArrayOf(
+            0xFF34C759.toInt(), // green
+            0xFF00C7BE.toInt(), // cyan
+            0xFF5E9EFF.toInt(), // blue
+            0xFFBF5AF2.toInt(), // purple
+            0xFFFF2D55.toInt(), // pink/red
+            0xFFFF9F0A.toInt(), // orange
+            0xFFFFD60A.toInt(), // yellow
+            0xFF34C759.toInt(), // seamless wrap
+        )
     }
 }
