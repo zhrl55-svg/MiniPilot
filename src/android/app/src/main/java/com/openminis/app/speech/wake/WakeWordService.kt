@@ -284,6 +284,9 @@ class WakeWordService : Service() {
         @Volatile
         private var inAppCapturePaused = false
 
+        /** 麦克风所有权交接守卫：暂停必须能取消正在异步启动的引擎。 */
+        private val captureGuard = CapturePauseGuard()
+
         /** The live instance, so the app can hand the microphone back fast. */
         @Volatile
         private var instance: WakeWordService? = null
@@ -309,12 +312,14 @@ class WakeWordService : Service() {
          * engine down until [resumeAfterInAppCapture].
          */
         fun pauseForInAppCapture() {
+            captureGuard.pause()
             inAppCapturePaused = true
             instance?.suspendForInAppCapture()
         }
 
         /** The in-app recording ended: the wake engine may open the mic again. */
         fun resumeAfterInAppCapture() {
+            captureGuard.resume()
             inAppCapturePaused = false
         }
 
@@ -827,7 +832,7 @@ class WakeWordService : Service() {
                 }
             } else {
                 if (bargeInVad != null) removeBargeInVad()
-                if (engine != null || engineStarting) stopEngine()
+                if (engine != null || engineStarting) stopEngine(cancelStarting = true)
                 val phase = when {
                     !enabled -> VoiceWakePhase.OFF
                     // The controller tears the service down on the next
@@ -853,6 +858,7 @@ class WakeWordService : Service() {
 
     private fun startEngine(words: List<String>) {
         if (engineStarting || destroying) return
+        val startToken = captureGuard.snapshot()
         if (words.isEmpty()) {
             failEngine("唤醒词为空")
             return
@@ -890,6 +896,16 @@ class WakeWordService : Service() {
             }
             engineStarting = false
             val ready = candidate
+            // 模型加载期间发生了暂停 —— 麦克风已经归应用内录音，新建的
+            // 引擎带着另一路 AudioRecord，必须销毁而不是发布。
+            if (captureGuard.isStale(startToken)) {
+                ready?.stop()
+                if (started) {
+                    engineError = null
+                    nextEngineRetryAt = 0L
+                }
+                return@launch
+            }
             if (started && ready != null) {
                 if (desiredListening && !destroying && !inAppCapturePaused) {
                     engine = ready
@@ -934,7 +950,11 @@ class WakeWordService : Service() {
         }
     }
 
-    private fun stopEngine() {
+    private fun stopEngine(cancelStarting: Boolean = false) {
+        if (cancelStarting) {
+            // 只取消待发布的异步启动，不制造新的暂停代际（麦克风已归我们）。
+            engineStarting = false
+        }
         engine?.stop()
         engine = null
         releaseWakeLock()
@@ -951,7 +971,7 @@ class WakeWordService : Service() {
         // A background conversation may be mid-turn. The user has picked up
         // the composer, so that turn yields to the app's own voice input.
         abortConversation("应用内语音输入")
-        stopEngine()
+        stopEngine(cancelStarting = true)
         publish(VoiceWakePhase.PAUSED, "语音输入中")
     }
 
