@@ -11331,6 +11331,22 @@ class ChatViewModel(
         }
     }
 
+    /**
+     * [T-android-tts-stream-warmup] Supersede the PREVIOUS reply's audio at
+     * the first delta of a new reply, but KEEP the warmed player — dropping
+     * it here would throw away the engine warmup and the first-speakable
+     * telemetry hook installed during the thinking phase.
+     */
+    private fun stopStaleReplyAudio() {
+        replyDelta.close()
+        replyReaderJob?.cancel()
+        replyReaderJob = null
+        replyReader?.stop()
+        replyDelta = kotlinx.coroutines.channels.Channel(
+            kotlinx.coroutines.channels.Channel.UNLIMITED,
+        )
+    }
+
     /** Stop speaking immediately and drop all queued deltas — a stop is final. */
     private fun stopReplyReader() {
         replyDelta.close()
@@ -13283,9 +13299,9 @@ class ChatViewModel(
                         if (!didStopStaleReadAloud) {
                             didStopStaleReadAloud = true
                             _stopStaleReadAloud.tryEmit(Unit)
-                            // [T-android-tts-stream-replies] Drop any sentences
-                            // left over from an interrupted earlier reply.
-                            stopReplyReader()
+                            // [T-android-tts-stream-warmup] Drop stale audio
+                            // but keep the warmed player and its telemetry hook.
+                            stopStaleReplyAudio()
                         }
                         // Mark thinking block as done when text starts flowing
                         val thinkIdx = allToolBlocks.indexOfFirst { it.kind == "thinking" && it.id == "thinking_$turn" }
