@@ -2175,6 +2175,28 @@ class WakeWordService : Service() {
             return
         }
 
+        // [T-wake-reply-state] The chat VM may already be streaming this same
+        // reply aloud in the app. Speaking it again here is the "two voices"
+        // bug: keep the REPLYING phase for the UI, but let the app's reader
+        // own the audio and wait for it to finish.
+        if (VoiceOutputState.streamingReplyActive) {
+            wakeReplySpeaking = false
+            VoiceWakeState.update(this, VoiceWakePhase.REPLYING, "回复中")
+            VoiceWakeState.trace(this, "回复：${reply.take(80)}")
+            AppLogger.info(TAG, "App 内流式朗读已接手，跳过重复播报")
+            VoiceWakeState.trace(this, "voice: streamed by app, skip duplicate speak")
+            val limit = SystemClock.elapsedRealtime() + ANNOUNCE_FINISH_WAIT_MS
+            while (VoiceOutputState.streamingReplyActive &&
+                SystemClock.elapsedRealtime() < limit &&
+                conversationState == ConversationState.REPLYING
+            ) {
+                delay(100)
+            }
+            if (conversationState != ConversationState.REPLYING) return
+            resumeListening()
+            return
+        }
+
         publish(VoiceWakePhase.REPLYING, "回复中")
         VoiceWakeState.trace(this, "回复：${reply.take(80)}")
         replyText = reply

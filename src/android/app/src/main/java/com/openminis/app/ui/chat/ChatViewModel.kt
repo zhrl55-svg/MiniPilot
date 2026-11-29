@@ -11307,6 +11307,11 @@ class ChatViewModel(
         // [T-wake-reply-state] Yield only while the wake conversation is
         // actually speaking its reply — not for its listening/thinking phase.
         if (com.openminis.app.speech.wake.WakeWordService.isWakeReplySpeaking()) return
+        // Do NOT claim the reply's audio at warm-up: warming only binds the
+        // engine. Claiming here would make the wake service skip speaking
+        // before a single delta arrived, and if the wake service then grabbed
+        // the speech first, this VM's feed would be suppressed too — silence.
+        // Ownership is claimed in feedReplyDelta(), when text actually exists.
         val now = android.os.SystemClock.elapsedRealtime()
         ttsTelemetry.beginTurn(now, "$diagSid#$turn")
         replyDeltaFed = 0
@@ -11342,6 +11347,7 @@ class ChatViewModel(
         if (com.openminis.app.speech.wake.WakeWordService.isWakeReplySpeaking()) return
         replyDelta.trySend(text)
         replyDeltaFed++
+        com.openminis.app.speech.VoiceOutputState.streamingReplyActive = true
         ensureReplyReaderJob()
     }
 
@@ -11361,6 +11367,11 @@ class ChatViewModel(
                 if (chunk.isEmpty()) {
                     session?.end()
                     session = null
+                    // The audio is queued now; the app owns this reply until
+                    // it actually finishes. The wake service waits on this
+                    // flag before deciding whether it should speak.
+                    replyReader?.awaitDone()
+                    com.openminis.app.speech.VoiceOutputState.streamingReplyActive = false
                     continue
                 }
                 if (!com.openminis.app.speech.VoiceOutputState.canPlay) continue
@@ -11383,6 +11394,7 @@ class ChatViewModel(
         replyReaderJob?.cancel()
         replyReaderJob = null
         replyReader?.stop()
+        com.openminis.app.speech.VoiceOutputState.streamingReplyActive = false
         replyDelta = kotlinx.coroutines.channels.Channel(
             kotlinx.coroutines.channels.Channel.UNLIMITED,
         )
@@ -11395,6 +11407,7 @@ class ChatViewModel(
         replyReaderJob = null
         replyReader?.stop()
         replyReader = null
+        com.openminis.app.speech.VoiceOutputState.streamingReplyActive = false
         replyDelta = kotlinx.coroutines.channels.Channel(
             kotlinx.coroutines.channels.Channel.UNLIMITED,
         )

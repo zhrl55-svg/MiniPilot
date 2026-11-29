@@ -112,6 +112,15 @@ object VoiceOutputState {
     val isSynthesizing = MutableStateFlow(false)
 
     /**
+     * [T-wake-reply-state] True while the chat VM's streaming reply reader
+     * owns this reply's audio. The wake service checks it before speaking a
+     * voice-turn reply: when the app is already reading the same reply aloud,
+     * speaking it again is the "two voices" bug.
+     */
+    @Volatile
+    var streamingReplyActive = false
+
+    /**
      * Text of the utterance the active [ReadAloudPlayer] is playing right now,
      * or "" when nothing is playing.
      *
