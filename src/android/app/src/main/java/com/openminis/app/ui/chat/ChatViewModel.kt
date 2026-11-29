@@ -11304,9 +11304,13 @@ class ChatViewModel(
      */
     private fun warmTtsForTurn(diagSid: String, turn: Int) {
         if (!com.openminis.app.speech.VoiceOutputState.canPlay) return
-        // [T-wake-reply-state] Yield only while the wake conversation is
-        // actually speaking its reply — not for its listening/thinking phase.
-        if (com.openminis.app.speech.wake.WakeWordService.isWakeReplySpeaking()) return
+        // [T-wake-reply-state] A voice turn (listening → thinking → replying)
+        // owns its reply audio from start to finish: starting the app's stream
+        // mid-turn made the wake service speak the same reply again after
+        // ask() returned (heard as the whole paragraph twice). The flag is
+        // cleared in enterListening(), so a normal app reply after a mode
+        // switch is not silenced.
+        if (com.openminis.app.speech.wake.WakeWordService.isWakeConversationRunning()) return
         // Do NOT claim the reply's audio at warm-up: warming only binds the
         // engine. Claiming here would make the wake service skip speaking
         // before a single delta arrived, and if the wake service then grabbed
@@ -11341,10 +11345,9 @@ class ChatViewModel(
         if (!com.openminis.app.speech.VoiceOutputState.canPlay) return
         // [T-wake-readaloud-double] A wake conversation speaks this reply
         // itself (blocking player); streaming read-aloud here would be a
-        // second voice over the same text. Only the speaking window yields:
-        // yielding during LISTENING/THINKING silenced the first reply after a
-        // mode switch and every reply when the service died mid-conversation.
-        if (com.openminis.app.speech.wake.WakeWordService.isWakeReplySpeaking()) return
+        // second voice over the same text. The flag covers the whole voice
+        // turn and is cleared when the turn returns to listening.
+        if (com.openminis.app.speech.wake.WakeWordService.isWakeConversationRunning()) return
         replyDelta.trySend(text)
         replyDeltaFed++
         com.openminis.app.speech.VoiceOutputState.streamingReplyActive = true

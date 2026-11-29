@@ -1200,6 +1200,9 @@ class WakeWordService : Service() {
      */
     private fun startConversation() {
         wakeConversationRunning = true
+        // A new voice turn invalidates any "app already streamed this reply"
+        // claim left by a normal app reply; the wake service owns this turn.
+        VoiceOutputState.streamingReplyActive = false
         if (conversationState != ConversationState.IDLE) return
         conversationState = ConversationState.LISTENING
         conversationDeadline = SystemClock.elapsedRealtime() + conversationWindowMs
@@ -2027,6 +2030,10 @@ class WakeWordService : Service() {
         }
 
         conversationState = ConversationState.REPLYING
+        // [T-wake-reply-state] This voice turn owns its reply audio until it
+        // returns to listening; the chat VM must not stream the same reply.
+        wakeConversationRunning = true
+        VoiceOutputState.streamingReplyActive = false
         // A request was accepted; queued segments were captured for the
         // listening phase and must not be answered after this turn.
         pendingUtterances.clear()
@@ -2295,6 +2302,9 @@ class WakeWordService : Service() {
     private fun enterListening(renewWindow: Boolean) {
         if (conversationState != ConversationState.REPLYING) return
         conversationState = ConversationState.LISTENING
+        // [T-wake-reply-state] The voice turn's reply is over; a normal app
+        // reply sent while we wait for the next utterance must stream again.
+        wakeConversationRunning = false
         // A reply ends the previous listening phase: the hard cap and the
         // voiceprint grace budget start over for the next one.
         conversationListeningSince = SystemClock.elapsedRealtime()
