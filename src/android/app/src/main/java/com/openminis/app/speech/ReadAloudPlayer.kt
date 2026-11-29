@@ -59,6 +59,41 @@ import kotlin.coroutines.resume
  *
  * Not thread-safe beyond the channel; call from the main thread.
  */
+/**
+ * [T-tts-single-entry] 朗读策略 —— 所有调用点的差异收在这一个对象里。
+ *
+ * 以前每个场景一个方法（speak / speakQueued / speakLocal / speakBlocking /
+ * appendText），门控各写一遍，改一处漏一处。现在朗读只有
+ * [ReadAloudPlayer.speak] 与 [ReadAloudPlayer.stream] 两个入口，
+ * 差异全部由本类表达。
+ *
+ * @property honorReadReplies true = 普通回复朗读，受「自动朗读回复」开关与
+ *   mute 控制；false = 语音回答 / 本地公告，用户问过就必须出声，只受 mute。
+ * @property interrupt true = 先停掉正在念的内容（用户主动朗读）；
+ *   false = 排在后面继续念（流式增量、插播公告）。
+ * @property maxChars 单次朗读的字符上限（唤醒对话 600 字）。
+ */
+data class SpeakPolicy(
+    val honorReadReplies: Boolean = true,
+    val interrupt: Boolean = true,
+    val maxChars: Int = Int.MAX_VALUE,
+)
+
+/** [T-tts-single-entry] 门控判定（纯函数，便于单测）。 */
+fun speakAllowed(policy: SpeakPolicy, canPlay: Boolean, muted: Boolean): Boolean {
+    // Mute is the explicit "speaker off" control and always wins.
+    if (muted) return false
+    // Voice answers / announcements only need an unmuted speaker; ordinary
+    // reply narration also needs the read-replies switch (canPlay).
+    return if (policy.honorReadReplies) canPlay else true
+}
+
+/** [T-tts-single-entry] 流式朗读会话：先 feed 增量，最后 end。 */
+interface SpeechStream {
+    fun feed(delta: String)
+    fun end()
+}
+
 class ReadAloudPlayer(
     context: Context,
     /**
@@ -146,7 +181,6 @@ class ReadAloudPlayer(
      * buffer, but lives here so the sentence split happens BEFORE the routing
      * decision (each sentence is independently a provider or system utterance).
      */
-    private val sentenceBuffer = StringBuilder()
 
     /**
      * [T-android-tts-stream-warmup] Provider voice pre-resolved during the
@@ -275,28 +309,8 @@ class ReadAloudPlayer(
      * enqueued as they appear so the first one starts speaking the moment its
      * terminator arrives, instead of waiting for the whole reply.
      */
-    fun appendText(chunk: String) {
-        if (chunk.isEmpty()) return
-        sentenceBuffer.append(chunk)
-        for (sentence in extractCompleteSentences(sentenceBuffer)) {
-            enqueue(sentence)
-        }
-    }
-
-    /** Emit the buffered tail (a fragment with no terminator). Call at stream end. */
-    fun flush() {
-        if (sentenceBuffer.isEmpty()) return
-        // [T-android-tts-scope-align] Terminal extraction first (streaming =
-        // false): a held-back unclosed code fence is dropped here rather than
-        // spoken raw, and a trailing decimal look-ahead commits. Only the
-        // genuine no-terminator remainder goes out as the tail unit.
-        for (s in SpeechSentenceSplitter.extractCompleteSentences(sentenceBuffer, streaming = false)) {
-            enqueue(s)
-        }
-        val tail = sentenceBuffer.toString().trim()
-        sentenceBuffer.setLength(0)
-        if (tail.isNotEmpty()) enqueue(tail)
-    }
+    // [T-tts-single-entry] appendText/flush removed: streaming callers use
+    // [stream] directly. Five entry points for one capability was the bug.
 
     /**
      * Speak [text] after stopping anything in flight, one sentence per queued
@@ -311,10 +325,60 @@ class ReadAloudPlayer(
      * splitter and [flush], so a menu read and live reply TTS cut text the
      * same way (and provider TTS gets request-sized pieces too).
      */
-    fun speak(text: String) {
-        stop()
-        sentenceBuffer.append(text)
-        flush()
+    /**
+     * [T-tts-single-entry] 朗读一段文本 —— 唯一入口。
+     *
+     * 阻塞与否由调用方决定：需要「念完才算结束」的调用（唤醒对话）在
+     * [speak] 之后 [awaitDone]。旧方法（speak / speakQueued / speakLocal /
+     * speakBlocking）都只是本方法的薄委托。
+     */
+    fun speak(text: String, policy: SpeakPolicy = SpeakPolicy()) {
+        if (policy.interrupt) stop()
+        speakWhole(text, policy)
+    }
+
+    /** [T-tts-single-entry] 流式朗读 —— 增量 [SpeechStream.feed] 到最后 [SpeechStream.end]。 */
+    fun stream(policy: SpeakPolicy = SpeakPolicy()): SpeechStream {
+        if (policy.interrupt) stop()
+        val buffer = StringBuilder()
+        var closed = false
+        return object : SpeechStream {
+            override fun feed(delta: String) {
+                if (closed || delta.isEmpty()) return
+                buffer.append(delta)
+                for (sentence in SpeechSentenceSplitter.extractCompleteSentences(buffer, streaming = true)) {
+                    enqueueGated(sentence, policy)
+                }
+            }
+
+            override fun end() {
+                if (closed) return
+                closed = true
+                if (buffer.isNotEmpty()) {
+                    for (s in SpeechSentenceSplitter.extractCompleteSentences(buffer, streaming = false)) {
+                        enqueueGated(s, policy)
+                    }
+                    val tail = buffer.toString().trim()
+                    buffer.setLength(0)
+                    if (tail.isNotEmpty()) enqueueGated(tail, policy)
+                }
+                onStreamEnd?.invoke()
+            }
+        }
+    }
+
+    /** 流式结束回调（调试/遥测用）。 */
+    internal var onStreamEnd: (() -> Unit)? = null
+
+    /**
+     * [T-tts-single-entry] 等队列念完（[speak] / [stream] 之后调用）。
+     *
+     * 停止（[stop]）、麦克风抢占都会让它提前返回，正是唤醒对话需要的语义。
+     */
+    suspend fun awaitDone() {
+        while (pending.get() > 0 && !blockingStop && !capturePaused) {
+            kotlinx.coroutines.delay(50)
+        }
     }
 
     /**
@@ -332,7 +396,7 @@ class ReadAloudPlayer(
      */
     fun speakQueued(text: String) {
         if (text.isBlank()) return
-        enqueue(text)
+        speak(text, SpeakPolicy(interrupt = false))
     }
 
     /**
@@ -351,8 +415,7 @@ class ReadAloudPlayer(
      */
     fun speakLocal(text: String) {
         if (text.isBlank()) return
-        stop()
-        enqueueLocal(text)
+        speak(text, SpeakPolicy(honorReadReplies = false, interrupt = true))
     }
 
     /**
@@ -372,42 +435,16 @@ class ReadAloudPlayer(
      * @return true when at least one sentence produced audio.
      */
     suspend fun speakBlocking(text: String): Boolean {
-        stop()
-        blockingStop = false
-        val clean = VoiceTextSanitizer.sanitize(text, linkPhrases)
-        if (clean.isBlank()) return false
-        // Split exactly like the streaming path so provider TTS gets
-        // request-sized pieces and the system engine's input cap is moot.
-        val buffer = StringBuilder(clean)
-        val pieces = SpeechSentenceSplitter
-            .extractCompleteSentences(buffer, streaming = false)
-            .toMutableList()
-        val tail = buffer.toString().trim()
-        buffer.setLength(0)
-        if (tail.isNotEmpty()) pieces.add(tail)
-        if (pieces.isEmpty()) pieces.add(clean)
-
-        if (ownsCapsule()) VoiceOutputState.currentSpeechText.value = clean
-        VoiceOutputState.isSpeaking.value = true
-        var spoke = false
-        try {
-            for (piece in pieces) {
-                // stop() (capsule stop, spoken stop phrase) interrupts the loop
-                // as well as the in-flight sentence.
-                if (blockingStop) break
-                if (speakOne(piece)) spoke = true
-            }
-        } finally {
-            VoiceOutputState.isSpeaking.value = false
-            VoiceOutputState.isSynthesizing.value = false
-            if (ownsCapsule()) VoiceOutputState.currentSpeechText.value = ""
-            // The queue worker releases focus after every utterance; this path
-            // bypasses the queue, so it must hand focus back itself or the
-            // wake reply would keep other apps ducked after it ends.
-            focus.releaseSoon(this@ReadAloudPlayer, ReadAloudAudioFocus.GRACE_MS)
-        }
+        // [T-tts-single-entry] Thin delegate: speak, then wait for the queue.
+        speak(
+            text,
+            SpeakPolicy(honorReadReplies = false, interrupt = true, maxChars = WAKE_SPEECH_LIMIT),
+        )
+        val spoke = pending.get() > 0
+        awaitDone()
         return spoke
     }
+
 
     /**
      * Set by [stop] so a multi-sentence [speakBlocking] loop stops too. The
@@ -416,62 +453,54 @@ class ReadAloudPlayer(
     @Volatile
     private var blockingStop = false
 
-    private fun enqueue(raw: String) {
-        // [T-android-tts-capsule] Temporary mute suppresses NEW utterances too
-        // (not only current playback) — matching iOS, where `canPlay =
-        // isEnabled && !isMuted` gates production. Dropping here rather than at
-        // playback keeps a long mute from piling up a backlog that would all
-        // blurt out on un-mute.
-        if (!VoiceOutputState.canPlay) return
-        // [T-android-tts-scope-align] Mic-capture suppression, from iOS
-        // canSpeakNow (feedDynamicTTS logs "DROP — read-replies off
-        // (capturing)"): while the VAD/recognizer is actively capturing,
-        // reply TTS must not play — the speaker feeds straight back into the
-        // dictation mic (echo), and capture/playback also fight over the
-        // audio route. iOS drops the text outright; mirrored here.
-        val recState = SpeechRecognitionManager.state.value
-        if (recState == RecognitionState.RECORDING || recState == RecognitionState.STARTING) {
-            AppLogger.info(TAG, "enqueue dropped — mic capturing (state=$recState)")
+    /**
+     * [T-tts-single-entry] The ONE admission point for speech.
+     *
+     * Both entry points ([speak] / [stream]) funnel every sentence through
+     * here, so the read-replies / mute / mic-capture / sanitize gates exist in
+     * exactly one place.
+     */
+    private fun enqueueGated(raw: String, policy: SpeakPolicy) {
+        if (!speakAllowed(policy, VoiceOutputState.canPlay, VoiceOutputState.isMuted.value)) {
+            AppLogger.info(
+                TAG,
+                "speech dropped — gate (readReplies=${policy.honorReadReplies} " +
+                    "canPlay=${VoiceOutputState.canPlay} muted=${VoiceOutputState.isMuted.value})",
+            )
             return
         }
-        // Sanitize here, not at playback: a chunk that is pure Markdown (e.g. a
-        // fenced code block) sanitizes to empty and must not occupy the queue.
+        val recState = SpeechRecognitionManager.state.value
+        if (recState == RecognitionState.RECORDING || recState == RecognitionState.STARTING) {
+            AppLogger.info(TAG, "speech dropped — mic capturing (state=$recState)")
+            return
+        }
         val clean = VoiceTextSanitizer.sanitize(raw, linkPhrases)
         if (clean.isBlank()) return
         pending.incrementAndGet()
         _isSpeaking.value = true
         if (ownsCapsule()) VoiceOutputState.isSpeaking.value = true
-        // [T-android-tts-stream-warmup] The moment a complete sentence becomes
-        // speakable - before synthesis/playback latency inflates the timestamp.
+        // [T-android-tts-stream-warmup] First speakable sentence of the turn.
         onFirstSpeakable?.let { hook ->
             hook(android.os.SystemClock.elapsedRealtime())
-            onFirstSpeakable = null // once per turn
+            onFirstSpeakable = null
         }
         queue.trySend(clean)
     }
 
-    /**
-     * [T-local-tts-capsule] Same queue mechanics as [enqueue], minus the
-     * read-replies gate. Mute is still honoured: it is the explicit "speaker
-     * off" control, and the capsule's double-tap mute must not be immediately
-     * contradicted by the next local announcement.
-     */
-    private fun enqueueLocal(raw: String) {
-        if (VoiceOutputState.isMuted.value) {
-            AppLogger.info(TAG, "local announcement dropped — muted")
-            return
-        }
-        val recState = SpeechRecognitionManager.state.value
-        if (recState == RecognitionState.RECORDING || recState == RecognitionState.STARTING) {
-            AppLogger.info(TAG, "local announcement dropped — mic capturing (state=$recState)")
-            return
-        }
-        val clean = VoiceTextSanitizer.sanitize(raw, linkPhrases)
+    /** Split [text] the way every path does and admit each piece. */
+    private fun speakWhole(text: String, policy: SpeakPolicy) {
+        val capped = if (text.length > policy.maxChars) text.take(policy.maxChars) else text
+        val clean = VoiceTextSanitizer.sanitize(capped, linkPhrases)
         if (clean.isBlank()) return
-        pending.incrementAndGet()
-        _isSpeaking.value = true
-        if (ownsCapsule()) VoiceOutputState.isSpeaking.value = true
-        queue.trySend(clean)
+        val buffer = StringBuilder(clean)
+        val pieces = SpeechSentenceSplitter
+            .extractCompleteSentences(buffer, streaming = false)
+            .toMutableList()
+        val tail = buffer.toString().trim()
+        buffer.setLength(0)
+        if (tail.isNotEmpty()) pieces.add(tail)
+        if (pieces.isEmpty()) pieces.add(clean)
+        pieces.forEach { enqueueGated(it, policy) }
     }
 
     /**
@@ -494,10 +523,8 @@ class ReadAloudPlayer(
             val r = queue.tryReceive()
             if (r.isSuccess) held.add(r.getOrThrow()) else break
         }
-        // The un-terminated tail counts as pending speech too.
-        val tail = sentenceBuffer.toString().trim()
-        sentenceBuffer.setLength(0)
-        if (tail.isNotEmpty()) held.add(tail)
+        // [T-tts-single-entry] An un-terminated tail now lives in the
+        // SpeechStream's own buffer; nothing to move here.
         heldForCapture.addAll(held)
 
         playbackFinisher?.invoke()
@@ -519,7 +546,7 @@ class ReadAloudPlayer(
         // Back through enqueue so the mute / still-capturing / sanitize gates
         // all re-apply — the user may have muted or started talking again
         // while we were paused.
-        toSpeak.forEach { enqueue(it) }
+        toSpeak.forEach { enqueueGated(it, SpeakPolicy(interrupt = false)) }
         AppLogger.info(TAG, "resumed after mic capture — re-queued ${toSpeak.size} utterance(s)")
     }
 
@@ -529,7 +556,6 @@ class ReadAloudPlayer(
         // A real stop supersedes a capture pause: nothing held is still wanted.
         capturePaused = false
         heldForCapture.clear()
-        sentenceBuffer.setLength(0)
         while (queue.tryReceive().isSuccess) { /* drain */ }
         // Unblock the worker BEFORE releasing, so the in-flight utterance's
         // suspension completes instead of waiting on callbacks that a released
@@ -934,5 +960,8 @@ class ReadAloudPlayer(
     companion object {
         private const val TAG = "ReadAloud"
         private const val POLL_MS = 80L
+
+        /** [T-tts-single-entry] 唤醒对话单次朗读字数上限（沿用旧 600 字裁剪）。 */
+        const val WAKE_SPEECH_LIMIT = 600
     }
 }

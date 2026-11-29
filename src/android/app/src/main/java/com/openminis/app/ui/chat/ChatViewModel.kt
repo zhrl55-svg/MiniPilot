@@ -142,13 +142,20 @@ class ChatViewModel(
         /**
          * [T-android-chat-mode] 闲聊模式的回复上限。
          *
-         * 闲聊要的是快和自然：短回复、低延迟。这个上限只缩小输出预算，
-         * 仍受模型自身与上下文窗口的约束（dynamicMaxTokens 先算一层）。
+         * 800 太紧：几轮之后模型想多说两句就被截断。放宽到 4096（仍远低于
+         * 助手模式的 128K），语气约束交给系统提示的「口语短句」而不是靠
+         * 硬截断。仍受 dynamicMaxTokens 的模型/窗口上限约束。
          */
-        private const val CHAT_MODE_MAX_TOKENS = 800
+        private const val CHAT_MODE_MAX_TOKENS = 4096
 
-        /** [T-android-chat-mode] 闲聊只带最近 6 条消息（约三轮问答）。 */
-        private const val CHAT_MODE_HISTORY_MESSAGES = 6
+        /**
+         * [T-android-chat-mode] 闲聊带最近 16 条消息（约八轮问答）。
+         *
+         * 原来 6 条只够三轮，用户一句「刚才说的那个」就接不上。16 条既保住
+         * 上下文，又不至于把整段历史都拖进来——闲聊的延迟主要还是靠
+         * 提示词的短句要求和 thinking=OFF 来保证。
+         */
+        private const val CHAT_MODE_HISTORY_MESSAGES = 16
 
         /**
          * [T-android-chat-mode] 闲聊模式追加到系统提示末尾的规则。
@@ -11344,14 +11351,20 @@ class ChatViewModel(
     private fun ensureReplyReaderJob() {
         if (replyReaderJob?.isActive == true) return
         replyReaderJob = viewModelScope.launch(Dispatchers.Main.immediate) {
+            // [T-tts-single-entry] ONE streaming speech session per reply.
+            var session: com.openminis.app.speech.SpeechStream? = null
             for (chunk in replyDelta) {
                 if (chunk.isEmpty()) {
-                    replyReader?.flush()
+                    session?.end()
+                    session = null
                     continue
                 }
                 if (!com.openminis.app.speech.VoiceOutputState.canPlay) continue
-                ensureReplyReader().appendText(chunk)
+                session = session ?: ensureReplyReader()
+                    .stream(com.openminis.app.speech.SpeakPolicy(interrupt = false))
+                session.feed(chunk)
             }
+            session?.end()
         }
     }
 

@@ -424,42 +424,9 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
         _isSpeaking.value = true
     }
 
-    /**
-     * Feed a chunk of streaming AI output. Any complete sentences the chunk
-     * produces (boundary characters: `。！？.!?\n` — same set as iOS
-     * `extractNewSentences` in AIChatViewModel) are immediately enqueued for
-     * TTS via [speakQueued], so the first sentence starts speaking the moment
-     * its terminator arrives instead of waiting for the full response.
-     *
-     * Incomplete tail text stays in [sentenceBuffer] until the next call, or
-     * until [flush] runs at stream end.
-     *
-     * Safe to call before [init]/onInit — chunks are still split; the TTS
-     * engine simply drops them if not yet ready (speakQueued guards).
-     */
-    fun appendText(chunk: String) {
-        if (chunk.isEmpty()) return
-        sentenceBuffer.append(chunk)
-        val sentences = extractCompleteSentences(sentenceBuffer)
-        if (sentences.isEmpty()) return
-        for (sentence in sentences) {
-            speakQueued(sentence)
-        }
-    }
+    // [T-tts-single-entry] removed duplicate streaming API; use ReadAloudPlayer.stream().
 
-    /**
-     * Emit the remaining buffered tail (a sentence fragment with no trailing
-     * punctuation) as a final utterance. Call at the end of a streaming
-     * response. Mirrors iOS's post-stream "flush remaining speech" logic.
-     */
-    fun flush() {
-        if (sentenceBuffer.isEmpty()) return
-        val tail = sentenceBuffer.toString().trim()
-        sentenceBuffer.setLength(0)
-        if (tail.isNotEmpty()) {
-            speakQueued(tail)
-        }
-    }
+    // [T-tts-single-entry] removed duplicate streaming API; use ReadAloudPlayer.stream().
 
     /**
      * [T-android-tts-intranumber-guard] Delegates to the shared

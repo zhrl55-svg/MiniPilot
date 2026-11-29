@@ -993,13 +993,25 @@ class WakeWordService : Service() {
     private fun onWakeHit(word: String) {
         val now = SystemClock.elapsedRealtime()
         if (now < wakingUntil || destroying || conversationState != ConversationState.IDLE) return
-        // [T-tts-barge-in] The engine now stays up while read-aloud audio is
-        // playing, so the stop phrase can be heard. A wake-word hit in that
-        // window is the assistant's own voice leaking into the microphone,
-        // not the user — drop it before it arms the suppression window.
+        // [T-wake-word-barge-in] A wake-word hit during read-aloud used to be
+        // dropped unconditionally (the assistant's own voice leaking into the
+        // mic). Now "小派" interrupts a long reply. The echo guard below drops
+        // hits that are just the spoken text being heard back.
         if (VoiceOutputState.isSpeaking.value) {
-            AppLogger.info(TAG, "忽略播报期间的唤醒命中「$word」")
-            VoiceWakeState.trace(this, "忽略播报期间的唤醒命中 $word")
+            val currentSpeech = VoiceOutputState.currentSpeechText.value.orEmpty()
+            // The spotter fires at the END of the keyword. If the reply being
+            // spoken contains that word, the hit is almost certainly our own
+            // voice; keep ignoring it. When the user says it over the reply,
+            // the sentence under the speaker is unrelated.
+            if (currentSpeech.contains(word, ignoreCase = true)) {
+                AppLogger.info(TAG, "忽略播报回声中的唤醒命中「$word」")
+                VoiceWakeState.trace(this, "忽略播报回声中的唤醒命中 $word")
+                return
+            }
+            AppLogger.info(TAG, "播报期间唤醒打断「$word」")
+            VoiceWakeState.trace(this, "播报期间唤醒打断 $word")
+            stopSpeakingNow()
+            // Stop signal only — do NOT arm wakingUntil or start a turn.
             return
         }
         wakingUntil = now + WAKE_SUPPRESS_MS
