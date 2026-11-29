@@ -306,10 +306,6 @@ class WakeWordService : Service() {
         @Volatile
         private var workPausedThisTurn = false
 
-        /** Last session whose current turn was cancelled by a pause phrase. */
-        @Volatile
-        private var pausedSessionId: String? = null
-
         /** Whether the wake conversation is currently handling a spoken turn. */
         fun isWakeConversationRunning(): Boolean = wakeConversationRunning
 
@@ -743,7 +739,6 @@ class WakeWordService : Service() {
         // streaming its read-aloud again.
         wakeConversationRunning = false
         workPausedThisTurn = false
-        pausedSessionId = null
         pendingModeSwitchNotice = null
         if (instance === this) instance = null
         gateJob?.cancel()
@@ -1044,30 +1039,49 @@ class WakeWordService : Service() {
      */
     private suspend fun onPausePhraseHit(word: String) {
         if (VoiceOutputState.isSpeaking.value) return
+        if (conversationState == ConversationState.VERIFYING) return
         val sessionId = runCatching { WakeConversation.ensureSession(this@WakeWordService) }.getOrNull()
             ?: return
         if (ChatModeStore.modeFor(sessionId) != ChatMode.ASSISTANT) return
         if (!SessionActivityTracker.isActive(sessionId)) return
-        if (conversationState != ConversationState.IDLE && conversationState != ConversationState.REPLYING) return
+
+        // A pause may arrive while the service is in IDLE (a task the user
+        // typed) or LISTENING (the window left open by the previous pause).
+        // In both cases the ASR path for this same audio must be cancelled,
+        // or "停一下" would also be submitted as a normal request.
+        if (conversationState != ConversationState.REPLYING) {
+            pendingUtterances.clear()
+            removeVad()
+            stopPreviewLoop()
+            conversationState = ConversationState.REPLYING
+        }
 
         val cancelled = SessionActivityTracker.cancelSession(sessionId)
-        if (!cancelled) return
+        if (!cancelled) {
+            // We may already have switched out of LISTENING above; restore a
+            // usable window instead of leaving the service in REPLYING.
+            resumeListening(renewWindow = true)
+            return
+        }
+        // Only a voice turn has an in-flight ask() that must suppress its
+        // reply. A typed task has no handleUtterance waiting for it.
         workPausedThisTurn = true
-        pausedSessionId = sessionId
         AppLogger.info(TAG, "语音暂停「$word」 sid=$sessionId")
         VoiceWakeState.trace(this, "语音暂停 $word")
         // The canceller may be running on another thread; let the stream job
         // unwind before we speak, so its own TTS cannot overlap the notice.
         delay(150)
         stopSpeakingNow()
+        publish(VoiceWakePhase.REPLYING, "已暂停")
         val tts = tts ?: com.openminis.app.speech.TextToSpeechManager().also {
             it.init(applicationContext)
             tts = it
         }
         WakeConversation.speakQuietly(tts, "已暂停")
-        if (conversationState == ConversationState.REPLYING) {
-            resumeListening()
-        }
+        // [T-voice-work-pause] This was a control phrase, not a reply that
+        // was cut off; the next utterance must keep the normal echo guard.
+        speechStopRequested = false
+        resumeListening(renewWindow = true)
     }
 
     private fun onWakeHit(word: String) {
@@ -1658,6 +1672,13 @@ class WakeWordService : Service() {
         enabled: Boolean,
         permission: Boolean,
     ) {
+        // [T-voice-work-pause] KWS must keep matching pause phrases during
+        // LISTENING and REPLYING, not only while TTS is audible. Normal wake
+        // hits are still ignored outside IDLE; only the pause branch acts.
+        // VERIFYING stays off: a second hit there would race the voiceprint.
+        if (conversationState != ConversationState.VERIFYING) {
+            engine?.setDetecting(true)
+        }
         // [T-wake-reply-state] A reply that is still audible must never be
         // treated as a listening turn. Keep the overlay in REPLYING (speaker,
         // not microphone), hold the sleep window, and keep KWS armed for an
@@ -2195,8 +2216,9 @@ class WakeWordService : Service() {
         // 会播真实结果，这时模型返回的文本（快路径写进聊天的气泡标题）就
         // 不该再念一遍。标记的粒度是「这一轮 ask()」。
         VoiceTurnSpeech.beginTurn()
-        workPausedThisTurn = sessionId == pausedSessionId
-        pausedSessionId = null
+        // A new turn starts un-paused. A pause that lands while ask() is
+        // running sets this flag and is consumed when ask() returns.
+        workPausedThisTurn = false
         // [T-voice-work-pause] A long assistant turn has no speech to interrupt,
         // so let the same KWS engine keep matching pause phrases while
         // ask() drains tools and queries.
@@ -2532,7 +2554,6 @@ class WakeWordService : Service() {
     private fun sleepConversation() {
         wakeConversationRunning = false
         workPausedThisTurn = false
-        pausedSessionId = null
         pendingModeSwitchNotice = null
         if (conversationState == ConversationState.IDLE) return
         conversationState = ConversationState.IDLE
@@ -2549,7 +2570,6 @@ class WakeWordService : Service() {
     private fun abortConversation(reason: String) {
         wakeConversationRunning = false
         workPausedThisTurn = false
-        pausedSessionId = null
         pendingModeSwitchNotice = null
         if (conversationState == ConversationState.IDLE) return
         val wasReplying = conversationState == ConversationState.REPLYING
