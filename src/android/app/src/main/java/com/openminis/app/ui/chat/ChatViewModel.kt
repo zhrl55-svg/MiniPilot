@@ -11262,11 +11262,49 @@ class ChatViewModel(
     private var replyReader: com.openminis.app.speech.ReadAloudPlayer? = null
     private var replyReaderJob: kotlinx.coroutines.Job? = null
 
+    /** [T-android-tts-stream-warmup] Per-turn timestamps for log self-proof. */
+    private val ttsTelemetry = com.openminis.app.speech.StreamingTtsTelemetry()
+
+    /** [T-android-tts-stream-warmup] Actual deltas fed into the reader this turn. */
+    private var replyDeltaFed = 0
+
+    /**
+     * [T-android-tts-stream-warmup] Start warming the TTS engine as soon as
+     * the FIRST stream chunk arrives (usually the thinking phase) - not when
+     * the first sentence shows up. Also constructs the player early so its
+     * TextToSpeech engine binding overlaps with model generation.
+     */
+    private fun warmTtsForTurn(diagSid: String, turn: Int) {
+        if (!com.openminis.app.speech.VoiceOutputState.canPlay) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        ttsTelemetry.beginTurn(now, "$diagSid#$turn")
+        replyDeltaFed = 0
+        val reader = replyReader ?: com.openminis.app.speech.ReadAloudPlayer(context).also { replyReader = it }
+        reader.onFirstSpeakable = { at ->
+            ttsTelemetry.firstSpeakable(at)
+            AppLogger.info(
+                TAG_STREAM,
+                "[TTS-PROOF] FIRST-SPEAKABLE ${ttsTelemetry.summary()}",
+            )
+        }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            reader.warmup()
+            val readyAt = android.os.SystemClock.elapsedRealtime()
+            ttsTelemetry.engineReady(readyAt)
+            AppLogger.info(
+                TAG_STREAM,
+                "[TTS-PROOF] ENGINE-READY ${ttsTelemetry.summary()}",
+            )
+        }
+        AppLogger.info(TAG_STREAM, "[TTS-PROOF] TURN-START ${ttsTelemetry.summary()}")
+    }
+
     /** Enqueue one raw SSE delta for the main-thread reader. */
     private fun feedReplyDelta(text: String) {
         if (text.isEmpty()) return
         if (!com.openminis.app.speech.VoiceOutputState.canPlay) return
         replyDelta.trySend(text)
+        replyDeltaFed++
         ensureReplyReaderJob()
     }
 
@@ -13201,6 +13239,11 @@ class ChatViewModel(
                             "ttfbMs=${android.os.SystemClock.elapsedRealtime() - streamStartMs} " +
                             "kind=${chunk.javaClass.simpleName}",
                     )
+                    // [T-android-tts-stream-warmup] The thinking phase is the
+                    // best window to bind the TTS engine - it overlaps with
+                    // model generation and costs nothing on the critical path
+                    // once the first sentence arrives.
+                    warmTtsForTurn(diagSid, turn)
                 }
                 when (chunk) {
                     is LLMStreamChunk.ThinkingDelta -> {
@@ -13613,6 +13656,15 @@ class ChatViewModel(
                     // [T-android-tts-stream-replies] No more deltas: speak the
                     // buffered tail (a final sentence without punctuation).
                     flushReplyDelta()
+                    // [T-android-tts-stream-warmup] Log the whole timeline so
+                    // "first sentence before whole reply" is provable from logs.
+                    ttsTelemetry.streamEnd(android.os.SystemClock.elapsedRealtime())
+                    if (ttsTelemetry.turnStartMs > 0L) {
+                        AppLogger.info(
+                            TAG_STREAM,
+                            "[TTS-PROOF] STREAM-END ${ttsTelemetry.summary()} deltasFed=$replyDeltaFed",
+                        )
+                    }
                     // T256: reset throttle bookkeeping for the next turn so the
                     // first delta of the next assistant message fires immediately
                     // rather than coalescing against this turn's stale baseline.

@@ -149,6 +149,55 @@ class ReadAloudPlayer(
     private val sentenceBuffer = StringBuilder()
 
     /**
+     * [T-android-tts-stream-warmup] Provider voice pre-resolved during the
+     * thinking phase, so the first sentence does not pay for repository
+     * lookup, credential request, adapter construction and voice pick.
+     * Cached per turn only - a credential can rotate between turns.
+     */
+    private data class WarmProvider(
+        val instance: com.openminis.app.data.model.ProviderInstance,
+        val modelEntry: com.openminis.app.data.model.ModelEntry,
+        val voice: com.openminis.app.provider.voice.VoiceProvider,
+        val pickedVoice: String?,
+    )
+    @Volatile
+    private var warmProvider: WarmProvider? = null
+
+    /** [T-android-tts-stream-warmup] Optional telemetry hook, set by the chat VM. */
+    @Volatile
+    var onFirstSpeakable: ((Long) -> Unit)? = null
+
+    /**
+     * [T-android-tts-stream-warmup] Prepare everything the first utterance
+     * needs BEFORE the first sentence arrives. Safe to call on a background
+     * thread; the actual state writes are minimal and the engine await is
+     * suspendable. Returns true when the engine is ready.
+     */
+    suspend fun warmup() {
+        val started = android.os.SystemClock.elapsedRealtime()
+        val engineReady = system.awaitReady()
+        val resolved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val app = appContext as? MinisApp ?: return@withContext null
+                if (!app.subsystemsReady()) return@withContext null
+                val entry = app.providerRepository.resolveVoiceOutputEntry() ?: return@withContext null
+                val (instance, modelEntry) = entry
+                val key = app.providerRepository.requestCredential(instance) ?: return@withContext null
+                val voice = VoiceProviderFactory.make(instance, key) ?: return@withContext null
+                if (!voice.supportsVoiceOutput) return@withContext null
+                val picked = app.providerRepository.voiceOutputCloudVoice(instance.id)
+                WarmProvider(instance, modelEntry, voice, picked)
+            }.getOrNull()
+        }
+        warmProvider = resolved
+        AppLogger.info(
+            TAG,
+            "warmup done engineReady=$engineReady provider=" + (resolved != null) +
+                " elapsed=" + (android.os.SystemClock.elapsedRealtime() - started) + "ms",
+        )
+    }
+
+    /**
      * [T-android-tts-stop-on-capture] Utterances parked by [suspendForCapture]
      * while the microphone is open, replayed by [resumeAfterCapture].
      *
@@ -392,6 +441,12 @@ class ReadAloudPlayer(
         pending.incrementAndGet()
         _isSpeaking.value = true
         if (ownsCapsule()) VoiceOutputState.isSpeaking.value = true
+        // [T-android-tts-stream-warmup] The moment a complete sentence becomes
+        // speakable - before synthesis/playback latency inflates the timestamp.
+        onFirstSpeakable?.let { hook ->
+            hook(android.os.SystemClock.elapsedRealtime())
+            onFirstSpeakable = null // once per turn
+        }
         queue.trySend(clean)
     }
 
@@ -530,29 +585,47 @@ class ReadAloudPlayer(
 
     /** @return true when the text produced audible speech. */
     private suspend fun speakOne(text: String): Boolean {
-        val entry = runCatching {
-            (appContext as? MinisApp)?.providerRepository?.resolveVoiceOutputEntry()
-        }.getOrNull()
-
-        if (entry != null) {
-            val (instance, modelEntry) = entry
-            // [T-android-tts-capsule] Surface the ACTUALLY-synthesizing model
-            // on the capsule's chip (falls back to the system label below when
-            // this path fails over).
+        var providerConfigured = false
+        val warm = warmProvider
+        if (warm != null) {
+            providerConfigured = true
             if (ownsCapsule()) {
                 VoiceOutputState.activeModelLabel.value =
-                    modelEntry.model.displayName.ifBlank { modelEntry.model.id }
+                    warm.modelEntry.model.displayName.ifBlank { warm.modelEntry.model.id }
             }
-            val ok = runCatching { speakViaProvider(instance, modelEntry, text) }
-                .getOrElse {
-                    AppLogger.error(
-                        TAG,
-                        "provider TTS failed (model=${modelEntry.model.id} " +
-                            "vendor=${instance.providerType}), falling back to system engine: $it",
-                    )
-                    false
-                }
+            val ok = runCatching {
+                speakViaProvider(warm.instance, warm.modelEntry, text, warm.voice, warm.pickedVoice)
+            }.getOrElse {
+                AppLogger.error(
+                    TAG,
+                    "provider TTS failed (model=${warm.modelEntry.model.id} " +
+                        "vendor=${warm.instance.providerType}), falling back to system engine: $it",
+                )
+                false
+            }
             if (ok) return true
+        } else {
+            val entry = runCatching {
+                (appContext as? MinisApp)?.providerRepository?.resolveVoiceOutputEntry()
+            }.getOrNull()
+            if (entry != null) {
+                providerConfigured = true
+                val (instance, modelEntry) = entry
+                if (ownsCapsule()) {
+                    VoiceOutputState.activeModelLabel.value =
+                        modelEntry.model.displayName.ifBlank { modelEntry.model.id }
+                }
+                val ok = runCatching { speakViaProvider(instance, modelEntry, text) }
+                    .getOrElse {
+                        AppLogger.error(
+                            TAG,
+                            "provider TTS failed (model=${modelEntry.model.id} " +
+                                "vendor=${instance.providerType}), falling back to system engine: $it",
+                        )
+                        false
+                    }
+                if (ok) return true
+            }
         }
         if (ownsCapsule()) VoiceOutputState.activeModelLabel.value = null // system engine
         if (!speakViaSystem(text)) {
@@ -562,7 +635,7 @@ class ReadAloudPlayer(
             // why read-aloud "just works" there while Android could go silent
             // with no feedback at all — the reported OPPO symptom. Tell the user
             // once instead of swallowing it.
-            notifySpeechUnavailable(providerConfigured = entry != null)
+            notifySpeechUnavailable(providerConfigured = providerConfigured)
             return false
         }
         return true
@@ -592,6 +665,8 @@ class ReadAloudPlayer(
         instance: com.openminis.app.data.model.ProviderInstance,
         modelEntry: com.openminis.app.data.model.ModelEntry,
         text: String,
+        preResolvedVoice: com.openminis.app.provider.voice.VoiceProvider? = null,
+        preResolvedPickedVoice: String? = null,
     ): Boolean {
         // [T-android-safemode-lateinit-crash-147] `?.` guards a null
         // Application but NOT an unassigned lateinit — the getter throws.
@@ -608,13 +683,16 @@ class ReadAloudPlayer(
         // it covers keyless compat endpoints / OAuth instances whose token is
         // stored elsewhere. loadApiKey made read-aloud silently skip providers
         // that Quick Test could synthesize fine.
-        val apiKey = repo.requestCredential(instance)
-            ?: return false.also { AppLogger.error(TAG, "provider TTS skipped: no credential for ${instance.id}") }
-        val voice = VoiceProviderFactory.make(instance, apiKey)
-            ?: return false.also { AppLogger.error(TAG, "provider TTS skipped: no voice adapter for ${instance.providerType}/${instance.customBaseURL}") }
-        if (!voice.supportsVoiceOutput) {
-            AppLogger.error(TAG, "provider TTS skipped: ${voice.javaClass.simpleName} does not support output")
-            return false
+        val voice = preResolvedVoice ?: run {
+            val apiKey = repo.requestCredential(instance)
+                ?: return false.also { AppLogger.error(TAG, "provider TTS skipped: no credential for ${instance.id}") }
+            val made = VoiceProviderFactory.make(instance, apiKey)
+                ?: return false.also { AppLogger.error(TAG, "provider TTS skipped: no voice adapter for ${instance.providerType}/${instance.customBaseURL}") }
+            if (!made.supportsVoiceOutput) {
+                AppLogger.error(TAG, "provider TTS skipped: ${made.javaClass.simpleName} does not support output")
+                return false
+            }
+            made
         }
 
         // [T-android-tts-capsule] Drives the capsule's rotating-arc loading
@@ -626,7 +704,7 @@ class ReadAloudPlayer(
         // convention QuickTestSheet relies on, iOS 0a52bdbf). MiniMax is the
         // exception: model and voice are separate namespaces, so the Settings
         // screen stores the picked voice per instance and it wins here.
-        val pickedCloudVoice = repo.voiceOutputCloudVoice(instance.id)
+        val pickedCloudVoice = preResolvedPickedVoice ?: repo.voiceOutputCloudVoice(instance.id)
         val data = try {
             withContext(Dispatchers.IO) {
                 voice.synthesize(
