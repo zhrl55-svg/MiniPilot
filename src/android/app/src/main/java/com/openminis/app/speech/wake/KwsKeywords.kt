@@ -32,7 +32,22 @@ object KwsKeywords {
         "你好小敏" to "n ǐ h ǎo x iǎo m ǐn @你好小敏",
         "小敏" to "x iǎo m ǐn @小敏",
         "小派" to "x iǎo p ài @小派",
+        // [T-voice-work-pause] KWS control phrases for pausing an assistant
+        // turn. Token rows mirror the same pinyin format as the wake words.
+        "停一下" to "t íng y ī xià @停一下",
+        "先停下来" to "xiān t íng xià l ái @先停下来",
+        "停下来" to "t íng xià l ái @停下来",
+        "停一停" to "t íng y ī t íng @停一停",
+        "先停" to "xiān t íng @先停",
+        "停住" to "t íng zhù @停住",
     )
+
+    /** Labels that pause assistant work rather than start a voice turn. */
+    val PAUSE_PHRASES: Set<String> = setOf(
+        "停一下", "先停下来", "停下来", "停一停", "先停", "停住",
+    )
+
+    fun isPausePhrase(word: String): Boolean = word.trim() in PAUSE_PHRASES
 
     /**
      * Loaded reflectively so merely referencing this object on API 26 does not

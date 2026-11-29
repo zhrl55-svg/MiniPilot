@@ -19140,7 +19140,7 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
      *   running and able to report back, and kill only the foreground commands
      *   of the shell pool so background processes survive.
      */
-    fun cancelStream(keepBackground: Boolean = false) {
+    fun cancelStream(keepBackground: Boolean = false, pauseForVoice: Boolean = false) {
         com.openminis.app.diagnostics.JankDiag.onCancelStreamStart()
         // [T-android-stop-late-write] Log the real flag. This used to print a
         // literal "_isStreaming=false" whatever the state, which made a field
@@ -19248,9 +19248,13 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         // instead of leaving them stuck as dashed bubbles waiting for a manual
         // long-press retry.
         val pending = _promptQueue.value
-        if (pending.isNotEmpty()) {
+        if (pending.isNotEmpty() && !pauseForVoice) {
             AppLogger.info(TAG_STREAM, "cancel — ${pending.size} queued prompt(s) remain, restarting drain")
             resumeQueueAfterCancel()
+        } else if (pending.isNotEmpty() && pauseForVoice) {
+            // [T-voice-work-pause] A spoken pause stops the current turn and
+            // leaves the queue parked for the next user action.
+            AppLogger.info(TAG_STREAM, "voice pause — ${pending.size} queued prompt(s) remain parked")
         }
         com.openminis.app.diagnostics.JankDiag.onCancelStreamEnd()
     }

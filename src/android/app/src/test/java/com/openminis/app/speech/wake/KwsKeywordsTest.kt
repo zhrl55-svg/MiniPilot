@@ -24,6 +24,20 @@ class KwsKeywordsTest {
     }
 
     @Test
+    fun pausePhrasesUsePrecomputedTonalPinyin() {
+        assertEquals("t íng y ī xià @停一下", KwsKeywords.line("停一下"))
+        assertEquals("xiān t íng @先停", KwsKeywords.line("先停"))
+        assertEquals("t íng zhù @停住", KwsKeywords.line("停住"))
+    }
+
+    @Test
+    fun pausePhraseLabelsAreRecognised() {
+        org.junit.Assert.assertTrue(KwsKeywords.isPausePhrase("停一下"))
+        org.junit.Assert.assertTrue(KwsKeywords.isPausePhrase("先停下来"))
+        org.junit.Assert.assertFalse(KwsKeywords.isPausePhrase("小派"))
+    }
+
+    @Test
     fun blankAndDuplicateWordsAreDropped() {
         assertNull(KwsKeywords.line(" "))
         assertEquals(

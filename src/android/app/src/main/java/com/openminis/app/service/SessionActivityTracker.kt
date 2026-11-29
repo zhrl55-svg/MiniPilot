@@ -934,6 +934,29 @@ object SessionActivityTracker {
     }
 
     /**
+     * [T-voice-work-pause] Cancel only the named session's current turn.
+     *
+     * Unlike [cancelAllActiveStreams], a spoken pause must leave background
+     * sessions and scheduled work alone. Returns whether a live canceller was
+     * invoked; the caller uses that to decide whether to say "已暂停".
+     */
+    fun cancelSession(sessionId: String): Boolean {
+        val cancel = synchronized(streamCancellers) { streamCancellers[sessionId] }
+        if (cancel == null) {
+            Log.d(TAG, "cancelSession: no live canceller for $sessionId")
+            return false
+        }
+        Log.d(TAG, "cancelSession: dispatching to $sessionId")
+        try {
+            cancel()
+            return true
+        } catch (e: Exception) {
+            Log.w(TAG, "cancelSession canceller threw: ${e.message}")
+            return false
+        }
+    }
+
+    /**
      * Returns whether a specific session is currently active.
      */
     fun isActive(sessionId: String): Boolean = sessionId in _activeSessions.value
