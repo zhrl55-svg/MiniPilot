@@ -202,6 +202,15 @@ class ReadAloudPlayer(
     var onFirstSpeakable: ((Long) -> Unit)? = null
 
     /**
+     * [T-wake-reply-state] True when at least one enqueued utterance actually
+     * reached synthesis/playback. Compared with `pending > 0`, which only says
+     * something was admitted, this distinguishes "spoke" from "silently
+     * dropped by a gate or a broken engine" for speakBlocking's return value.
+     */
+    @Volatile
+    private var spokeSinceLastSpeak = false
+
+    /**
      * [T-android-tts-stream-warmup] Prepare everything the first utterance
      * needs BEFORE the first sentence arrives. Safe to call on a background
      * thread; the actual state writes are minimal and the engine await is
@@ -262,11 +271,15 @@ class ReadAloudPlayer(
             for (text in queue) {
                 // [T-tts-barge-in] Publish what is about to be audible so the
                 // wake service's idle barge-in can reject its own echo when
-                // matching a spoken stop command.
-                if (ownsCapsule()) VoiceOutputState.currentSpeechText.value = text
+                // matching a spoken stop command. The wake player is
+                // unregistered from the capsule, so updating currentSpeechText
+                // unconditionally is what lets keyword barge-in see the words
+                // being spoken and reject its own echo.
+                VoiceOutputState.currentSpeechText.value = text
                 try {
-                    runCatching { speakOne(text) }
-                        .onFailure { AppLogger.error(TAG, "utterance failed: $it") }
+                    runCatching {
+                        if (speakOne(text)) spokeSinceLastSpeak = true
+                    }.onFailure { AppLogger.error(TAG, "utterance failed: $it") }
                 } finally {
                     // [T-readaloud-focus] Every utterance ends here — done,
                     // failed, or cancelled — so focus can never outlive it by
@@ -334,6 +347,7 @@ class ReadAloudPlayer(
      */
     fun speak(text: String, policy: SpeakPolicy = SpeakPolicy()) {
         if (policy.interrupt) stop()
+        spokeSinceLastSpeak = false
         speakWhole(text, policy)
     }
 
@@ -440,9 +454,8 @@ class ReadAloudPlayer(
             text,
             SpeakPolicy(honorReadReplies = false, interrupt = true, maxChars = WAKE_SPEECH_LIMIT),
         )
-        val spoke = pending.get() > 0
         awaitDone()
-        return spoke
+        return spokeSinceLastSpeak
     }
 
 
@@ -478,7 +491,12 @@ class ReadAloudPlayer(
         if (clean.isBlank()) return
         pending.incrementAndGet()
         _isSpeaking.value = true
-        if (ownsCapsule()) VoiceOutputState.isSpeaking.value = true
+        // [T-wake-reply-state] The wake conversation's player is deliberately
+        // unregistered from the capsule, but the wake service gates its
+        // LISTENING/REPLYING transition and keyword barge-in on this global
+        // flag. Mirror it regardless of capsule ownership; the registry still
+        // keeps the capsule's stop/mute controls scoped to the active player.
+        VoiceOutputState.isSpeaking.value = true
         // [T-android-tts-stream-warmup] First speakable sentence of the turn.
         onFirstSpeakable?.let { hook ->
             hook(android.os.SystemClock.elapsedRealtime())
@@ -584,13 +602,15 @@ class ReadAloudPlayer(
      * independent of what the collector does on resume.
      */
     private fun clearSpeakingState() {
-        val owned = ownsCapsule()
+        // Clear THIS player first: anyPlayerSpeaking() reads the same flag, so
+        // querying before clearing would always see ourselves and never clear
+        // the global mirror. After that, only a DIFFERENT live player may keep
+        // the capsule's speaking state up.
         _isSpeaking.value = false
-        if (owned) {
-            VoiceOutputState.isSpeaking.value = false
-            VoiceOutputState.isSynthesizing.value = false
-            VoiceOutputState.currentSpeechText.value = ""
-        }
+        if (VoiceOutputState.anyPlayerSpeaking()) return
+        VoiceOutputState.isSpeaking.value = false
+        VoiceOutputState.isSynthesizing.value = false
+        VoiceOutputState.currentSpeechText.value = ""
     }
 
     /** Release both engines. Call from the owner's DisposableEffect. */

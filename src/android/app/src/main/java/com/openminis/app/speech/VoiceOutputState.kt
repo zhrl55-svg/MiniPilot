@@ -280,6 +280,24 @@ object VoiceOutputState {
         }
     }
 
+    /**
+     * [T-wake-reply-state] True while ANY live ReadAloudPlayer still has audio
+     * queued or playing — registered or not. The wake service's own player is
+     * deliberately off the capsule registry, so `activePlayer`/`players` alone
+     * cannot tell whether the global speaking mirror may be cleared.
+     */
+    fun anyPlayerSpeaking(): Boolean = synchronized(players) {
+        players.any { runCatching { it.isSpeaking.value }.getOrDefault(false) }
+    } || wakePlayer?.isSpeaking?.value == true
+
+    /** The wake service's long-lived player, which stays off the capsule stack. */
+    @Volatile
+    private var wakePlayer: ReadAloudPlayer? = null
+
+    fun registerWakePlayer(player: ReadAloudPlayer?) {
+        wakePlayer = player
+    }
+
     fun init(context: Context) {
         if (prefs != null) return
         val p = context.applicationContext

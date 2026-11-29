@@ -620,7 +620,10 @@ class WakeWordService : Service() {
             readAloud ?: com.openminis.app.speech.ReadAloudPlayer(
                 applicationContext,
                 registerWithCapsule = false,
-            ).also { readAloud = it }
+            ).also {
+                readAloud = it
+                com.openminis.app.speech.VoiceOutputState.registerWakePlayer(it)
+            }
         }.onFailure {
             AppLogger.info(TAG, "无法创建朗读播放器：${it.message}")
         }.getOrNull()
@@ -1442,17 +1445,24 @@ class WakeWordService : Service() {
      * 不用拍脑袋的固定延时 —— announce 是延迟起播（1.2 秒），一篇新闻
      * 摘要能念近一分钟。
      *
-     * @return true 表示播报确实起播了；false 表示压根没播起来（TTS
-     *   引擎失败，或它在我们赶到之前就已经播完了）。
+     * @return true 表示播报确实起播并结束；false 表示没播起来，或等到
+     *   上限仍未真正结束（后者不能当作播完来恢复聆听）。
      */
     private suspend fun awaitAnnouncePlaybackEnd(): Boolean {
         val started = withTimeoutOrNull(ANNOUNCE_START_WAIT_MS) {
             VoiceOutputState.isSpeaking.first { it }
         } ?: return false
-        withTimeoutOrNull(ANNOUNCE_FINISH_WAIT_MS) {
+        val ended = withTimeoutOrNull(ANNOUNCE_FINISH_WAIT_MS) {
             VoiceOutputState.isSpeaking.first { !it }
+        } != null
+        if (!ended) {
+            // Never claim a 60-second announcement finished just because the
+            // bound expired: that was the race which flipped LISTENING under
+            // a still-audible reply.
+            AppLogger.info(TAG, "播报结束等待超时，保持 REPLYING 直到真正静音")
+            VoiceWakeState.trace(this, "播报结束等待超时，保持 REPLYING")
         }
-        return started
+        return started && ended
     }
 
     /**
@@ -1526,8 +1536,19 @@ class WakeWordService : Service() {
         // own TTS cannot reach. Stop them all so the spoken stop command
         // silences whichever channel is audible.
         runCatching { VoiceOutputState.stopAllPlayers() }
+        // Stop signals are real playback ends: no player will emit a completion
+        // callback after stop(), so the global mirror must be cleared here or
+        // the composer would keep showing the speaker and the conversation
+        // would stay pinned in REPLYING forever.
         VoiceOutputState.isSpeaking.value = false
         VoiceOutputState.currentSpeechText.value = ""
+        // Only a wake conversation owns the REPLYING phase. An idle read-aloud
+        // interrupted by the wake word/stop phrase has no conversation to keep
+        // in that phase; publishing it here would show a speaker that never
+        // answered anything.
+        if (conversationState != ConversationState.IDLE) {
+            VoiceWakeState.update(this, VoiceWakePhase.REPLYING, "播报已停止")
+        }
         AppLogger.info(TAG, "停止播报")
     }
 
@@ -1543,6 +1564,22 @@ class WakeWordService : Service() {
         enabled: Boolean,
         permission: Boolean,
     ) {
+        // [T-wake-reply-state] A reply that is still audible must never be
+        // treated as a listening turn. Keep the overlay in REPLYING (speaker,
+        // not microphone), hold the sleep window, and keep KWS armed for an
+        // interrupt. Normal VAD/ASR resumes only in enterListening() after
+        // the audio actually ends.
+        if (conversationState == ConversationState.REPLYING &&
+            VoiceOutputState.isSpeaking.value
+        ) {
+            if (now - lastDiagAt >= 1_000L) {
+                lastDiagAt = now
+                VoiceWakeState.trace(this, "REPLYING 播报中 KWS 待命")
+            }
+            conversationDeadline = maxOf(conversationDeadline, now + conversationWindowMs)
+            engine?.setDetecting(true)
+            return
+        }
         // One diagnostic line per second: without it there is no way to tell
         // "the microphone was deaf" from "the user did not speak" from
         // "the voiceprint rejected the sentence" once the log has rotated.
@@ -2084,13 +2121,16 @@ class WakeWordService : Service() {
             replyText = reply.orEmpty()
             // 上一轮的停止标记不能带到这一轮（否则日志会误报「被中止」）。
             speechStopRequested = false
+            // [T-wake-reply-state] KWS stays armed for the whole reply so the
+            // user can interrupt with the wake word, not only a stop phrase.
+            engine?.setDetecting(true)
             // [T-voice-single-speak] barge-in 照旧装上：播报期间麦克风一直
             // 开着，用户随时可以说「停一下 / 别说了」把这句打断 —— 这条
             // 保护不能因为抑制了模型朗读就丢掉。
             installBargeInVad(replyText)
-            // 等播报**结束**再回到普通聆听：播完，或者被停止词打断，都会
-            // 立刻返回。等的不只是延迟起播（1.2 秒），新闻摘要能念近一分
-            // 钟 —— 这期间断开的是普通 VAD，不是麦克风。
+            // 等播报**结束**再回到普通聆听：播完，或者被停止词/唤醒词打断，
+            // 都会立刻返回。等的不只是延迟起播（1.2 秒），新闻摘要能念近一
+            // 分钟 —— 这期间断开的是普通 VAD，不是麦克风。
             val spoke = awaitAnnouncePlaybackEnd()
             removeBargeInVad()
             if (spoke) {
@@ -2130,6 +2170,10 @@ class WakeWordService : Service() {
             resumeListening()
             return
         }
+        // [T-wake-reply-state] Listen for the wake word as well as the stop
+        // phrase while this reply is audible. If playback fails, restore the
+        // KWS-only state before returning to listening.
+        engine?.setDetecting(true)
         installBargeInVad(spoken)
         // [T-android-voice-synthesis-settings] Provider-first, system fallback,
         // blocking until the audio ends — the same routing chat read-aloud
@@ -2150,6 +2194,10 @@ class WakeWordService : Service() {
             WakeConversation.speak(speaker, spoken)
         }
         removeBargeInVad()
+        // [T-wake-reply-state] Barge-in VAD had ownership of engine.onFrame;
+        // releasing it must not leave the KWS starved (its own callback is
+        // installed by WakeWordEngine on the capture thread, so this only
+        // removes our secondary consumer).
         if (!spoke) {
             AppLogger.info(TAG, "回复未能播报，继续聆听")
             VoiceWakeState.trace(this, "回复未能播报")
