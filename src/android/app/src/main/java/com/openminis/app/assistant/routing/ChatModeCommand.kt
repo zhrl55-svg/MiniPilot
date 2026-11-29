@@ -18,11 +18,20 @@ object ChatModeCommand {
         "进入闲聊", "闲聊模式", "切换到闲聊", "切到闲聊", "开始闲聊",
         "随便聊聊", "陪我聊聊", "陪我聊一会", "陪我聊一会儿",
         "和我聊聊", "跟我聊聊", "聊天模式",
+        // [T-chat-mode-anywhere] More natural phrasings, still exact-match
+        // (after trailing particles) so an incidental mention never switches.
+        "咱们聊聊", "我们聊聊", "陪我聊天", "跟我聊天", "和我聊天",
+        "聊聊天", "闲聊一会", "闲聊一会儿", "随便聊", "想聊聊",
+        "进入聊天",
     )
 
     private val TO_ASSISTANT = listOf(
         "切回助手", "回到助手", "退出闲聊", "结束闲聊", "助手模式",
         "切换到助手", "切到助手", "回到助理", "切回助理",
+        // [T-chat-mode-anywhere] "stop chatting, do real work" phrasings.
+        "不聊了", "不闲聊了", "别聊了", "开始干活", "开始工作",
+        "干正事", "办正事", "切回工作", "进入工作模式",
+        "退出聊天", "结束聊天", "帮我干活",
     )
 
     /** 尾部语气词与标点：识别结果常带，去掉后再做整句比较。 */

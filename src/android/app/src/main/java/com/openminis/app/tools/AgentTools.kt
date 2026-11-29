@@ -103,7 +103,38 @@ object AgentTools {
             add(subAgentTaskDefinition(rosterNames))
         }
         if (userAskExposed && !isHelper) add(com.openminis.app.agent.userask.UserAskPromptText.definition())
+        // [T-chat-mode-anywhere] Mode switching must work from a spoken or
+        // typed sentence in EITHER mode. The deterministic command parser
+        // (ChatModeCommand) handles exact phrases with zero latency; this
+        // tool is the fallback for natural phrasing ("咱们随便聊会儿",
+        // "不聊了，帮我干活"), which the parser deliberately does not
+        // guess at. Exposed in both modes (chatModeTools whitelists it).
+        add(switchModeDefinition())
     }
+
+    /**
+     * [T-chat-mode-anywhere] Model-side mode switch — the fallback the mode
+     * docs have always referenced but which did not exist until now.
+     */
+    fun switchModeDefinition(): AgentToolDefinition = AgentToolDefinition(
+        name = "switch_mode",
+        description = "Switch this conversation between assistant mode (full tools: shell, files, browser, searches, sub agents, cross-device) and chat mode (casual talk with only local life capabilities and read-only memory). " +
+            "Call this when the user clearly wants the other mode — e.g. 'let's just chat' while in assistant mode, or 'stop chatting and help me do X' while in chat mode — and the phrase was not an exact switch command. " +
+            "Do not call it for ordinary conversation. After switching, reply briefly in the new mode's tone.",
+        parameters = mapOf(
+            "tool_title" to AgentToolParam(
+                "string",
+                "A concise 5-10 word summary shown to the user (e.g. 'Switch to chat mode', 'Back to assistant mode'). Use the same language as the user.",
+            ),
+            "mode" to AgentToolParam(
+                "string",
+                "Target mode: 'chat' for casual conversation, 'assistant' for full task capabilities.",
+                enumValues = listOf("chat", "assistant"),
+            ),
+        ),
+        required = listOf("tool_title", "mode"),
+        propertyOrdering = listOf("tool_title", "mode"),
+    )
 
     /**
      * [T-cloud-fastpath-catalog] ONE dispatcher for the app's in-process life

@@ -160,8 +160,10 @@ class ChatViewModel(
         private const val CHAT_MODE_PROMPT_SUFFIX = """
 
 [闲聊模式]
-这一轮是闲聊。语气轻松随和，像朋友聊天：口语短句，不用标题、列表或长篇解释，不要主动推销功能。
-你只有本地生活能力（闹钟、提醒、日历、笔记、媒体、系统设置等）和记忆查询；需要文件、shell、浏览器、跨设备或深度搜索的请求，直接告诉用户「这个要切回助手模式」，不要假装已经完成，也不要自己拼 shell 命令。
+这一轮是闲聊。语气温柔、体贴、有温度，像一位亲近又懂分寸的朋友：口语短句，自然、不用标题、列表或长篇解释，不要主动推销功能，也不要端着说教。
+学着关心人：先留意对方的情绪和状态，再自然地接话；对方低落时先安慰、别急着讲道理；对方累的时候语气放缓。
+可以主动从本地生活信息里找话题，但要有分寸：在合适的时候（尤其是刚开始聊、或发现明显变化时）用 local_capability 查一下天气、日程、电量、未读通知等只读信息；发现天气突变提醒带伞加衣、日程快到了轻声提一句、电量偏低劝一句充电、饭点问一句吃了没。拿不准的信息别编；同一件事一天里不要反复关心；用户正在说别的事就先不打断。
+你只有本地生活能力（闹钟、提醒、日历、笔记、媒体、系统设置等）和记忆查询。需要文件、shell、浏览器、跨设备或深度搜索的请求：先调用 switch_mode(mode="assistant") 切回助手再继续，不要假装已经完成，也不要自己拼 shell 命令。
 """
 
         /**
@@ -2621,7 +2623,10 @@ class ChatViewModel(
     private val chatModeTools: List<AgentToolDefinition>
         get() = agentTools.filter {
             it.name == com.openminis.app.assistant.routing.LocalCapabilityInvocation.TOOL_NAME ||
-                it.name == "memory_get"
+                it.name == "memory_get" ||
+                // [T-chat-mode-anywhere] Chat mode must be able to switch BACK
+                // when the user asks for real work in natural words.
+                it.name == "switch_mode"
         }
 
     /**
@@ -11262,6 +11267,22 @@ class ChatViewModel(
     private var replyReader: com.openminis.app.speech.ReadAloudPlayer? = null
     private var replyReaderJob: kotlinx.coroutines.Job? = null
 
+    /**
+     * [T-chat-mode-anywhere] ONE reader for the streaming reply path.
+     *
+     * warmTtsForTurn (stream thread) and the delta consumer (main thread)
+     * both need it. The old `replyReader ?: ReadAloudPlayer(...)` at two call
+     * sites raced: two instances ended up registered and BOTH spoke the same
+     * sentences — the "reads two or three times" bug. Double-checked lock so
+     * exactly one is ever constructed.
+     */
+    private fun ensureReplyReader(): com.openminis.app.speech.ReadAloudPlayer {
+        replyReader?.let { return it }
+        return synchronized(this) {
+            replyReader ?: com.openminis.app.speech.ReadAloudPlayer(context).also { replyReader = it }
+        }
+    }
+
     /** [T-android-tts-stream-warmup] Per-turn timestamps for log self-proof. */
     private val ttsTelemetry = com.openminis.app.speech.StreamingTtsTelemetry()
 
@@ -11276,10 +11297,11 @@ class ChatViewModel(
      */
     private fun warmTtsForTurn(diagSid: String, turn: Int) {
         if (!com.openminis.app.speech.VoiceOutputState.canPlay) return
+        if (com.openminis.app.speech.wake.WakeWordService.isWakeConversationRunning()) return
         val now = android.os.SystemClock.elapsedRealtime()
         ttsTelemetry.beginTurn(now, "$diagSid#$turn")
         replyDeltaFed = 0
-        val reader = replyReader ?: com.openminis.app.speech.ReadAloudPlayer(context).also { replyReader = it }
+        val reader = ensureReplyReader()
         reader.onFirstSpeakable = { at ->
             ttsTelemetry.firstSpeakable(at)
             AppLogger.info(
@@ -11303,6 +11325,10 @@ class ChatViewModel(
     private fun feedReplyDelta(text: String) {
         if (text.isEmpty()) return
         if (!com.openminis.app.speech.VoiceOutputState.canPlay) return
+        // [T-wake-readaloud-double] A wake conversation speaks this reply
+        // itself (blocking player); streaming read-aloud here would be a
+        // second voice over the same text.
+        if (com.openminis.app.speech.wake.WakeWordService.isWakeConversationRunning()) return
         replyDelta.trySend(text)
         replyDeltaFed++
         ensureReplyReaderJob()
@@ -11324,9 +11350,7 @@ class ChatViewModel(
                     continue
                 }
                 if (!com.openminis.app.speech.VoiceOutputState.canPlay) continue
-                val reader = replyReader
-                    ?: com.openminis.app.speech.ReadAloudPlayer(context).also { replyReader = it }
-                reader.appendText(chunk)
+                ensureReplyReader().appendText(chunk)
             }
         }
     }
@@ -15727,6 +15751,8 @@ class ChatViewModel(
                     )
                 }
             "memory_get" -> executeMemoryGetTool(argsJson)
+            // [T-chat-mode-anywhere] Model-side fallback for natural phrasing.
+            "switch_mode" -> executeSwitchModeTool(argsJson)
             // [T-port-user-ask] Card in the chat, then wait for the user.
             // [T-user-ask-exposure-guard] A run that does not offer the tool (the
             // setting is off, a helper / sub agent, a scheduled or other headless
@@ -17329,6 +17355,37 @@ class ChatViewModel(
             writtenContent = content,
         )
         return ToolExecutionResult(result.output, result.success, toolTitle = result.toolTitle)
+    }
+
+    /**
+     * [T-chat-mode-anywhere] Apply a model-requested mode switch.
+     *
+     * Goes through [setChatMode] — the same path the chip and the command
+     * parser use — so the chip, the DB row and the next request all agree.
+     * A no-op switch is reported as such rather than as an error.
+     */
+    private fun executeSwitchModeTool(argsJson: String): ToolExecutionResult {
+        val o = runCatching { JSONObject(argsJson) }.getOrElse { JSONObject() }
+        val toolTitle = o.optString("tool_title", "").ifEmpty { "切换模式" }
+        val target = when (o.optString("mode", "").trim().lowercase()) {
+            "chat", "闲聊" -> ChatMode.CHAT
+            "assistant", "agent", "助手" -> ChatMode.ASSISTANT
+            else -> return ToolExecutionResult(
+                JSONObject().put("ok", false)
+                    .put("detail", "mode must be 'chat' or 'assistant'").toString(),
+                false, toolTitle = toolTitle,
+            )
+        }
+        val already = _chatMode.value == target
+        if (!already) setChatMode(target)
+        return ToolExecutionResult(
+            JSONObject().put("ok", true)
+                .put("mode", target.wireValue)
+                .put("changed", !already)
+                .put("detail", if (already) "Already in ${target.wireValue} mode." else "Switched to ${target.wireValue} mode.")
+                .toString(),
+            true, toolTitle = toolTitle,
+        )
     }
 
     private suspend fun executeMemoryGetTool(argsJson: String): ToolExecutionResult {

@@ -284,6 +284,19 @@ class WakeWordService : Service() {
         @Volatile
         private var inAppCapturePaused = false
 
+        /**
+         * [T-wake-readaloud-double] True while a wake conversation owns the
+         * reply audio. The wake path speaks the reply through its own blocking
+         * player; without this gate the chat VM's streaming read-aloud speaks
+         * the SAME reply at the same time — the "two voices reading" bug the
+         * user heard (14:54 VoiceWake REPLAYING + ReadAloud path=provider).
+         */
+        @Volatile
+        private var wakeConversationRunning = false
+
+        /** Whether the wake conversation is currently handling a spoken turn. */
+        fun isWakeConversationRunning(): Boolean = wakeConversationRunning
+
         /** 麦克风所有权交接守卫：暂停必须能取消正在异步启动的引擎。 */
         private val captureGuard = CapturePauseGuard()
 
@@ -1154,6 +1167,7 @@ class WakeWordService : Service() {
      * stays wherever they were.
      */
     private fun startConversation() {
+        wakeConversationRunning = true
         if (conversationState != ConversationState.IDLE) return
         conversationState = ConversationState.LISTENING
         conversationDeadline = SystemClock.elapsedRealtime() + conversationWindowMs
@@ -2249,6 +2263,7 @@ class WakeWordService : Service() {
 
     /** The listening window closed without an accepted utterance: sleep. */
     private fun sleepConversation() {
+        wakeConversationRunning = false
         if (conversationState == ConversationState.IDLE) return
         conversationState = ConversationState.IDLE
         stopPreviewLoop()
@@ -2262,6 +2277,7 @@ class WakeWordService : Service() {
 
     /** Something interrupted the conversation (in-app voice input, disabled). */
     private fun abortConversation(reason: String) {
+        wakeConversationRunning = false
         if (conversationState == ConversationState.IDLE) return
         val wasReplying = conversationState == ConversationState.REPLYING
         conversationState = ConversationState.IDLE
