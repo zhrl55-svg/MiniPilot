@@ -11304,7 +11304,9 @@ class ChatViewModel(
      */
     private fun warmTtsForTurn(diagSid: String, turn: Int) {
         if (!com.openminis.app.speech.VoiceOutputState.canPlay) return
-        if (com.openminis.app.speech.wake.WakeWordService.isWakeConversationRunning()) return
+        // [T-wake-reply-state] Yield only while the wake conversation is
+        // actually speaking its reply — not for its listening/thinking phase.
+        if (com.openminis.app.speech.wake.WakeWordService.isWakeReplySpeaking()) return
         val now = android.os.SystemClock.elapsedRealtime()
         ttsTelemetry.beginTurn(now, "$diagSid#$turn")
         replyDeltaFed = 0
@@ -11334,8 +11336,10 @@ class ChatViewModel(
         if (!com.openminis.app.speech.VoiceOutputState.canPlay) return
         // [T-wake-readaloud-double] A wake conversation speaks this reply
         // itself (blocking player); streaming read-aloud here would be a
-        // second voice over the same text.
-        if (com.openminis.app.speech.wake.WakeWordService.isWakeConversationRunning()) return
+        // second voice over the same text. Only the speaking window yields:
+        // yielding during LISTENING/THINKING silenced the first reply after a
+        // mode switch and every reply when the service died mid-conversation.
+        if (com.openminis.app.speech.wake.WakeWordService.isWakeReplySpeaking()) return
         replyDelta.trySend(text)
         replyDeltaFed++
         ensureReplyReaderJob()

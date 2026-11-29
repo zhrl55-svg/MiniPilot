@@ -297,6 +297,18 @@ class WakeWordService : Service() {
         /** Whether the wake conversation is currently handling a spoken turn. */
         fun isWakeConversationRunning(): Boolean = wakeConversationRunning
 
+        /**
+         * [T-wake-reply-state] True only while the wake conversation is actually
+         * SPEAKING its reply. The chat VM must yield its streaming read-aloud
+         * only in that window — yielding for the whole conversation (listening,
+         * thinking) silenced the first reply after a mode switch and, when the
+         * service died mid-conversation, every later reply.
+         */
+        @Volatile
+        private var wakeReplySpeaking = false
+
+        fun isWakeReplySpeaking(): Boolean = wakeReplySpeaking
+
         /** 麦克风所有权交接守卫：暂停必须能取消正在异步启动的引擎。 */
         private val captureGuard = CapturePauseGuard()
 
@@ -709,6 +721,11 @@ class WakeWordService : Service() {
     override fun onDestroy() {
         destroying = true
         isAlive = false
+        // [T-wake-reply-state] A process can outlive the service. A leftover
+        // "conversation running / reply speaking" flag would keep the chat VM
+        // from ever streaming its read-aloud again.
+        wakeConversationRunning = false
+        wakeReplySpeaking = false
         if (instance === this) instance = null
         gateJob?.cancel()
         gateJob = null
@@ -1527,6 +1544,8 @@ class WakeWordService : Service() {
      */
     private fun stopSpeakingNow() {
         speechStopRequested = true
+        // Whatever the phase, speech has ended: stop yielding the chat VM.
+        wakeReplySpeaking = false
         runCatching { tts?.stop() }
         // [T-android-voice-synthesis-settings] Wake replies may now be playing
         // through ReadAloudPlayer (cloud or system voice).
@@ -1547,6 +1566,7 @@ class WakeWordService : Service() {
         // in that phase; publishing it here would show a speaker that never
         // answered anything.
         if (conversationState != ConversationState.IDLE) {
+            wakeReplySpeaking = false
             VoiceWakeState.update(this, VoiceWakePhase.REPLYING, "播报已停止")
         }
         AppLogger.info(TAG, "停止播报")
@@ -2356,6 +2376,7 @@ class WakeWordService : Service() {
     /** The listening window closed without an accepted utterance: sleep. */
     private fun sleepConversation() {
         wakeConversationRunning = false
+        wakeReplySpeaking = false
         if (conversationState == ConversationState.IDLE) return
         conversationState = ConversationState.IDLE
         stopPreviewLoop()
@@ -2370,6 +2391,7 @@ class WakeWordService : Service() {
     /** Something interrupted the conversation (in-app voice input, disabled). */
     private fun abortConversation(reason: String) {
         wakeConversationRunning = false
+        wakeReplySpeaking = false
         if (conversationState == ConversationState.IDLE) return
         val wasReplying = conversationState == ConversationState.REPLYING
         conversationState = ConversationState.IDLE
@@ -2402,6 +2424,7 @@ class WakeWordService : Service() {
     // ---------------------------------------------------------------- notification
 
     private fun publish(phase: VoiceWakePhase, detail: String) {
+        wakeReplySpeaking = phase == VoiceWakePhase.REPLYING
         VoiceWakeState.update(this, phase, detail)
     }
 
