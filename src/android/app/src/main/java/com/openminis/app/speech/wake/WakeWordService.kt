@@ -1037,13 +1037,23 @@ class WakeWordService : Service() {
      * barge-in stop path, and a stray match in idle/CHAT mode must not stop
      * someone else's task.
      */
-    private suspend fun onPausePhraseHit(word: String) {
+    private suspend fun onPausePhraseHit(word: String, snapshot: ShortArray) {
         if (VoiceOutputState.isSpeaking.value) return
         if (conversationState == ConversationState.VERIFYING) return
         val sessionId = runCatching { WakeConversation.ensureSession(this@WakeWordService) }.getOrNull()
             ?: return
         if (ChatModeStore.modeFor(sessionId) != ChatMode.ASSISTANT) return
         if (!SessionActivityTracker.isActive(sessionId)) return
+
+        // [T-voice-pause-voiceprint] A task running with no TTS means the mic
+        // holds a clean single-speaker utterance. Gate it exactly like the
+        // wake word; during playback path is excluded above, so no mixed TTS
+        // audio is ever scored here.
+        if (!passesPauseVoiceprint(snapshot)) {
+            AppLogger.info(TAG, "暂停词声纹未通过，忽略「$word」 sid=$sessionId")
+            VoiceWakeState.trace(this, "暂停词声纹未通过 $word")
+            return
+        }
 
         // A pause may arrive while the service is in IDLE (a task the user
         // typed) or LISTENING (the window left open by the previous pause).
@@ -1092,7 +1102,14 @@ class WakeWordService : Service() {
         // IDLE-only wake gate: the KWS stays armed during REPLYING so a long
         // tool call can be paused by voice.
         if (KwsKeywords.isPausePhrase(word)) {
-            scope.launch { onPausePhraseHit(word) }
+            // [T-voice-pause-voiceprint] The pause phrase is public to the KWS
+            // model, so anyone (or a TV) can say it. Take the same audio
+            // snapshot the wake path uses BEFORE the engine can move on, and
+            // verify it in onPausePhraseHit only for the clean-audio case.
+            // During read-aloud the mic contains TTS + user speech, so that
+            // path keeps the existing barge-in behaviour unchanged.
+            val snapshot = engine?.recentAudio(WAKE_ENROLL_WINDOW_MS) ?: ShortArray(0)
+            scope.launch { onPausePhraseHit(word, snapshot) }
             return
         }
         if (conversationState != ConversationState.IDLE) return
@@ -1270,6 +1287,50 @@ class WakeWordService : Service() {
         VoiceWakeState.trace(
             this,
             "唤醒声纹 ${"%.3f".format(score)} 阈值 ${"%.2f".format(threshold)} " +
+                (if (ok) "通过" else "拒绝"),
+        )
+        return ok
+    }
+
+    /**
+     * [T-voice-pause-voiceprint] Voiceprint gate for a pause phrase matched
+     * while a task is running and nothing is being spoken.
+     *
+     * Rules mirror [passesWakeVoiceprint] deliberately: disabled voiceprint,
+     * no template, a too-short sample or an failed verification all let the
+     * phrase through so the owner is never locked out. With a template and a
+     * usable clean sample the score must reach the same configured threshold.
+     */
+    private fun passesPauseVoiceprint(pcm: ShortArray): Boolean {
+        if (!WakeWordSettings.voiceprintEnabled.value) {
+            AppLogger.info(TAG, "暂停词声纹未启用，放行")
+            return true
+        }
+        val gate = voiceprint
+        if (!gate.hasTemplate()) {
+            AppLogger.info(TAG, "暂停词声纹无模板，放行")
+            return true
+        }
+        val seconds = pcm.size.toDouble() / WakeAudioCapture.SAMPLE_RATE
+        if (seconds < WAKE_ENROLL_MIN_SECONDS) {
+            AppLogger.info(TAG, "暂停词声纹跳过：音频仅 ${"%.1f".format(seconds)}s，放行")
+            return true
+        }
+        val score = synchronized(voiceprintLock) { gate.verify(pcm) }
+        if (score == null) {
+            AppLogger.info(TAG, "暂停词声纹无法校验，放行")
+            return true
+        }
+        val threshold = WakeWordSettings.voiceprintThreshold.value
+        val ok = score >= threshold
+        AppLogger.info(
+            TAG,
+            "暂停词声纹 ${"%.3f".format(score)} 阈值 ${"%.2f".format(threshold)} → " +
+                (if (ok) "通过" else "拒绝"),
+        )
+        VoiceWakeState.trace(
+            this,
+            "暂停词声纹 ${"%.3f".format(score)} 阈值 ${"%.2f".format(threshold)} " +
                 (if (ok) "通过" else "拒绝"),
         )
         return ok
