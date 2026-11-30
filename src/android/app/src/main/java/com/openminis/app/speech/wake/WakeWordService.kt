@@ -2568,6 +2568,7 @@ class WakeWordService : Service() {
         }
         AppLogger.info(TAG, "翻译模式识别：$text target=$translateTarget")
         VoiceWakeState.trace(this, "翻译模式识别：$text")
+        appendTranslateTurn(sessionId, "user", "识别：$text")
 
         conversationState = ConversationState.REPLYING
         wakeConversationRunning = true
@@ -2604,10 +2605,39 @@ class WakeWordService : Service() {
         } else {
             AppLogger.info(TAG, "译文 target=$translateTarget chars=${spoken.length}")
             VoiceWakeState.trace(this, "译文：$spoken")
+            appendTranslateTurn(
+                sessionId,
+                "assistant",
+                "译文（${com.openminis.app.tools.TranslateLanguage.display(translateTarget)}）：$spoken",
+            )
             speakCloud(spoken)
         }
         finishTranslateTurn()
         return true
+    }
+
+    /**
+     * [T-voice-translate] Show both sides of the translation in the current
+     * chat window. The repository writes through Room, and the foreground
+     * ChatViewModel observes the session's message Flow, so the bubble
+     * appears immediately even though the wake service never opens a UI.
+     * These rows are display-only: they stay out of the model's agentHistory
+     * because no LLM turn runs in translation mode.
+     */
+    private suspend fun appendTranslateTurn(sessionId: String, role: String, text: String) {
+        val repo = (applicationContext as? com.openminis.app.MinisApp)?.chatRepositoryOrNull
+        if (repo == null) {
+            AppLogger.info(TAG, "翻译会话写入跳过：仓库未就绪")
+            return
+        }
+        val parts = """[{"type":"text","value":${
+            com.openminis.app.tools.TranslateLanguage.partsValue(text)
+        }}]"""
+        runCatching {
+            withContext(Dispatchers.IO) { repo.appendMessage(sessionId, role, parts) }
+        }.onFailure {
+            AppLogger.info(TAG, "翻译会话写入失败：${it.message}")
+        }
     }
 
     /** Speak through the same provider-first player as ordinary wake replies. */

@@ -55,6 +55,21 @@ object TranslateLanguage {
     fun display(code: String): String =
         SUPPORTED.firstOrNull { it.code.equals(code, ignoreCase = true) }
             ?.aliases?.firstOrNull() ?: code
+
+    /** Escape a plain string for the `parts_json` value slot. */
+    internal fun partsValue(text: String): String =
+        buildString {
+            append('"')
+            for (c in text) when (c) {
+                '"' -> append("\\\"")
+                '\\' -> append("\\\\")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (c.code < 0x20) append("\\u%04x".format(c.code)) else append(c)
+            }
+            append('"')
+        }
 }
 
 /** 免 key 的 google translate gtx 端点；返回译文或抛异常，调用方负责回退。 */
