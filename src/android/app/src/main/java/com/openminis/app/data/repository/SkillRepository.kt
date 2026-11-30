@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -211,6 +212,11 @@ class SkillRepository(private val context: Context) {
     private val reloadRequests = Channel<String>(Channel.CONFLATED)
     private val forceReloadPending = AtomicBoolean(false)
     @Volatile private var lastDiskSignature: Long? = null
+    // [T-android-skill-batch-prune] Last NON-EMPTY set of skill ids seen on
+    // disk. Kept separately from the signature (which changes whenever a file
+    // is edited) so a settled batch reorganise can be distinguished from a
+    // restore that is still unpacking directories.
+    @Volatile private var lastStableSkillIds: Set<String> = emptySet()
 
     init {
         // [T-android-safemode-lateinit-crash-147] Never let a bad skill take
@@ -1291,6 +1297,36 @@ class SkillRepository(private val context: Context) {
     }
 
     /**
+     * [T-android-skill-batch-prune] Visible "clean up missing skills" action.
+     *
+     * A plain reload deliberately keeps the safety breaker: a forced reload
+     * after a backup restore must never delete rows still being unpacked. This
+     * action is only reachable from the Skills settings screen after the user
+     * has confirmed it, so it may prune even when a large share of rows are
+     * missing (the batch-reorganise case). Storage that is unready or empty is
+     * still refused inside [loadAll] regardless of the force flag.
+     */
+    fun cleanMissingSkills(): Int {
+        val before = _skills.value.size
+        val customBefore = db.rawQuery("SELECT COUNT(*) FROM skills WHERE import_source != ?", arrayOf(ImportSource.BUNDLED.value)).use {
+            if (it.moveToNext()) it.getInt(0) else 0
+        }
+        forceReloadPending.set(true)
+        reloadRequests.trySend("cleanMissingSkills")
+        // The caller shows a toast/summary; wait for the IO worker to finish
+        // so the number reported is the number actually removed.
+        val deadline = SystemClock.elapsedRealtime() + 10_000L
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val remaining = db.rawQuery("SELECT COUNT(*) FROM skills WHERE import_source != ?", arrayOf(ImportSource.BUNDLED.value)).use {
+                if (it.moveToNext()) it.getInt(0) else 0
+            }
+            if (remaining <= customBefore) return maxOf(0, before - _skills.value.size)
+            Thread.sleep(50)
+        }
+        return 0
+    }
+
+    /**
      * [T-android-skill-scan-parity] Queue a background rescan. Mirrors how iOS
      * keeps disk work off the send path: SkillStore.skillPromptFragment() only
      * reads the in-memory list, and disk is reconciled on discrete events
@@ -1316,7 +1352,7 @@ class SkillRepository(private val context: Context) {
                     val signature = SkillDiskSignature.compute(skillsDir)
                     if (!force && signature == lastDiskSignature) return@runCatching
                     val started = System.currentTimeMillis()
-                    loadAllCommitted()
+                    loadAllCommitted(forcePrune = reason == "cleanMissingSkills")
                     lastDiskSignature = signature
                     Log.i(TAG, "reload reason=$reason force=$force skills=${_skills.value.size} tookMs=${System.currentTimeMillis() - started}")
                 }.onFailure {
@@ -1342,12 +1378,12 @@ class SkillRepository(private val context: Context) {
      * any realistic burst; after that the last scan wins, and the DB (which
      * every edit wrote first) is still correct for the next reload.
      */
-    private fun loadAllCommitted() {
-        repeat(3) { if (loadAll(requireSeq = true)) return }
-        loadAll(requireSeq = false)
+    private fun loadAllCommitted(forcePrune: Boolean = false) {
+        repeat(3) { if (loadAll(requireSeq = true, forcePrune = forcePrune)) return }
+        loadAll(requireSeq = false, forcePrune = forcePrune)
     }
 
-    private fun loadAll(requireSeq: Boolean = false): Boolean {
+    private fun loadAll(requireSeq: Boolean = false, forcePrune: Boolean = false): Boolean {
         val seqAtStart = synchronized(skillsLock) { mutationSeq }
         // Load from DB
         val dbSkills = mutableListOf<Skill>()
@@ -1366,12 +1402,25 @@ class SkillRepository(private val context: Context) {
             }
         }
         val missingCustom = customIds.count { it !in onDisk }
-        val pruneAllowed = storageReady && !SkillDiskSignature.breakerTripped(customIds.size, missingCustom)
+        val previousOnDisk = lastStableSkillIds.takeIf { it.isNotEmpty() }
+        val pruneAllowed = SkillDiskSignature.pruningAllowed(
+            storageReady = storageReady,
+            force = forcePrune,
+            totalCustom = customIds.size,
+            missingCustom = missingCustom,
+            onDisk = onDisk,
+            previousOnDisk = previousOnDisk,
+        )
+        if (onDisk.isNotEmpty()) lastStableSkillIds = onDisk
         if (missingCustom > 0 && !pruneAllowed) {
             if (!storageReady) {
                 Log.w(TAG, "skillsDir unready, skipping orphan pruning for $missingCustom skill(s)")
+            } else if (onDisk.isEmpty()) {
+                Log.w(TAG, "skillsDir empty, skipping orphan pruning for $missingCustom skill(s)")
+            } else if (forcePrune || onDisk == previousOnDisk) {
+                Log.i(TAG, "orphan prune pending: disk set unchanged but skill rows missing ($missingCustom / ${customIds.size})")
             } else {
-                Log.e(TAG, "Circuit breaker tripped ($missingCustom / ${customIds.size} missing). Keeping all orphan rows to prevent mass data wipe.")
+                Log.e(TAG, "Circuit breaker tripped ($missingCustom / ${customIds.size} missing, disk set changed). Keeping all orphan rows to prevent mass data wipe.")
             }
         }
         // [T-android-safemode-lateinit-crash-147] `use` so the cursor is closed

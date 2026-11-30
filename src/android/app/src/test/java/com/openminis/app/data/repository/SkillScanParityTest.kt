@@ -126,6 +126,46 @@ class SkillScanParityTest {
         assertFalse(SkillDiskSignature.breakerTripped(totalCustom = 100, missingCustom = 39))
     }
 
+    @Test fun `batch reorganise prunes once the on-disk set is stable`() {
+        // 19 custom skills -> 6 after a deliberate reorganise (79% missing).
+        // First scan sees a changed disk set and must keep the rows; the next
+        // scan sees the same 6 and may prune them.
+        val disk = setOf("travel", "phone-ops", "pc-remote", "data-lookup", "self-improve", "skill-creator")
+        assertFalse(SkillDiskSignature.pruningAllowed(
+            storageReady = true, force = false, totalCustom = 19, missingCustom = 15,
+            onDisk = disk, previousOnDisk = null,
+        ))
+        assertTrue(SkillDiskSignature.pruningAllowed(
+            storageReady = true, force = false, totalCustom = 19, missingCustom = 15,
+            onDisk = disk, previousOnDisk = disk,
+        ))
+    }
+
+    @Test fun `unready or empty storage is never pruned`() {
+        val disk = setOf("a", "b")
+        assertFalse(SkillDiskSignature.pruningAllowed(
+            storageReady = false, force = true, totalCustom = 2, missingCustom = 2,
+            onDisk = disk, previousOnDisk = disk,
+        ))
+        assertFalse(SkillDiskSignature.pruningAllowed(
+            storageReady = true, force = true, totalCustom = 2, missingCustom = 2,
+            onDisk = emptySet(), previousOnDisk = disk,
+        ))
+    }
+
+    @Test fun `explicit cleanup can prune a changed disk set but not an unready one`() {
+        val old = setOf("a")
+        val new = setOf("b")
+        assertTrue(SkillDiskSignature.pruningAllowed(
+            storageReady = true, force = true, totalCustom = 2, missingCustom = 1,
+            onDisk = new, previousOnDisk = old,
+        ))
+        assertFalse(SkillDiskSignature.pruningAllowed(
+            storageReady = false, force = true, totalCustom = 2, missingCustom = 1,
+            onDisk = new, previousOnDisk = old,
+        ))
+    }
+
     // -- Source guards: the send path and the scan shape --
 
     private val chatVm by lazy { ProductionSources.read("ui/chat/ChatViewModel.kt") }
@@ -171,7 +211,7 @@ class SkillScanParityTest {
     }
 
     @Test fun `the breaker is decided once, outside the per-row loop`() {
-        val body = code(functionBody(repo, "private fun loadAll(requireSeq: Boolean = false): Boolean"))
+        val body = code(functionBody(repo, "private fun loadAll(requireSeq: Boolean = false, forcePrune: Boolean = false): Boolean"))
         val rowLoop = body.indexOf("SELECT * FROM skills ORDER BY installed_at DESC")
         assertTrue(rowLoop > 0)
         val insideLoop = body.substring(rowLoop)

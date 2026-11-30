@@ -125,6 +125,7 @@ fun SkillsManagementScreen(
     var showImportSheet by remember { mutableStateOf(false) }
     var deleteSkillId by remember { mutableStateOf<String?>(null) }
     var showAddMenu by remember { mutableStateOf(false) }
+    var showCleanDialog by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     val context = LocalContext.current
 
@@ -222,6 +223,9 @@ fun SkillsManagementScreen(
                         },
                     )
                 }
+            }
+            IconButton(onClick = { showCleanDialog = true }) {
+                Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.skill_clean_missing))
             }
             IconButton(onClick = { showAddMenu = true }) {
                 Icon(Icons.Default.Add, contentDescription = stringResource(R.string.skill_add))
@@ -388,6 +392,28 @@ fun SkillsManagementScreen(
         SkillImportSheet(
             skillRepository = skillRepository,
             onDismiss = { showImportSheet = false },
+        )
+    }
+
+    if (showCleanDialog) {
+        AlertDialog(
+            onDismissRequest = { showCleanDialog = false },
+            title = { Text(stringResource(R.string.skill_clean_missing)) },
+            text = { Text(stringResource(R.string.skill_clean_missing_text)) },
+            confirmButton = {
+                MinisTextButton(onClick = {
+                    showCleanDialog = false
+                    val removed = skillRepository.cleanMissingSkills()
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.skill_clean_missing_result, removed),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }) { Text(stringResource(R.string.skill_clean_missing)) }
+            },
+            dismissButton = {
+                MinisTextButton(onClick = { showCleanDialog = false }) { Text(stringResource(R.string.common_cancel)) }
+            },
         )
     }
 

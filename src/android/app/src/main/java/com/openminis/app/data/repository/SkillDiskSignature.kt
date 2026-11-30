@@ -64,4 +64,32 @@ internal object SkillDiskSignature {
         totalCustom >= BREAKER_MIN_COUNT &&
             missingCustom >= BREAKER_MIN_COUNT &&
             missingCustom.toDouble() / totalCustom >= BREAKER_RATIO
+
+    /**
+     * [T-android-skill-batch-prune] Decide whether missing rows may be pruned.
+     *
+     * A high missing ratio alone is not enough to assume "storage unmounted":
+     * a deliberate batch reorganise (19 skills -> 6) produces exactly that
+     * shape. The distinguishing signal is stability — when the previous scan
+     * and this one see the same non-empty set of skill directories, the disk
+     * has settled and the missing rows are genuinely orphaned. While a backup
+     * is being restored the directory contents keep changing, so the sets
+     * differ and the breaker stays armed.
+     *
+     * A missing/unreadable skills dir ([storageReady] false) or an empty disk
+     * set never prunes, whatever the ratio.
+     */
+    fun pruningAllowed(
+        storageReady: Boolean,
+        force: Boolean,
+        totalCustom: Int,
+        missingCustom: Int,
+        onDisk: Set<String>,
+        previousOnDisk: Set<String>?,
+    ): Boolean {
+        if (!storageReady || onDisk.isEmpty()) return false
+        if (force) return true
+        if (onDisk == previousOnDisk) return true
+        return !breakerTripped(totalCustom, missingCustom)
+    }
 }

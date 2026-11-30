@@ -1067,6 +1067,9 @@
 
     <string name="skill_title">Skills</string>
     <string name="skill_add">Add Skill</string>
+    <string name="skill_clean_missing">Clean up missing skills</string>
+    <string name="skill_clean_missing_text">Remove skill records whose SKILL.md is no longer on disk. Use this after a deliberate batch reorganise; skills still being restored or an unmounted storage are never pruned.</string>
+    <string name="skill_clean_missing_result">Removed %1$d missing skill(s)</string>
     <string name="skill_section_installed">Installed</string>
     <string name="skill_section_footer">Skills extend the MiniPilot Agent with specialized instructions and workflows. They are loaded into the system prompt when enabled.</string>
     <string name="skill_empty_title">No Skills Installed</string>
