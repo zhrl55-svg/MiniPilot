@@ -45,13 +45,18 @@ object TranslateLanguage {
     /**
      * [T-voice-translate-natural] 设置目标语言的口令。
      *
-     * 真实口语不会只说「翻成英语」：用户会说「你能说把这句话翻译成英语吗」
-     * 「现在我说你能可以译成英文吗」。旧实现只认「前缀 + 正好是语言名」，
-     * 这些说法全部落到「当内容翻译」。现在按三条判断：
-     *  1. 句子里必须出现已知语言名；
-     *  2. 必须有「设置/切换」意图（翻成/翻译成/译成/切成/我要听/switch to…）；
-     *  3. 问到「意思/区别/会不会/是什么」这类问题、或只是问「…吗」而不带
-     *     请求语的，不是口令，仍按内容翻译。
+     * [T-voice-translate-ab] A/B 区分规则（可解释，不靠特例）：
+     *
+     *  - **A. 设置语言**：句中有显式设置动词（翻成/切换成/切成/改成/设为/
+     *    换成/我要听/用X说/switch to…）；或者用了「翻译成/译成」但**不**
+     *    指向具体待译内容；或者用了「翻译成/译成」+ 内容指代词、但同时带
+     *    要求助手改用某种语言的框（你能说 / 我说你能…）。
+     *  - **B. 想翻内容**：用了「翻译成/译成」+ 内容指代词（这句话/这段话/
+     *    这一句…），且没有要求助手改用某种语言的框。
+     *  - 「请说日语 / 我想说日语」：没有设置动词、也没有「我要听」，按内容
+     *    处理（两句话结论一致）。
+     *
+     * 问「意思/区别/会不会/是什么」的句子，无论 A/B 都按内容处理。
      */
     fun parseTarget(text: String): String? {
         val n = normalize(text)
@@ -59,12 +64,25 @@ object TranslateLanguage {
         if (n in AUTO_ALIASES) return AUTO
         // Questions ABOUT translation are content, not a setting command.
         if (QUESTION_CUES.any { n.contains(it) }) return null
+        val lang = languageIn(n) ?: return null
+        val contentRef = CONTENT_REFERENCES.any { n.contains(it) }
+        val speechFrame = SPEECH_FRAMES.any { n.contains(it) }
+
+        // A: explicit setting verbs always switch (even with a content ref).
+        if (SET_VERBS.any { n.contains(it, ignoreCase = true) }) return lang.code
+        // "用日语说" style: 用 + 说 around the language.
+        if (n.contains("用") && n.contains("说")) return lang.code
+
+        // Translate verbs are only a language command when they do NOT point
+        // at a concrete piece of text — unless the user frames the request as
+        // "say it in <language>" ("你能说…吗" / "我说你能…").
+        val translateVerb = TRANSLATE_VERBS.any { n.contains(it, ignoreCase = true) }
+        if (!translateVerb) return null
+        if (contentRef && !speechFrame) return null
         // A bare "…吗" without a request frame reads as a question
         // ("翻译成日语吗"). The polite request "你能说…吗" has 能说 → kept.
         val asks = n.endsWith("吗") || n.endsWith("么") || n.endsWith("嘛")
-        if (asks && REQUEST_FRAMES.none { n.contains(it) }) return null
-        val lang = languageIn(n) ?: return null
-        if (SWITCH_INTENTS.none { n.contains(it, ignoreCase = true) }) return null
+        if (asks && !speechFrame && REQUEST_FRAMES.none { n.contains(it) }) return null
         return lang.code
     }
 
@@ -73,16 +91,32 @@ object TranslateLanguage {
         "如何", "会不会", "会被", "能不能翻", "可不可以翻", "哪一", "对比",
     )
 
-    private val REQUEST_FRAMES = listOf(
-        "能说", "帮我", "请", "麻烦", "我要", "我想", "可以", "把这句话", "把这段话",
+    /** "…吗" alone is a question unless one of these frames makes it a request. */
+    private val REQUEST_FRAMES = listOf("能说", "帮我", "请", "麻烦", "我要", "我想", "可以")
+
+    /** Content the user wants TRANSLATED, not a language setting. */
+    private val CONTENT_REFERENCES = listOf(
+        "这句话", "这段话", "这句", "这段", "这一句", "这一段", "这个句子",
+        "上面这句", "上面那段", "下面这段", "下面这句", "以下这段", "以下这句",
+        "这几句", "这几段", "这段文字", "这句文字",
     )
 
-    private val SWITCH_INTENTS = listOf(
-        "翻成", "翻译成", "译成", "切成", "切换成", "切换为", "切换到", "换成",
-        "换到", "改成", "改为", "设为", "设置为", "我要听", "我想听", "我想用",
-        "我要用", "请说", "用英语说", "用日语说", "translate to", "switch to",
-        "change to", "speak in", "say it in",
+    /** Asking the ASSISTANT to speak in a language — a settings frame. */
+    private val SPEECH_FRAMES = listOf(
+        "你能说", "你能不能说", "能不能说", "你能用", "你能改成", "我说你能",
+        "你要说", "你应该说", "请你用", "请你改成",
     )
+
+    /** Unambiguous language-setting verbs. */
+    private val SET_VERBS = listOf(
+        "翻成", "翻到", "切成", "切到", "切换成", "切换为", "切换到", "换成",
+        "换到", "改成", "改为", "设为", "设置成", "设置为", "我要听", "我想听",
+        "我想用", "我要用", "switch to", "change to", "set to", "speak in",
+        "say it in", "use english", "use japanese",
+    )
+
+    /** Plain "translate into X" — content-following unless no content ref. */
+    private val TRANSLATE_VERBS = listOf("翻译成", "翻译为", "译成", "译为", "translate to")
 
     private fun normalize(raw: String): String =
         raw.trim().trimEnd(

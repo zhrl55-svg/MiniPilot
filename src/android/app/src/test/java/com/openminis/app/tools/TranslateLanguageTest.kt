@@ -52,6 +52,43 @@ class TranslateLanguageTest {
     }
 
     @Test
+    fun `content requests are not language commands`() {
+        // [T-voice-translate-ab] 「把这句话/把这段话」是想翻内容，不是设置。
+        assertNull(TranslateLanguage.parseTarget("把这段话翻译成日语"))
+        assertNull(TranslateLanguage.parseTarget("请把这段话翻译成日语"))
+        assertNull(TranslateLanguage.parseTarget("帮我把这句话翻译成英语"))
+        assertNull(TranslateLanguage.parseTarget("把这段话翻译成日语吧"))
+        assertNull(TranslateLanguage.parseTarget("能帮我把这句话翻译成日语吗"))
+    }
+
+    @Test
+    fun `explicit setting commands still switch`() {
+        assertEquals("ja", TranslateLanguage.parseTarget("翻成日语"))
+        assertEquals("ja", TranslateLanguage.parseTarget("翻译成日语"))
+        assertEquals("ja", TranslateLanguage.parseTarget("切换成日语"))
+        assertEquals("en", TranslateLanguage.parseTarget("改成英语"))
+        assertEquals("ja", TranslateLanguage.parseTarget("用日语说"))
+        assertEquals("en", TranslateLanguage.parseTarget("我要听英语"))
+        assertEquals("en", TranslateLanguage.parseTarget("换成英文"))
+        assertEquals("zh-CN", TranslateLanguage.parseTarget("设为中文"))
+        assertEquals("ja", TranslateLanguage.parseTarget("switch to japanese"))
+    }
+
+    @Test
+    fun `speech-form requests still switch`() {
+        // [T-voice-translate-ab] 真机实测的两句：要求助手改用某语言。
+        assertEquals("en", TranslateLanguage.parseTarget("你能说把这句话翻译成英语吗"))
+        assertEquals("en", TranslateLanguage.parseTarget("现在我说你能可以译成英文吗"))
+    }
+
+    @Test
+    fun `please-speak and want-to-speak stay content consistently`() {
+        // 两句都没有设置动词、也不是「我要听」，结论一致：按内容处理。
+        assertNull(TranslateLanguage.parseTarget("请说日语"))
+        assertNull(TranslateLanguage.parseTarget("我想说日语"))
+    }
+
+    @Test
     fun `questions about translation stay content`() {
         // [T-voice-translate-natural] 问「意思/区别/会不会」的不是设置口令。
         assertNull(TranslateLanguage.parseTarget("把这段话翻译成日语的意思是什么"))
