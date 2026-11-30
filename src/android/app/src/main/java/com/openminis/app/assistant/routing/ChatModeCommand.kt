@@ -25,12 +25,12 @@ object ChatModeCommand {
         "进入聊天",
     )
 
-    // [T-voice-translate] Exact phrases only, same rule as the other modes:
-    // incidental "翻译一下这个词" must not silently switch the assistant.
+    // [T-voice-translate-strict] User decision: a mode switch phrase must
+    // contain the CONTIGUOUS four characters 翻译模式. "开始翻译" / "实时翻译"
+    // / "进入同传" and bare English "translate mode" no longer switch.
     private val TO_TRANSLATE = listOf(
-        "进入翻译", "进入翻译模式", "翻译模式", "切换到翻译", "切到翻译",
-        "开始翻译", "开启翻译", "实时翻译", "进入同传", "同传模式",
-        "translate mode", "translation mode", "start translation",
+        "进入翻译模式", "翻译模式", "切换到翻译模式", "切到翻译模式",
+        "打开翻译模式", "开启翻译模式", "开始翻译模式",
     )
 
     private val TO_ASSISTANT = listOf(
@@ -40,10 +40,27 @@ object ChatModeCommand {
         "不聊了", "不闲聊了", "别聊了", "开始干活", "开始工作",
         "干正事", "办正事", "切回工作", "进入工作模式",
         "退出聊天", "结束聊天", "帮我干活",
-        // [T-voice-translate] Leaving translation returns to the full assistant.
-        "退出翻译", "退出翻译模式", "结束翻译", "关闭翻译", "停止翻译",
-        "切回助手模式", "回到助手模式", "stop translation", "exit translation",
+        // [T-voice-translate-strict] Leaving translation ALSO requires the
+        // contiguous 翻译模式 four characters. Bare "退出翻译" and the general
+        // "切回助手" phrases below do not leave TRANSLATE mode (see
+        // isLeaveTranslateCommand — that decision is intentionally separate).
+        "退出翻译模式", "关闭翻译模式", "结束翻译模式", "停止翻译模式",
+        "切回助手模式", "回到助手模式",
     )
+
+    /**
+     * [T-voice-translate-strict] Only these phrases leave translation mode.
+     *
+     * Kept separate from [TO_ASSISTANT]: phrases such as "退出闲聊" or
+     * "切回助手" must NOT kick the user out of a translation conversation —
+     * in that mode they are ordinary text to translate.
+     */
+    fun isLeaveTranslateCommand(text: String): Boolean {
+        val normalized = text.trim().trimEnd(*TRAILING).trim()
+        return normalized in setOf(
+            "退出翻译模式", "关闭翻译模式", "结束翻译模式", "停止翻译模式",
+        )
+    }
 
     /** 尾部语气词与标点：识别结果常带，去掉后再做整句比较。 */
     private val TRAILING = charArrayOf(

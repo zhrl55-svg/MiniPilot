@@ -3,6 +3,8 @@ package com.openminis.app.assistant.routing
 import com.openminis.app.ProductionSources
 import com.openminis.app.data.model.ChatMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -58,13 +60,41 @@ class ChatModeCommandTest {
     }
 
     @Test
-    fun `translation mode has exact entry and exit phrases`() {
-        assertEquals(ChatMode.TRANSLATE, ChatModeCommand.parse("进入翻译模式"))
-        assertEquals(ChatMode.TRANSLATE, ChatModeCommand.parse("翻译模式"))
-        assertEquals(ChatMode.TRANSLATE, ChatModeCommand.parse("切换到翻译"))
-        assertEquals(ChatMode.ASSISTANT, ChatModeCommand.parse("退出翻译"))
-        assertEquals(ChatMode.ASSISTANT, ChatModeCommand.parse("stop translation"))
-        assertNull(ChatModeCommand.parse("翻译一下这句话"))
+    fun `entering translation requires contiguous four characters`() {
+        // [T-voice-translate-strict] 用户拍板：必须含连续「翻译模式」四字。
+        for (phrase in listOf(
+            "进入翻译模式", "切换到翻译模式", "切到翻译模式", "打开翻译模式",
+            "开启翻译模式", "翻译模式", "开始翻译模式",
+        )) {
+            assertEquals(phrase, ChatMode.TRANSLATE, ChatModeCommand.parse(phrase))
+        }
+        for (phrase in listOf(
+            "进入翻译", "切换到翻译", "开始翻译", "开启翻译", "实时翻译",
+            "进入同传", "同传模式", "translate mode", "翻译一下这个词",
+            "我们聊聊翻译模式这个功能",
+        )) {
+            assertEquals(phrase, null, ChatModeCommand.parse(phrase))
+        }
+    }
+
+    @Test
+    fun `leaving translation requires contiguous four characters`() {
+        for (phrase in listOf("退出翻译模式", "关闭翻译模式", "结束翻译模式", "停止翻译模式")) {
+            assertEquals(phrase, ChatMode.ASSISTANT, ChatModeCommand.parse(phrase))
+            assertTrue(phrase, ChatModeCommand.isLeaveTranslateCommand(phrase))
+        }
+        for (phrase in listOf(
+            "退出翻译", "结束翻译", "关闭翻译", "停止翻译", "stop translation",
+            "exit translation",
+        )) {
+            assertNull(phrase, ChatModeCommand.parse(phrase))
+            assertFalse(phrase, ChatModeCommand.isLeaveTranslateCommand(phrase))
+        }
+        // 闲聊/助手口令保持原样：它们仍然切，但不会让翻译模式退出。
+        for (phrase in listOf("退出闲聊", "切回助手", "开始干活")) {
+            assertNotEquals(phrase, ChatMode.TRANSLATE, ChatModeCommand.parse(phrase))
+            assertFalse(phrase, ChatModeCommand.isLeaveTranslateCommand(phrase))
+        }
     }
 
     @Test

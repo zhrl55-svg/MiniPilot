@@ -2587,7 +2587,9 @@ class WakeWordService : Service() {
         val text = WakeEcho.strip(raw, WakeWordSettings.wakeWordList(), ack = ackText)
         if (text.isNullOrBlank()) return true
         // Exiting by voice must work before anything else, even here.
-        if (com.openminis.app.assistant.routing.ChatModeCommand.parse(text) == ChatMode.ASSISTANT) {
+        // [T-voice-translate-strict] Only "…翻译模式" exits translation.
+        // "退出闲聊" / "切回助手" / bare "退出翻译" stay content here.
+        if (com.openminis.app.assistant.routing.ChatModeCommand.isLeaveTranslateCommand(text)) {
             return false
         }
         // [T-voice-translate-dir] AUTO 模式下每句重新判断方向：中文→英文、

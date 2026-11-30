@@ -140,7 +140,7 @@ class TranslateLanguageTest {
         assertTrue("翻译分支必须在声纹门禁之前", wake.indexOf("if (translating && handleTranslateUtterance(") <
             wake.indexOf("val voiceprintPassed = if (voiceprintExempt)"))
         assertTrue("翻译分支不调用声纹校验", !handle.contains("passesVoiceprint"))
-        assertTrue("退出口令仍由精确匹配处理", handle.contains("ChatModeCommand.parse(text) == ChatMode.ASSISTANT"))
+        assertTrue("退出口令只认含翻译模式的口令", handle.contains("ChatModeCommand.isLeaveTranslateCommand(text)"))
         val speak = wake.substringAfter("private suspend fun speakCloud(")
             .substringBefore("private suspend fun finishTranslateTurn(")
         assertTrue("翻译朗读必须走云端 player", speak.contains("player.speakBlocking"))
