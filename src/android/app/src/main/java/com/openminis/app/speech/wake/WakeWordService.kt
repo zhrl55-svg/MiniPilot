@@ -1038,18 +1038,44 @@ class WakeWordService : Service() {
      * someone else's task.
      */
     private suspend fun onPausePhraseHit(word: String, snapshot: ShortArray) {
-        if (VoiceOutputState.isSpeaking.value) return
-        if (conversationState == ConversationState.VERIFYING) return
+        // [T-voice-pause-diag] Every exit has a reason. The two silent exits
+        // reported in the field ("先停"/"停住" consumed with no log) came from
+        // these early guards; a control phrase that does nothing must always
+        // say why, so "说了没反应" is diagnosable from the log alone.
+        if (VoiceOutputState.isSpeaking.value) {
+            AppLogger.info(TAG, "忽略暂停词「$word」：正在播报，由播报打断路径处理")
+            VoiceWakeState.trace(this, "忽略暂停词 $word 播报中")
+            return
+        }
+        if (conversationState == ConversationState.VERIFYING) {
+            AppLogger.info(TAG, "忽略暂停词「$word」：唤醒声纹校验中")
+            VoiceWakeState.trace(this, "忽略暂停词 $word 校验中")
+            return
+        }
         val sessionId = runCatching { WakeConversation.ensureSession(this@WakeWordService) }.getOrNull()
-            ?: return
-        if (ChatModeStore.modeFor(sessionId) != ChatMode.ASSISTANT) return
-        if (!SessionActivityTracker.isActive(sessionId)) return
+        if (sessionId == null) {
+            AppLogger.info(TAG, "忽略暂停词「$word」：无法取得当前会话")
+            VoiceWakeState.trace(this, "忽略暂停词 $word 无会话")
+            return
+        }
+        val mode = ChatModeStore.modeFor(sessionId)
+        if (mode != ChatMode.ASSISTANT) {
+            AppLogger.info(TAG, "忽略暂停词「$word」：当前模式=$mode，不是助手模式 sid=$sessionId")
+            VoiceWakeState.trace(this, "忽略暂停词 $word 非助手模式")
+            return
+        }
+        if (!SessionActivityTracker.isActive(sessionId)) {
+            AppLogger.info(TAG, "忽略暂停词「$word」：会话未在运行 sid=$sessionId")
+            VoiceWakeState.trace(this, "忽略暂停词 $word 会话未运行")
+            return
+        }
 
-        // [T-voice-pause-voiceprint] A task running with no TTS means the mic
-        // holds a clean single-speaker utterance. Gate it exactly like the
-        // wake word; during playback path is excluded above, so no mixed TTS
-        // audio is ever scored here.
-        if (!passesPauseVoiceprint(snapshot)) {
+        // [T-voice-pause-offmain] The wake path runs its voiceprint on IO.
+        // The pause path used to call the same embedding extractor from the
+        // main-thread coroutine (measured 181 ms mainStall on device). Move it
+        // to IO as well and report the score from a single info line.
+        val voiceprintPassed = withContext(Dispatchers.IO) { passesPauseVoiceprint(snapshot) }
+        if (!voiceprintPassed) {
             AppLogger.info(TAG, "暂停词声纹未通过，忽略「$word」 sid=$sessionId")
             VoiceWakeState.trace(this, "暂停词声纹未通过 $word")
             return
@@ -1068,6 +1094,8 @@ class WakeWordService : Service() {
 
         val cancelled = SessionActivityTracker.cancelSession(sessionId)
         if (!cancelled) {
+            AppLogger.info(TAG, "忽略暂停词「$word」：会话已结束，无可取消任务 sid=$sessionId")
+            VoiceWakeState.trace(this, "忽略暂停词 $word 无可取消任务")
             // We may already have switched out of LISTENING above; restore a
             // usable window instead of leaving the service in REPLYING.
             resumeListening(renewWindow = true)

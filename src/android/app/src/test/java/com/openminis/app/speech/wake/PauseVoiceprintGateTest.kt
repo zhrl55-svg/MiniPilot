@@ -40,7 +40,7 @@ class PauseVoiceprintGateTest {
 
     @Test fun `pause gate only runs when nothing is being spoken`() {
         val body = functionBody("private suspend fun onPausePhraseHit(word: String, snapshot: ShortArray)")
-        val gate = body.indexOf("passesPauseVoiceprint(snapshot)")
+        val gate = body.indexOf("withContext(Dispatchers.IO) { passesPauseVoiceprint(snapshot) }")
         val speaking = body.indexOf("VoiceOutputState.isSpeaking.value")
         assertTrue(speaking > 0)
         assertTrue(gate > speaking)
@@ -59,11 +59,28 @@ class PauseVoiceprintGateTest {
 
     @Test fun `a rejected pause logs the verdict and does not cancel the session`() {
         val body = functionBody("private suspend fun onPausePhraseHit(word: String, snapshot: ShortArray)")
-        val gate = body.indexOf("if (!passesPauseVoiceprint(snapshot))")
+        val gate = body.indexOf("if (!voiceprintPassed)")
         val cancel = body.indexOf("SessionActivityTracker.cancelSession(sessionId)")
         assertTrue(gate > 0)
         assertTrue(cancel > gate)
         assertTrue(body.contains("暂停词声纹未通过，忽略"))
+    }
+
+    @Test fun `pause scoring runs on IO and every early exit has a reason`() {
+        val body = functionBody("private suspend fun onPausePhraseHit(word: String, snapshot: ShortArray)")
+        assertTrue("voiceprint must not run on the main thread",
+            body.contains("withContext(Dispatchers.IO) { passesPauseVoiceprint(snapshot) }"))
+        for (reason in listOf(
+            "正在播报，由播报打断路径处理",
+            "唤醒声纹校验中",
+            "无法取得当前会话",
+            "不是助手模式",
+            "会话未在运行",
+            "声纹未通过",
+            "会话已结束，无可取消任务",
+        )) {
+            assertTrue("missing exit reason: $reason", body.contains(reason))
+        }
     }
 
     @Test fun `wake threshold and enrol flow are untouched`() {
