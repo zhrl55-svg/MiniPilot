@@ -762,6 +762,24 @@ class ChatViewModel(
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
 
+    /**
+     * [T-voice-translate] Append a display-only row written OUTSIDE this VM
+     * (the wake service's translation bubbles) to the open chat.
+     *
+     * The UI list is a snapshot loaded on open/send and never observes the
+     * messages table, so a DB-only insert stays invisible until the window is
+     * reopened. The row is already persisted by the caller; this only mirrors
+     * it into the live list, and dedupes on the DB id so a later reload can
+     * never double it.
+     */
+    fun appendExternalDisplayMessage(dbId: String, role: String, text: String) {
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            val current = _messages.value
+            if (current.any { it.id == dbId || dbId in it.sourceDbIds }) return@launch
+            _messages.value = current + ChatMessage(id = dbId, role = role, content = text)
+        }
+    }
+
     // ── Long-session window cap ────────────────────────────────────────
     //
     // [T-android-larky-longsession-followup] On sessions with hundreds of

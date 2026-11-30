@@ -2606,15 +2606,33 @@ class WakeWordService : Service() {
         val translated = withContext(Dispatchers.IO) {
             runCatching { com.openminis.app.tools.TranslateEndpoint.translate(text, resolvedTarget) }
         }
-        val spoken = translated.getOrNull()
+        var spoken = translated.getOrNull()
         if (spoken.isNullOrBlank()) {
+            // [T-voice-translate-retry] The free endpoint rate-limits bursts
+            // (429) even after its own retries; fall back to the app's own
+            // cloud models so the mode stays usable instead of reading
+            // "temporarily unavailable" after every sentence.
             val reason = translated.exceptionOrNull()?.message ?: "未知错误"
-            AppLogger.info(TAG, "翻译端点不可用：$reason")
+            AppLogger.info(TAG, "翻译端点不可用：$reason，尝试云端 LLM 兜底")
             VoiceWakeState.trace(this, "翻译端点不可用：$reason")
-            // Explicit, audible failure — never silent, never leave REPLYING
-            // hanging. The user can keep talking or say the exit phrase.
-            speakCloud("翻译服务暂时不可用，请稍后再说")
-        } else {
+            val fallback = withContext(Dispatchers.IO) {
+                runCatching {
+                    com.openminis.app.tools.TranslateFallback.translate(
+                        this@WakeWordService,
+                        text,
+                        resolvedTarget,
+                    )
+                }
+            }
+            spoken = fallback.getOrNull()
+            if (spoken.isNullOrBlank()) {
+                AppLogger.info(TAG, "翻译兜底也失败：${fallback.exceptionOrNull()?.message}")
+                // Explicit, audible failure — never silent, never leave
+                // REPLYING hanging. The user can keep talking or exit.
+                speakCloud("翻译服务暂时不可用，请稍后再说")
+            }
+        }
+        if (!spoken.isNullOrBlank()) {
             AppLogger.info(TAG, "译文 target=$resolvedTarget chars=${spoken.length}")
             VoiceWakeState.trace(this, "译文：$spoken")
             appendTranslateTurn(
@@ -2630,9 +2648,10 @@ class WakeWordService : Service() {
 
     /**
      * [T-voice-translate] Show both sides of the translation in the current
-     * chat window. The repository writes through Room, and the foreground
-     * ChatViewModel observes the session's message Flow, so the bubble
-     * appears immediately even though the wake service never opens a UI.
+     * chat window. The row is persisted in Room, and an ALREADY-OPEN chat is
+     * told directly: the UI keeps a snapshot list loaded on open/send and does
+     * not observe the messages table, so a DB-only write stays invisible until
+     * the window is reopened (the "current translation not shown" report).
      * These rows are display-only: they stay out of the model's agentHistory
      * because no LLM turn runs in translation mode.
      */
@@ -2656,10 +2675,18 @@ class WakeWordService : Service() {
         val parts = """[{"type":"text","value":${
             com.openminis.app.tools.TranslateLanguage.partsValue(text)
         }}]"""
-        runCatching {
+        val row = runCatching {
             withContext(Dispatchers.IO) { repo.appendMessage(sessionId, role, parts) }
         }.onFailure {
             AppLogger.info(TAG, "翻译会话写入失败：${it.message}")
+        }.getOrNull() ?: return
+        // Push it into the live chat window when one is open for this
+        // session. A background-only append would wait for the next reload.
+        runCatching {
+            com.openminis.app.ui.chat.ChatViewModelStore.existing(sessionId)
+                ?.appendExternalDisplayMessage(row.id, role, text)
+        }.onFailure {
+            AppLogger.info(TAG, "翻译会话实时追加失败：${it.message}")
         }
     }
 

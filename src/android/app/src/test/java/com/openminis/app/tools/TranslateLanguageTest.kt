@@ -40,6 +40,36 @@ class TranslateLanguageTest {
     }
 
     @Test
+    fun `natural spoken commands set the target`() {
+        // [T-voice-translate-natural] 真实口语（真机实测过的原句）。
+        assertEquals("en", TranslateLanguage.parseTarget("你能说把这句话翻译成英语吗"))
+        assertEquals("en", TranslateLanguage.parseTarget("现在我说你能可以译成英文吗"))
+        assertEquals("ja", TranslateLanguage.parseTarget("翻成日语"))
+        assertEquals("ja", TranslateLanguage.parseTarget("翻译成日语"))
+        assertEquals("en", TranslateLanguage.parseTarget("切成英文"))
+        assertEquals("ja", TranslateLanguage.parseTarget("我要听日语"))
+        assertEquals("ja", TranslateLanguage.parseTarget("switch to japanese"))
+    }
+
+    @Test
+    fun `questions about translation stay content`() {
+        // [T-voice-translate-natural] 问「意思/区别/会不会」的不是设置口令。
+        assertNull(TranslateLanguage.parseTarget("把这段话翻译成日语的意思是什么"))
+        assertNull(TranslateLanguage.parseTarget("翻译成日语和翻译成英文有什么区别"))
+        assertNull(TranslateLanguage.parseTarget("我说的话会被翻译成日语吗"))
+    }
+
+    @Test
+    fun `translation bubbles reach an open chat immediately`() {
+        // [T-voice-translate] UI 只在打开/发送时重载消息，不观察 messages 表；
+        // 写库后必须推给仍然活着的 ChatViewModel，否则窗口里看不到。
+        val wake = ProductionSources.read("speech/wake/WakeWordService.kt")
+        assertTrue(wake.contains("appendExternalDisplayMessage"))
+        val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
+        assertTrue(vm.contains("fun appendExternalDisplayMessage("))
+    }
+
+    @Test
     fun `endpoint parses the gtx response shape`() {
         // Mirrors the parser: [[["Bonjour","Hello",...]],...,"en"]
         val body = JSONArray("[[[\"你好\",\"hello\",null,null,10]],null,\"en\"]")

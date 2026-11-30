@@ -4,9 +4,9 @@ import com.openminis.app.logging.AppLogger
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
  */
 object TranslateLanguage {
 
-    /** BCP-47 短码 + 中英文别名，口令解析整句精确匹配。 */
+    /** BCP-47 短码 + 中英文别名。 */
     data class Lang(val code: String, val aliases: List<String>)
 
     val SUPPORTED = listOf(
@@ -37,30 +37,67 @@ object TranslateLanguage {
 
     const val DEFAULT = AUTO
 
-    /** 「翻成英语」→ en；「翻成 chinese」也能识别。不是语言口令返回 null。 */
-    fun parseTarget(text: String): String? {
-        val n = text.trim().trimEnd('。', '！', '!', '.', '，', ',', ' ', '吧', '啊', '呀', '哈').trim()
-        // [T-voice-translate-dir] Back to automatic zh↔en.
-        if (n in AUTO_ALIASES) return AUTO
-        val prefix = when {
-            n.startsWith("翻成") -> n.removePrefix("翻成")
-            n.startsWith("翻译成") -> n.removePrefix("翻译成")
-            n.startsWith("译成") -> n.removePrefix("译成")
-            n.startsWith("translate to ", ignoreCase = true) ->
-                n.substring("translate to ".length)
-            else -> return null
-        }.trim()
-        if (prefix.isEmpty()) return null
-        return SUPPORTED.firstOrNull { lang ->
-            prefix.equals(lang.code, ignoreCase = true) ||
-                lang.aliases.any { prefix.equals(it, ignoreCase = true) }
-        }?.code
-    }
-
     private val AUTO_ALIASES = setOf(
         "自动", "自动翻译", "双向", "双向翻译", "中英互译", "互译",
         "auto", "automatic", "bidirectional",
     )
+
+    /**
+     * [T-voice-translate-natural] 设置目标语言的口令。
+     *
+     * 真实口语不会只说「翻成英语」：用户会说「你能说把这句话翻译成英语吗」
+     * 「现在我说你能可以译成英文吗」。旧实现只认「前缀 + 正好是语言名」，
+     * 这些说法全部落到「当内容翻译」。现在按三条判断：
+     *  1. 句子里必须出现已知语言名；
+     *  2. 必须有「设置/切换」意图（翻成/翻译成/译成/切成/我要听/switch to…）；
+     *  3. 问到「意思/区别/会不会/是什么」这类问题、或只是问「…吗」而不带
+     *     请求语的，不是口令，仍按内容翻译。
+     */
+    fun parseTarget(text: String): String? {
+        val n = normalize(text)
+        if (n.isEmpty()) return null
+        if (n in AUTO_ALIASES) return AUTO
+        // Questions ABOUT translation are content, not a setting command.
+        if (QUESTION_CUES.any { n.contains(it) }) return null
+        // A bare "…吗" without a request frame reads as a question
+        // ("翻译成日语吗"). The polite request "你能说…吗" has 能说 → kept.
+        val asks = n.endsWith("吗") || n.endsWith("么") || n.endsWith("嘛")
+        if (asks && REQUEST_FRAMES.none { n.contains(it) }) return null
+        val lang = languageIn(n) ?: return null
+        if (SWITCH_INTENTS.none { n.contains(it, ignoreCase = true) }) return null
+        return lang.code
+    }
+
+    private val QUESTION_CUES = listOf(
+        "意思", "含义", "区别", "差别", "差异", "是什么", "为什么", "怎么",
+        "如何", "会不会", "会被", "能不能翻", "可不可以翻", "哪一", "对比",
+    )
+
+    private val REQUEST_FRAMES = listOf(
+        "能说", "帮我", "请", "麻烦", "我要", "我想", "可以", "把这句话", "把这段话",
+    )
+
+    private val SWITCH_INTENTS = listOf(
+        "翻成", "翻译成", "译成", "切成", "切换成", "切换为", "切换到", "换成",
+        "换到", "改成", "改为", "设为", "设置为", "我要听", "我想听", "我想用",
+        "我要用", "请说", "用英语说", "用日语说", "translate to", "switch to",
+        "change to", "speak in", "say it in",
+    )
+
+    private fun normalize(raw: String): String =
+        raw.trim().trimEnd(
+            '。', '！', '!', '.', '，', ',', ' ', '\t', '\n', '～', '~', '…',
+            '吧', '啊', '呀', '哈', '呢', '哦', '噢', '嘛',
+        ).trim()
+
+    /** Last language alias anywhere in the sentence (longest alias wins). */
+    private fun languageIn(n: String): Lang? =
+        SUPPORTED.mapNotNull { lang ->
+            val hit = lang.aliases
+                .mapNotNull { alias -> n.indexOf(alias, ignoreCase = true).takeIf { it >= 0 }?.let { alias.length } }
+                .maxOrNull()
+            hit?.let { lang to it }
+        }.maxByOrNull { it.second }?.first
 
     /**
      * [T-voice-translate-dir] AUTO 模式下按字形判断方向：出现汉字按中文
@@ -93,6 +130,19 @@ object TranslateLanguage {
             ?.aliases?.firstOrNull() ?: code
     }
 
+    /** English name used inside the LLM fallback prompt. */
+    fun promptName(code: String): String = when (code) {
+        "en" -> "English"
+        "zh-CN" -> "Simplified Chinese"
+        "ja" -> "Japanese"
+        "ko" -> "Korean"
+        "fr" -> "French"
+        "de" -> "German"
+        "es" -> "Spanish"
+        "ru" -> "Russian"
+        else -> "English"
+    }
+
     /** Escape a plain string for the `parts_json` value slot. */
     internal fun partsValue(text: String): String =
         buildString {
@@ -109,11 +159,23 @@ object TranslateLanguage {
         }
 }
 
-/** 免 key 的 google translate gtx 端点；返回译文或抛异常，调用方负责回退。 */
+/** 端点返回非 2xx 时的状态码；429/5xx 可重试。 */
+class TranslateHttpException(val status: Int) : IOException("HTTP $status")
+
+/**
+ * 免 key 的 google translate gtx 端点。
+ *
+ * [T-voice-translate-retry] 实测突发流量会返回 429：一次就放弃会让用户连着
+ * 听几次「暂时不可用」。这里做 2 次指数退避重试（400ms、1000ms），仍失败
+ * 则抛给调用方走云端 LLM 兜底。
+ */
 object TranslateEndpoint {
 
     private const val TAG = "TranslateEndpoint"
     private const val BASE = "https://translate.googleapis.com/translate_a/single"
+
+    /** Retry policy: total ~1.4s of backoff on top of request time. */
+    internal val BACKOFF_MS = longArrayOf(400L, 1000L)
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -123,17 +185,54 @@ object TranslateEndpoint {
 
     /**
      * @return 译文。源语自动识别；`target` 必须来自 [TranslateLanguage.SUPPORTED]。
+     * @throws Exception when every attempt failed, so the caller can fall back.
      */
     fun translate(text: String, target: String): String {
         if (text.isBlank()) return ""
+        return translateWithRetry(text, target) { t, tl -> requestOnce(t, tl) }
+    }
+
+    /**
+     * [T-voice-translate-retry] Testable retry core. [attempt] performs one
+     * request; [sleeper] is injectable so unit tests never really sleep.
+     */
+    internal fun translateWithRetry(
+        text: String,
+        target: String,
+        maxAttempts: Int = BACKOFF_MS.size + 1,
+        sleeper: (Long) -> Unit = { Thread.sleep(it) },
+        attempt: (String, String) -> String,
+    ): String {
+        var last: Throwable? = null
+        for (i in 0 until maxAttempts) {
+            try {
+                return attempt(text, target)
+            } catch (e: Throwable) {
+                last = e
+                val retryable = isRetryable(e)
+                if (!retryable || i == maxAttempts - 1) break
+                val delayMs = BACKOFF_MS[i.coerceAtMost(BACKOFF_MS.size - 1)]
+                AppLogger.info(TAG, "translate retry ${i + 1}/$maxAttempts in ${delayMs}ms after ${e.message}")
+                sleeper(delayMs)
+            }
+        }
+        throw last ?: IllegalStateException("translate failed")
+    }
+
+    /** 429 / 5xx / network errors are worth another try; a 4xx is not. */
+    internal fun isRetryable(e: Throwable): Boolean = when (e) {
+        is TranslateHttpException -> e.status == 429 || e.status in 500..599
+        is IOException -> true // socket timeout, DNS, connection reset
+        else -> false
+    }
+
+    private fun requestOnce(text: String, target: String): String {
         val url = BASE + "?client=gtx&sl=auto&tl=" +
             URLEncoder.encode(target, StandardCharsets.UTF_8.name()) +
             "&dt=t&q=" + URLEncoder.encode(text, StandardCharsets.UTF_8.name())
         val request = Request.Builder().url(url).header("User-Agent", "MiniPilot/1.0").build()
         val body = client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IllegalStateException("HTTP ${response.code}")
-            }
+            if (!response.isSuccessful) throw TranslateHttpException(response.code)
             response.body?.string().orEmpty()
         }
         // gtx: [[["译文","原文",...]],...,"源语"]
