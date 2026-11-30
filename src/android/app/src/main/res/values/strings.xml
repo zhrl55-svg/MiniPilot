@@ -488,6 +488,7 @@
     <string name="settings_feedback_email">Feedback (Email)</string>
     <string name="about_title">About</string>
     <string name="about_minis_tagline">MiniPilot is an AI agent that lives on your device. Your keys and files stay here; your conversations go only to the AI provider you choose.</string>
+    <string name="about_minipilot_intro">MiniPilot is a real Linux computer inside your phone: a shell with package installs and scripts, on-device speech recognition and wake words, a local small model. No MiniPilot server sits between you and your model.\nIt is also a full agent: it writes and runs code, edits files, drives a browser, taps through the UI of your apps, runs tasks on a schedule, and hands work to your other devices.</string>
     <string name="about_links">Links</string>
     <string name="about_github_repository">GitHub Repository</string>
     <string name="about_version_format">Version %1$s (build %2$s)</string>

@@ -3,7 +3,7 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20iOS-lightgrey.svg)](#get-minipilot)
 
-**A private, on-device AI agent for Android and iOS.**
+**A private, on-device AI agent with a real Linux computer — for Android and iOS.**
 
 **English** · [中文](README.zh-CN.md)
 
@@ -29,6 +29,51 @@ releases live at [openminis.app](https://openminis.app).
 ![MiniPilot on Android — music player, settings, agent runtime, message context and about](assets/screenshots-android.png)
 
 ---
+
+## On-device first, by design
+
+Most mobile assistants forward your message to a server and return text.
+MiniPilot ships a real computer inside the app instead — and keeps the parts that
+can run locally on the device:
+
+- **A real Linux box.** Alpine under PRoot (Android) / iSH (iOS) with a
+  persistent PTY, `apk add`, Python / Node / JDK toolchains, real files under
+  `/var/minis`, and mounted folders. When the agent says it ran something, it
+  ran — here.
+- **Speech that never leaves the phone.** SenseVoice ASR, wake words, and a
+  speaker-verification gate so only your voice can pause or interrupt a running
+  task. Audio is not uploaded for recognition.
+- **A local model as a fallback.** An MNN/arm64 runtime runs a small model on
+  device for the cases where you do not want a request to reach a provider.
+- **The UI, not just an API.** Accessibility-driven tapping, typing and screen
+  reading for apps that expose nothing programmable, plus optional Shizuku for
+  privileged operations and a virtual display for doing it in the background.
+- **Memory that stays local.** Sessions, skills and notes are indexed on device
+  with hybrid (full-text + vector) retrieval.
+- **No relay in the middle.** Your request goes phone → the provider you
+  configured. Provider keys, files and sessions never touch a MiniPilot server;
+  there is no such server.
+
+## One agent for the whole job
+
+A task rarely ends with "here is some text". MiniPilot keeps going until the
+result is verified: read the log, patch the source, install the toolchain, build,
+install, take a screenshot to prove the change landed, then schedule the
+follow-up. It has, in ordinary use:
+
+- changed its own source code, built the APK, installed it and checked the new
+  screen — dispatching the build to a PC on its hub while running on the phone;
+- read an app's UI tree through accessibility, tapped the right control, and
+  turned a boiler's water pressure into an answer;
+- pulled step count and sleep from a health app that has no public API;
+- queried 12306 availability, then opened the map to the station;
+- written a `SKILL.md` for the workflow it just figured out, so the next run is
+  one call.
+
+It does that with sub-agents running in parallel, MCP servers (HTTP / SSE /
+STDIO), skills, persistent memory, scheduled runs that fire through a system
+alarm even when the app is closed, and a hub that lets it hand work to your other
+machines.
 
 ## What it does
 

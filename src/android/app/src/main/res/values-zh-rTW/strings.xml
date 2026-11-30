@@ -317,6 +317,7 @@
     <string name="settings_feedback_email">意見回饋（電子郵件）</string>
     <string name="about_title">關於</string>
     <string name="about_minis_tagline">MiniPilot 是住在你裝置上的 AI Agent。你的金鑰和檔案留在本機；對話只會傳送給你選擇的 AI 服務商。</string>
+    <string name="about_minipilot_intro">MiniPilot 把一台真正的 Linux 裝進手機：Shell、裝套件、跑腳本都在本機，語音辨識、喚醒詞和小模型同樣在端側完成——你和模型之間沒有 MiniPilot 的伺服器。\n它還是全能 Agent：寫程式、改檔案、開瀏覽器、直接操作手機 App 的介面、排程執行任務，並把工作派給你同帳號下的其他裝置。</string>
     <string name="about_links">連結</string>
     <string name="about_github_repository">GitHub 儲存庫</string>
     <string name="about_version_format">版本 %1$s（build %2$s）</string>

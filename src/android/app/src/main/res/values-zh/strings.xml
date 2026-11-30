@@ -447,6 +447,7 @@
     <string name="settings_feedback_email">反馈 (邮件)</string>
     <string name="about_title">关于</string>
     <string name="about_minis_tagline">MiniPilot 是住在你设备上的 AI Agent。你的密钥和文件留在本机；对话只发送给你选择的 AI 服务商。</string>
+    <string name="about_minipilot_intro">MiniPilot 把一台真正的 Linux 装进手机：Shell、装包、跑脚本都在本机，语音识别、唤醒词和小模型同样在端侧完成——你和模型之间没有 MiniPilot 的服务器。\n它还是全能 Agent：写代码、改文件、开浏览器、直接操作手机 App 的界面、定时执行任务，并把活派给你同一账号下的其他设备。</string>
     <string name="about_links">链接</string>
     <string name="about_github_repository">GitHub 仓库</string>
     <string name="about_version_format">版本 %1$s (build %2$s)</string>

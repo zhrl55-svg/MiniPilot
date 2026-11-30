@@ -106,6 +106,16 @@ fun AboutScreen(onBack: () -> Unit) {
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 24.dp),
             )
+            // Short "what this is" blurb: on-device capability first, then the
+            // breadth of the agent. Falls back to English in locales without a
+            // translation (only en / zh-Hans / zh-Hant are maintained).
+            Text(
+                stringResource(R.string.about_minipilot_intro),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            )
         }
 
         SettingsSection(header = stringResource(R.string.about_links)) {

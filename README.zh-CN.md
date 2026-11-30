@@ -3,7 +3,7 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20iOS-lightgrey.svg)](https://github.com/zhrl55-svg/MiniPilot/releases)
 
-**Android 与 iOS 上的私有化端侧 AI 助理。**
+**Android 与 iOS 上的私有化端侧 AI 助理——自带一台真正的 Linux 电脑。**
 
 [English](README.md) · **中文**
 
@@ -28,6 +28,38 @@ Android 优先分支**。日常开发集中在 Android 线，当前版本为 `1.
 
 ---
 
+## 端侧优先
+
+多数手机助理只是把消息转发到服务器、再把文字拿回来。MiniPilot 在 App 里装了
+一台真正的电脑，并且把能留在本机的部分都留在本机：
+
+- **真正的 Linux**：Android 走 PRoot、iOS 走 iSH 的 Alpine，持久 PTY、`apk add`、
+  Python / Node / JDK 工具链、`/var/minis` 下的真实文件、可挂载的外部目录。
+  Agent 说“跑过了”，就是真的在这台手机上跑过。
+- **语音不出手机**：SenseVoice 端侧识别、唤醒词，加声纹校验门禁——只有你的声音
+  能暂停或打断正在运行的任务。识别过程不上传音频。
+- **端侧小模型兜底**：arm64 的 MNN 运行时可跑一个小模型，用于不希望请求离开
+  设备的场景。
+- **直接操作界面，而不只是调 API**：无障碍读取控件树、点击、输入，覆盖没有开放
+  接口的 App；可选 Shizuku 承担特权操作；配合虚拟屏还能在后台操作。
+- **记忆留在本地**：会话、技能、笔记在本机建索引，全文 + 向量混合检索。
+- **中间没有中转站**：请求从手机直达你自己配置的服务商。密钥、文件、会话不经过
+  任何 MiniPilot 服务器——因为没有这台服务器。
+
+## 一个 Agent 干完整件事
+
+任务很少在“给你一段文字”处结束。MiniPilot 会一直做到结果被验证：读日志、改源码、
+装依赖、编译、安装、截图确认改动确实生效，再把后续挂成定时任务。日常里它真的做过：
+
+- 改自己的源码、编译 APK、装回手机、截图核对新界面——编译这一步通过 hub 派给
+  同一账号下的 PC，Agent 本体仍在手机上运行；
+- 用无障碍读控件树、点中正确的开关，把壁挂炉的水压变成一句回答；
+- 从没有公开接口的健康 App 里读出步数与睡眠；
+- 查 12306 余票，再直接打开地图导航到车站；
+- 把刚摸索出来的流程写成 `SKILL.md`，下次一句话就能复现。
+
+支撑这些的是并行子代理、MCP 服务器（HTTP / SSE / STDIO）、技能、持久记忆、
+即使 App 被关闭也会通过系统闹钟触发的定时任务，以及把活派给其他设备的 hub。
 ## 能做什么
 
 | | |
