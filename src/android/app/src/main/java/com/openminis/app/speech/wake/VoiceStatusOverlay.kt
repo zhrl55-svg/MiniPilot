@@ -32,6 +32,14 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
+ * [T-voice-ball-sleep-breath] One slow breath, shared by the sleeping icon
+ * and the hoop so they never drift: 0 at the cycle edges, 1 at the peak.
+ * Pure math so the amplitude can be unit-tested off-device.
+ */
+internal fun sleepBreath(phase: Float): Float =
+    ((1.0 - cos(2.0 * PI * phase)) / 2.0).toFloat()
+
+/**
  * Floating "voice status ball" shown while Minis is in the background.
  *
  * It is deliberately independent from [com.openminis.app.service.ToolOverlayController]:
@@ -41,7 +49,8 @@ import kotlin.math.sin
  *
  * The ball has three looks (see [VoiceBallState]) and every one of them keeps
  * moving, so the current state reads at a glance without any text:
- *  - asleep — dim microphone, one slow breath per cycle;
+ *  - asleep — dim microphone and the green hoop itself take one slow breath
+ *    together;
  *  - listening — microphone beats like a pulse, a ring pulse leaves the ball;
  *  - replying — speaker bounces, three sound waves radiate out.
  *
@@ -233,12 +242,15 @@ class VoiceStatusOverlay(private val context: Context) {
             // Asleep: a slow breath — dim, shrink a touch, come back. Low
             // amplitude on purpose: this runs for as long as the ball is up.
             VoiceBallState.SLEEP -> {
-                val breath = ((1.0 - cos(2.0 * PI * f)) / 2.0).toFloat()
+                val breath = sleepBreath(f)
                 val scale = 0.94f + 0.06f * breath
                 icon.scaleX = scale
                 icon.scaleY = scale
                 icon.alpha = 0.55f + 0.35f * breath
-                r.mode = RingMode.NONE
+                // [T-voice-ball-sleep-breath] The hoop breathes with the icon
+                // instead of sitting still; the ring keeps the phase so the
+                // two stay in lockstep.
+                r.mode = RingMode.SLEEP
                 r.phase = f
             }
             // Listening: the microphone beats, a pulse leaves the ball once
@@ -518,6 +530,16 @@ class VoiceStatusOverlay(private val context: Context) {
                     paint.alpha = 210
                     canvas.drawCircle(cx, cy, base, paint)
                 }
+                RingMode.SLEEP -> {
+                    // [T-voice-ball-sleep-breath] Asleep: the hoop itself takes
+                    // the same slow breath as the icon — radius moves a hair,
+                    // opacity more. Deliberately NOT LISTEN's look: no rainbow,
+                    // no travelling echo, and one breath per 4.8s cycle
+                    // (three beats slower than the listening pulse).
+                    val breath = sleepBreath(phase)
+                    paint.alpha = (110 + 125 * breath).toInt()
+                    canvas.drawCircle(cx, cy, base * (0.97f + 0.05f * breath), paint)
+                }
                 RingMode.PULSE -> {
                     // [T-voice-listening-rainbow] Listening must not look like
                     // the slow green sleep breath: the hoop is a rotating
@@ -556,19 +578,21 @@ class VoiceStatusOverlay(private val context: Context) {
         }
     }
 
-    private enum class RingMode { NONE, PULSE, WAVE, SPIN }
+    private enum class RingMode { NONE, SLEEP, PULSE, WAVE, SPIN }
 
     private companion object {
         const val TAG = "VoiceWake"
         /**
          * The ball is only a little bigger than the microphone glyph inside
          * it — a big disc covered a chunk of whatever the user was doing.
+         * [T-voice-ball-sleep-breath] 40dp → 32dp: user feedback that the
+         * green hoop still read as oversized.
          */
-        const val BALL_SIZE_DP = 40
-        const val ICON_SIZE_DP = 28
+        const val BALL_SIZE_DP = 32
+        const val ICON_SIZE_DP = 22
 
         /** Transparent frame around the ball; gives the ripples room to move. */
-        const val BALL_FRAME_DP = 64
+        const val BALL_FRAME_DP = 52
 
         /** One shared cycle; the per-state periods are integer fractions of it. */
         const val CYCLE_MS = 4800L
