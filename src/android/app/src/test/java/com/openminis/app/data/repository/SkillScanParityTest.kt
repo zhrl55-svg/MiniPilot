@@ -210,6 +210,14 @@ class SkillScanParityTest {
         assertTrue(body.contains("requestReload("))
     }
 
+    @Test fun `the visible cleanup action force-prunes only from the worker`() {
+        val body = code(functionBody(repo, "fun cleanMissingSkills(): Int"))
+        assertTrue(body.contains("forceReloadPending.set(true)"))
+        assertTrue(body.contains("reloadRequests.trySend(\"cleanMissingSkills\")"))
+        val worker = code(functionBody(repo, "private fun startReloadWorker()"))
+        assertTrue(worker.contains("forcePrune = reason == \"cleanMissingSkills\""))
+    }
+
     @Test fun `the breaker is decided once, outside the per-row loop`() {
         val body = code(functionBody(repo, "private fun loadAll(requireSeq: Boolean = false, forcePrune: Boolean = false): Boolean"))
         val rowLoop = body.indexOf("SELECT * FROM skills ORDER BY installed_at DESC")
