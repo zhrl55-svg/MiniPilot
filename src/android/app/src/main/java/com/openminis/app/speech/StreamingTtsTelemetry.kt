@@ -52,8 +52,17 @@ internal class StreamingTtsTelemetry {
         if (firstSpeakableMs == 0L) firstSpeakableMs = nowMs
     }
 
-    fun streamEnd(nowMs: Long) {
-        if (streamEndMs == 0L) streamEndMs = nowMs
+    /**
+     * Record the end of the stream. [T-wake-reply-interrupt] Recording is
+     * once per turn: returns true only for the call that actually set the
+     * timestamp. A turn whose telemetry never began (wake voice turns skip
+     * warm-up) must not reprint a previous turn's STREAM-END line — the
+     * value would be stale, not wrong-but-current.
+     */
+    fun streamEnd(nowMs: Long): Boolean {
+        if (streamEndMs != 0L) return false
+        streamEndMs = nowMs
+        return true
     }
 
     /** 引擎从 turn 开始到就绪的耗时，未就绪返回 -1。 */

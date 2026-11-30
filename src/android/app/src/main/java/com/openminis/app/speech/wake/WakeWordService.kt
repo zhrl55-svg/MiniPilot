@@ -2498,6 +2498,12 @@ class WakeWordService : Service() {
         if (!spoke) {
             AppLogger.info(TAG, "回复未能播报，继续聆听")
             VoiceWakeState.trace(this, "回复未能播报")
+        } else {
+            // [T-wake-reply-interrupt] Positive counterpart of the line above:
+            // speakBlocking now really waits for the audio, so this proves
+            // from the log that the reply was audible — and that barge-in
+            // stayed armed until playback ended.
+            AppLogger.info(TAG, "回复已播报")
         }
         if (conversationState != ConversationState.REPLYING) return
 

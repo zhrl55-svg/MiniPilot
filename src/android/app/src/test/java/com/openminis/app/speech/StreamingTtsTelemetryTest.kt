@@ -70,6 +70,28 @@ class StreamingTtsTelemetryTest {
     }
 
     @Test
+    fun `stream end is recorded once per turn`() {
+        val t = StreamingTtsTelemetry()
+        t.beginTurn(1000L, "sid#10")
+        assertTrue("本轮第一次结束应记录", t.streamEnd(2000L))
+        assertFalse("同一轮重复结束不得再记录/再打印", t.streamEnd(9000L))
+        assertEquals(2000L, t.streamEndMs)
+    }
+
+    @Test
+    fun `wake turn without beginTurn never records a stale end`() {
+        val t = StreamingTtsTelemetry()
+        t.beginTurn(1000L, "sid#10")
+        t.streamEnd(2000L)
+        // 唤醒语音回合跳过 warmTtsForTurn（不调 beginTurn），它的每一轮
+        // stream 结束都只看到上一轮的值 —— 必须一个都不记录。
+        assertFalse(t.streamEnd(3000L))
+        assertFalse(t.streamEnd(4000L))
+        assertEquals(2000L, t.streamEndMs)
+        assertEquals("sid#10", t.turnId)
+    }
+
+    @Test
     fun `summary contains all four timestamps and both derived values`() {
         val t = StreamingTtsTelemetry()
         t.beginTurn(100L, "abc#2")

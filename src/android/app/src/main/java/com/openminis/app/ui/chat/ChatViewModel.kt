@@ -13731,8 +13731,14 @@ class ChatViewModel(
                     flushReplyDelta()
                     // [T-android-tts-stream-warmup] Log the whole timeline so
                     // "first sentence before whole reply" is provable from logs.
-                    ttsTelemetry.streamEnd(android.os.SystemClock.elapsedRealtime())
-                    if (ttsTelemetry.turnStartMs > 0L) {
+                    // [T-wake-reply-interrupt] Print STREAM-END only for the
+                    // call that closed THIS turn's telemetry. Wake voice turns
+                    // never warm TTS, so streamEndMs still holds an older
+                    // turn's value; the old `turnStartMs > 0` gate let every
+                    // one of their stream rounds reprint that stale line
+                    // ("turn=…#10" every few seconds).
+                    val endedThisTurn = ttsTelemetry.streamEnd(android.os.SystemClock.elapsedRealtime())
+                    if (endedThisTurn && ttsTelemetry.turnStartMs > 0L) {
                         AppLogger.info(
                             TAG_STREAM,
                             "[TTS-PROOF] STREAM-END ${ttsTelemetry.summary()} deltasFed=$replyDeltaFed",

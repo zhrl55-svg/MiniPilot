@@ -347,6 +347,13 @@ class ReadAloudPlayer(
      */
     fun speak(text: String, policy: SpeakPolicy = SpeakPolicy()) {
         if (policy.interrupt) stop()
+        // [T-wake-reply-interrupt] The stop() above is this call's OWN
+        // pre-interrupt, not a user/barge-in stop. Without clearing the flag,
+        // every speakBlocking() saw blockingStop=true the instant awaitDone()
+        // started: it returned before a single word played, the wake caller
+        // logged "回复未能播报" while the audio went on for seconds, and its
+        // barge-in detector was torn down mid-playback (stop phrase dead).
+        blockingStop = false
         spokeSinceLastSpeak = false
         speakWhole(text, policy)
     }
@@ -387,10 +394,12 @@ class ReadAloudPlayer(
     /**
      * [T-tts-single-entry] 等队列念完（[speak] / [stream] 之后调用）。
      *
-     * 停止（[stop]）、麦克风抢占都会让它提前返回，正是唤醒对话需要的语义。
+     * 只有 [stop] 会提前结束等待。[T-wake-reply-interrupt] 麦克风抢占不再算
+     * 「播报结束」：[suspendForCapture] 会把 pending 归零，等待自然退出；
+     * 把 capturePaused 写进条件只会让「音频正在队列里」被误判成「没出声」。
      */
     suspend fun awaitDone() {
-        while (pending.get() > 0 && !blockingStop && !capturePaused) {
+        while (pending.get() > 0 && !blockingStop) {
             kotlinx.coroutines.delay(50)
         }
     }
@@ -769,28 +778,31 @@ class ReadAloudPlayer(
             AppLogger.error(TAG, "provider TTS returned empty audio (model=${modelEntry.model.id})")
             return false
         }
-        playBytes(data)
-        return true
+        // [T-wake-reply-interrupt] Report what actually reached the speaker:
+        // a MediaPlayer setup failure plays nothing even though synthesis
+        // succeeded.
+        return playBytes(data)
     }
 
     /**
      * Write [data] to a cache file and play it to completion. Same approach as
      * QuickTestSheet — MediaPlayer needs a file/descriptor, not a byte array.
      */
-    private suspend fun playBytes(data: ByteArray) {
+    private suspend fun playBytes(data: ByteArray): Boolean {
         val file = withContext(Dispatchers.IO) {
             File(appContext.cacheDir, "readaloud_tts.audio").apply { writeBytes(data) }
         }
-        suspendCancellableCoroutine { cont ->
+        return suspendCancellableCoroutine { cont ->
             val mp = MediaPlayer()
             player = mp
             var resumed = false
+            var started = false
             fun finish() {
                 if (resumed) return
                 resumed = true
                 playbackFinisher = null
                 releasePlayer()
-                if (cont.isActive) cont.resume(Unit)
+                if (cont.isActive) cont.resume(started)
             }
             // Let stop()/shutdown() complete this suspension after releasing
             // the player, since the callbacks below can no longer fire.
@@ -831,6 +843,10 @@ class ReadAloudPlayer(
                 // only the speed is lost, never the audio.
                 focus.acquire(this@ReadAloudPlayer, onFocusLost)
                 mp.start()
+                started = true
+                // [T-wake-reply-interrupt] Audible from here on: a stop that
+                // lands mid-sentence must not turn this into "didn't speak".
+                spokeSinceLastSpeak = true
                 val speed = VoiceOutputState.speed.value
                 if (speed != 1.0f) {
                     runCatching {
@@ -893,6 +909,9 @@ class ReadAloudPlayer(
         // clears isSpeaking in that case, so the loop below exits immediately
         // and we report failure instead of pretending the text was spoken.
         if (!system.isSpeaking.value) return false
+        // [T-wake-reply-interrupt] The engine ACCEPTED the utterance — audio is
+        // starting now, so a later stop mid-sentence still counts as "spoke".
+        spokeSinceLastSpeak = true
         // Poll rather than plumb a callback through: utterances are short and
         // this keeps TextToSpeechManager's public surface unchanged.
         //
