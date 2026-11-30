@@ -185,6 +185,12 @@ class WakeWordService : Service() {
          * it the assistant's echo.
          */
         private const val WAKE_ENROLL_WINDOW_MS = 2_500
+        // [T-voice-pause-stability] A pause command is a short word. Scoring a
+        // 2.5 s window dilutes it with room noise / silence and makes the
+        // cosine score swing (0.626 vs 0.348 on the same voice in one day).
+        // The wake word uses the same 2.5 s window because it immediately
+        // follows with the user's request; the pause word must not change it.
+        private const val PAUSE_VOICEPRINT_WINDOW_MS = 1_000
 
         /** Below this the wake-word sample is too short to describe a voice. */
         private const val WAKE_ENROLL_MIN_SECONDS = 0.8
@@ -1136,7 +1142,7 @@ class WakeWordService : Service() {
             // verify it in onPausePhraseHit only for the clean-audio case.
             // During read-aloud the mic contains TTS + user speech, so that
             // path keeps the existing barge-in behaviour unchanged.
-            val snapshot = engine?.recentAudio(WAKE_ENROLL_WINDOW_MS) ?: ShortArray(0)
+            val snapshot = engine?.recentAudio(PAUSE_VOICEPRINT_WINDOW_MS) ?: ShortArray(0)
             scope.launch { onPausePhraseHit(word, snapshot) }
             return
         }
@@ -2195,7 +2201,15 @@ class WakeWordService : Service() {
         // [voiceprintExemptSegment]): its edges are room noise, so a
         // whole-segment re-check here would drop exactly the request the
         // deadline / owner-pause path just saved.
-        if (!voiceprintExempt && !passesVoiceprint(pcm)) {
+        // [T-voiceprint-offmain-utterance] SpeakerEmbeddingExtractor.compute
+        // is a synchronous native call (240 ms mainStall measured on device).
+        // The wake path already computes on IO; do the same here before the
+        // transcript is handed to recognition. State is re-checked right
+        // below in case the conversation moved on during the computation.
+        val voiceprintPassed = if (voiceprintExempt) true else withContext(Dispatchers.IO) {
+            passesVoiceprint(pcm)
+        }
+        if (!voiceprintPassed) {
             AppLogger.info(TAG, "声纹不通过，忽略这句话")
             VoiceWakeState.trace(this, "声纹不通过，忽略")
             publish(VoiceWakePhase.LISTENING, "等待本人说话")

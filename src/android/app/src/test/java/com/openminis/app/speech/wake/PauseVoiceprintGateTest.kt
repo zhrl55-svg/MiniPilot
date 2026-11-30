@@ -34,7 +34,7 @@ class PauseVoiceprintGateTest {
     @Test fun `pause hit captures the audio snapshot before dispatch`() {
         val body = functionBody("private fun onWakeHit(word: String)")
         assertTrue(body.contains("KwsKeywords.isPausePhrase(word)"))
-        assertTrue(body.contains("engine?.recentAudio(WAKE_ENROLL_WINDOW_MS)"))
+        assertTrue(body.contains("engine?.recentAudio(PAUSE_VOICEPRINT_WINDOW_MS)"))
         assertTrue(body.contains("onPausePhraseHit(word, snapshot)"))
     }
 
@@ -81,6 +81,20 @@ class PauseVoiceprintGateTest {
         )) {
             assertTrue("missing exit reason: $reason", body.contains(reason))
         }
+    }
+
+    @Test fun `voice-input voiceprint is computed off the main thread`() {
+        val body = functionBody("private suspend fun handleUtterance(pcm: ShortArray, voiceprintExempt: Boolean)")
+        assertTrue("voice-input scoring must run on IO",
+            body.contains("withContext(Dispatchers.IO) {") && body.contains("passesVoiceprint(pcm)"))
+        assertTrue("exempt segments must skip the gate", body.contains("if (voiceprintExempt) true"))
+    }
+
+    @Test fun `pause snapshot uses the short stable window`() {
+        val body = functionBody("private fun onWakeHit(word: String)")
+        assertTrue(body.contains("engine?.recentAudio(PAUSE_VOICEPRINT_WINDOW_MS)"))
+        assertTrue("wake path must keep its own window", body.contains("engine?.recentAudio(WAKE_ENROLL_WINDOW_MS)"))
+        assertTrue(src.contains("PAUSE_VOICEPRINT_WINDOW_MS = 1_000"))
     }
 
     @Test fun `wake threshold and enrol flow are untouched`() {
