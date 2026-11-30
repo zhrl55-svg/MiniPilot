@@ -58,6 +58,16 @@ class ChatModeCommandTest {
     }
 
     @Test
+    fun `translation mode has exact entry and exit phrases`() {
+        assertEquals(ChatMode.TRANSLATE, ChatModeCommand.parse("进入翻译模式"))
+        assertEquals(ChatMode.TRANSLATE, ChatModeCommand.parse("翻译模式"))
+        assertEquals(ChatMode.TRANSLATE, ChatModeCommand.parse("切换到翻译"))
+        assertEquals(ChatMode.ASSISTANT, ChatModeCommand.parse("退出翻译"))
+        assertEquals(ChatMode.ASSISTANT, ChatModeCommand.parse("stop translation"))
+        assertNull(ChatModeCommand.parse("翻译一下这句话"))
+    }
+
+    @Test
     fun `switch_mode tool exists and is exposed in chat mode`() {
         // [T-chat-mode-anywhere] The model-side fallback the docs referenced
         // has to actually exist, and chat mode must keep it in its whitelist —

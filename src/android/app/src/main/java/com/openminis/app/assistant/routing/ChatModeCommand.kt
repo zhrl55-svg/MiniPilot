@@ -25,6 +25,14 @@ object ChatModeCommand {
         "进入聊天",
     )
 
+    // [T-voice-translate] Exact phrases only, same rule as the other modes:
+    // incidental "翻译一下这个词" must not silently switch the assistant.
+    private val TO_TRANSLATE = listOf(
+        "进入翻译", "进入翻译模式", "翻译模式", "切换到翻译", "切到翻译",
+        "开始翻译", "开启翻译", "实时翻译", "进入同传", "同传模式",
+        "translate mode", "translation mode", "start translation",
+    )
+
     private val TO_ASSISTANT = listOf(
         "切回助手", "回到助手", "退出闲聊", "结束闲聊", "助手模式",
         "切换到助手", "切到助手", "回到助理", "切回助理",
@@ -32,6 +40,9 @@ object ChatModeCommand {
         "不聊了", "不闲聊了", "别聊了", "开始干活", "开始工作",
         "干正事", "办正事", "切回工作", "进入工作模式",
         "退出聊天", "结束聊天", "帮我干活",
+        // [T-voice-translate] Leaving translation returns to the full assistant.
+        "退出翻译", "退出翻译模式", "结束翻译", "关闭翻译", "停止翻译",
+        "切回助手模式", "回到助手模式", "stop translation", "exit translation",
     )
 
     /** 尾部语气词与标点：识别结果常带，去掉后再做整句比较。 */
@@ -47,6 +58,7 @@ object ChatModeCommand {
         if (normalized.isEmpty()) return null
         return when {
             TO_CHAT.any { normalized.equals(it, ignoreCase = true) } -> ChatMode.CHAT
+            TO_TRANSLATE.any { normalized.equals(it, ignoreCase = true) } -> ChatMode.TRANSLATE
             TO_ASSISTANT.any { normalized.equals(it, ignoreCase = true) } -> ChatMode.ASSISTANT
             else -> null
         }

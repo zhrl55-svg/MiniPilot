@@ -12,15 +12,23 @@ package com.openminis.app.data.model
 enum class ChatMode {
     ASSISTANT,
 
-    CHAT;
+    CHAT,
+
+    /** [T-voice-translate] 语音实时翻译：句句翻译并朗读，模式内无音纹门禁。 */
+    TRANSLATE;
 
     /** 写入 `sessions.chat_mode` 的稳定值（改名前必须加迁移）。 */
-    val wireValue: String get() = if (this == CHAT) "chat" else "assistant"
+    val wireValue: String get() = when (this) {
+        CHAT -> "chat"
+        TRANSLATE -> "translate"
+        else -> "assistant"
+    }
 
     companion object {
         /** 解析磁盘/备份里的值；未知值返回 null，由调用方决定默认。 */
         fun parseOrNull(raw: String?): ChatMode? = when (raw?.trim()?.lowercase()) {
             "chat", "casual", "闲聊" -> CHAT
+            "translate", "翻译" -> TRANSLATE
             "assistant", "agent", "助手" -> ASSISTANT
             else -> null
         }

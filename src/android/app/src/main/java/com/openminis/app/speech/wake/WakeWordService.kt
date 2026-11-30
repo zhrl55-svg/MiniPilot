@@ -2196,6 +2196,18 @@ class WakeWordService : Service() {
             VoiceWakeState.trace(this, "只有助手自己的回应")
             return
         }
+        // [T-voice-translate] The translation mode deliberately has NO
+        // voiceprint: a face-to-face conversation must translate whoever
+        // speaks. Decide before the gate so the ordinary path keeps its
+        // existing owner check byte-for-byte; never cache the mode outside
+        // this turn, so exiting translation restores the gate immediately.
+        val translateSession = runCatching {
+            com.openminis.app.speech.wake.WakeConversation.ensureSession(this)
+        }.getOrNull()
+        val translating = translateSession != null &&
+            ChatModeStore.modeFor(translateSession) == ChatMode.TRANSLATE
+        if (translating && handleTranslateUtterance(translateSession!!, raw)) return
+
         // A segment released by the deadline after this phase already
         // verified the owner (the flag travels with the segment, see
         // [voiceprintExemptSegment]): its edges are room noise, so a
@@ -2297,10 +2309,27 @@ class WakeWordService : Service() {
             VoiceWakeState.trace(this, "模式切换 ${target.wireValue} changed=$changed")
             publish(VoiceWakePhase.REPLYING, "切换模式")
             val phrase = when {
-                !changed ->
-                    "已经是" + if (target == com.openminis.app.data.model.ChatMode.CHAT) "闲聊" else "助手" + "模式了"
+                !changed -> "已经是" + when (target) {
+                    com.openminis.app.data.model.ChatMode.CHAT -> "闲聊"
+                    com.openminis.app.data.model.ChatMode.TRANSLATE -> "翻译"
+                    else -> "助手"
+                } + "模式了"
                 target == com.openminis.app.data.model.ChatMode.CHAT -> "好，进入闲聊"
+                target == com.openminis.app.data.model.ChatMode.TRANSLATE -> {
+                    translateTarget = com.openminis.app.tools.TranslateLanguage.DEFAULT
+                    "好，进入翻译模式，目标语言" +
+                        com.openminis.app.tools.TranslateLanguage.display(translateTarget)
+                }
                 else -> "好，切回助手"
+            }
+            if (target == com.openminis.app.data.model.ChatMode.TRANSLATE) {
+                // [T-voice-translate] The whole mode must sound like ONE
+                // cloud voice — including its entry/exit prompts.
+                speakCloud(phrase)
+                if (conversationState == ConversationState.REPLYING) {
+                    resumeListening()
+                }
+                return
             }
             val speaker = tts ?: com.openminis.app.speech.TextToSpeechManager().also {
                 it.init(applicationContext)
@@ -2511,6 +2540,99 @@ class WakeWordService : Service() {
         // more to say.
         if (speechStopRequested) {
             AppLogger.info(TAG, "播报被用户中止，直接回到聆听")
+        } else {
+            delay(ECHO_GUARD_MS)
+        }
+        resumeListening()
+    }
+
+    // ---------------------------------------------------------- translation mode
+
+    /** Target language of the current translation session; English by default. */
+    @Volatile
+    private var translateTarget = com.openminis.app.tools.TranslateLanguage.DEFAULT
+
+    /**
+     * Handle one utterance while the session is in translation mode.
+     *
+     * @return true when this utterance was consumed (target-language command,
+     *   translation, or a translated failure notice). False falls through to
+     *   the normal path — used for phrases that must still switch modes.
+     */
+    private suspend fun handleTranslateUtterance(sessionId: String, raw: String): Boolean {
+        val text = WakeEcho.strip(raw, WakeWordSettings.wakeWordList(), ack = ackText)
+        if (text.isNullOrBlank()) return true
+        // Exiting by voice must work before anything else, even here.
+        if (com.openminis.app.assistant.routing.ChatModeCommand.parse(text) == ChatMode.ASSISTANT) {
+            return false
+        }
+        AppLogger.info(TAG, "翻译模式识别：$text target=$translateTarget")
+        VoiceWakeState.trace(this, "翻译模式识别：$text")
+
+        conversationState = ConversationState.REPLYING
+        wakeConversationRunning = true
+        VoiceOutputState.streamingReplyActive = false
+        pendingUtterances.clear()
+        removeVad()
+        publish(
+            VoiceWakePhase.THINKING,
+            "翻译中 → ${com.openminis.app.tools.TranslateLanguage.display(translateTarget)}",
+        )
+
+        // 「翻成英语」/「translate to ja」只在翻译模式内生效：确定性解析，
+        // 不进模型、不烧 token。
+        com.openminis.app.tools.TranslateLanguage.parseTarget(text)?.let { lang ->
+            translateTarget = lang
+            AppLogger.info(TAG, "翻译目标语言：$lang")
+            VoiceWakeState.trace(this, "翻译目标语言：$lang")
+            speakCloud("已切换目标语言：${com.openminis.app.tools.TranslateLanguage.display(lang)}")
+            finishTranslateTurn()
+            return true
+        }
+
+        val translated = withContext(Dispatchers.IO) {
+            runCatching { com.openminis.app.tools.TranslateEndpoint.translate(text, translateTarget) }
+        }
+        val spoken = translated.getOrNull()
+        if (spoken.isNullOrBlank()) {
+            val reason = translated.exceptionOrNull()?.message ?: "未知错误"
+            AppLogger.info(TAG, "翻译端点不可用：$reason")
+            VoiceWakeState.trace(this, "翻译端点不可用：$reason")
+            // Explicit, audible failure — never silent, never leave REPLYING
+            // hanging. The user can keep talking or say the exit phrase.
+            speakCloud("翻译服务暂时不可用，请稍后再说")
+        } else {
+            AppLogger.info(TAG, "译文 target=$translateTarget chars=${spoken.length}")
+            VoiceWakeState.trace(this, "译文：$spoken")
+            speakCloud(spoken)
+        }
+        finishTranslateTurn()
+        return true
+    }
+
+    /** Speak through the same provider-first player as ordinary wake replies. */
+    private suspend fun speakCloud(text: String) {
+        engine?.setDetecting(true)
+        installBargeInVad(text)
+        val player = ensureReadAloud()
+        val ok = if (player != null) {
+            runCatching { player.speakBlocking(text.take(WakeConversation.MAX_SPEECH_CHARS)) }
+                .onFailure { AppLogger.info(TAG, "翻译朗读失败：${it.message}") }
+                .getOrDefault(false)
+        } else {
+            // [T-voice-translate] No local TTS fallback: that is exactly the
+            // mechanical voice the user rejected. Report it instead.
+            AppLogger.error(TAG, "翻译朗读失败：云端播放器不可用")
+            false
+        }
+        removeBargeInVad()
+        AppLogger.info(TAG, "翻译云端朗读 ok=$ok chars=${text.length}")
+    }
+
+    private suspend fun finishTranslateTurn() {
+        if (conversationState != ConversationState.REPLYING) return
+        if (speechStopRequested) {
+            speechStopRequested = false
         } else {
             delay(ECHO_GUARD_MS)
         }

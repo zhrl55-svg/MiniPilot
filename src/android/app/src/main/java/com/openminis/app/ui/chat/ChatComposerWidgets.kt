@@ -409,20 +409,27 @@ internal fun ChatModeChip(
     onClick: () -> Unit,
 ) {
     val chatting = mode == com.openminis.app.data.model.ChatMode.CHAT
+    // [T-voice-translate] Chip mirrors the new third mode; the target
+    // language itself is shown in the wake state detail while translating.
+    val translating = mode == com.openminis.app.data.model.ChatMode.TRANSLATE
     Text(
-        text = if (chatting) "闲聊" else "助手",
+        text = when {
+            translating -> "翻译"
+            chatting -> "闲聊"
+            else -> "助手"
+        },
         fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
         // [T-chat-mode-chip] 闲聊态：文字与描边都用橙色（和「已中断」
         // 横幅同一个 iOS systemOrange），助手态保持中性灰。
-        color = if (chatting) chatModeOrange
+        color = if (chatting || translating) chatModeOrange
         else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .background(ChatColors.inputIconBg)
             .border(
                 0.5.dp,
-                if (chatting) chatModeOrange else ChatColors.inputIconBorder,
+                if (chatting || translating) chatModeOrange else ChatColors.inputIconBorder,
                 RoundedCornerShape(10.dp),
             )
             .clickable(onClick = onClick)
