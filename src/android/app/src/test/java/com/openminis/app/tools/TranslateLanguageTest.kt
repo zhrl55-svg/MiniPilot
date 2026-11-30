@@ -16,9 +16,27 @@ class TranslateLanguageTest {
         assertEquals("zh-CN", TranslateLanguage.parseTarget("翻成中文"))
         assertEquals("ja", TranslateLanguage.parseTarget("翻译成日语"))
         assertEquals("en", TranslateLanguage.parseTarget("translate to English"))
-        assertEquals("en", TranslateLanguage.DEFAULT)
+        assertEquals(TranslateLanguage.AUTO, TranslateLanguage.DEFAULT)
         assertNull(TranslateLanguage.parseTarget("今天天气怎么样"))
         assertNull(TranslateLanguage.parseTarget("翻成火星语"))
+    }
+
+    @Test
+    fun `auto mode flips direction by script`() {
+        // [T-voice-translate-dir] 说中文译英文、说英文译中文。
+        assertEquals("en", TranslateLanguage.autoTargetFor("你好世界"))
+        assertEquals("zh-CN", TranslateLanguage.autoTargetFor("Hello world"))
+        assertEquals("en", TranslateLanguage.autoTargetFor("我们用 iPhone 吧"))
+        assertEquals("中文", TranslateLanguage.sourceLabel("你好"))
+        assertEquals("英文", TranslateLanguage.sourceLabel("hello"))
+        assertEquals("自动（中↔英）", TranslateLanguage.display(TranslateLanguage.AUTO))
+    }
+
+    @Test
+    fun `spoken phrases can return to automatic direction`() {
+        assertEquals(TranslateLanguage.AUTO, TranslateLanguage.parseTarget("自动翻译"))
+        assertEquals(TranslateLanguage.AUTO, TranslateLanguage.parseTarget("双向翻译"))
+        assertEquals(TranslateLanguage.AUTO, TranslateLanguage.parseTarget("中英互译"))
     }
 
     @Test

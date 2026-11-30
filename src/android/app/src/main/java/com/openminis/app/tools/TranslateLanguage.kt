@@ -32,11 +32,16 @@ object TranslateLanguage {
         Lang("ru", listOf("俄语", "俄文", "russian")),
     )
 
-    const val DEFAULT = "en"
+    /** [T-voice-translate-dir] 自动双向：中文→英文、英文→中文。 */
+    const val AUTO = "auto"
+
+    const val DEFAULT = AUTO
 
     /** 「翻成英语」→ en；「翻成 chinese」也能识别。不是语言口令返回 null。 */
     fun parseTarget(text: String): String? {
         val n = text.trim().trimEnd('。', '！', '!', '.', '，', ',', ' ', '吧', '啊', '呀', '哈').trim()
+        // [T-voice-translate-dir] Back to automatic zh↔en.
+        if (n in AUTO_ALIASES) return AUTO
         val prefix = when {
             n.startsWith("翻成") -> n.removePrefix("翻成")
             n.startsWith("翻译成") -> n.removePrefix("翻译成")
@@ -52,9 +57,41 @@ object TranslateLanguage {
         }?.code
     }
 
-    fun display(code: String): String =
-        SUPPORTED.firstOrNull { it.code.equals(code, ignoreCase = true) }
+    private val AUTO_ALIASES = setOf(
+        "自动", "自动翻译", "双向", "双向翻译", "中英互译", "互译",
+        "auto", "automatic", "bidirectional",
+    )
+
+    /**
+     * [T-voice-translate-dir] AUTO 模式下按字形判断方向：出现汉字按中文
+     * 处理（译成英文），否则出现拉丁字母按英文处理（译成中文）。只读
+     * 文本、不发请求，所以方向判定不额外增加一轮延迟。
+     */
+    fun autoTargetFor(text: String): String {
+        var cjk = 0
+        var latin = 0
+        for (c in text) {
+            if (c in '一'..'鿿' || c in '㐀'..'䶿') cjk++
+            else if (c in 'a'..'z' || c in 'A'..'Z') latin++
+        }
+        return when {
+            cjk > 0 -> "en"
+            latin > 0 -> "zh-CN"
+            else -> "en"
+        }
+    }
+
+    /** 源语言标签，用于会话气泡。 */
+    fun sourceLabel(text: String): String = when (autoTargetFor(text)) {
+        "en" -> "中文"
+        else -> "英文"
+    }
+
+    fun display(code: String): String = when (code) {
+        AUTO -> "自动（中↔英）"
+        else -> SUPPORTED.firstOrNull { it.code.equals(code, ignoreCase = true) }
             ?.aliases?.firstOrNull() ?: code
+    }
 
     /** Escape a plain string for the `parts_json` value slot. */
     internal fun partsValue(text: String): String =

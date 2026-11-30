@@ -2317,8 +2317,9 @@ class WakeWordService : Service() {
                 target == com.openminis.app.data.model.ChatMode.CHAT -> "好，进入闲聊"
                 target == com.openminis.app.data.model.ChatMode.TRANSLATE -> {
                     translateTarget = com.openminis.app.tools.TranslateLanguage.DEFAULT
-                    "好，进入翻译模式，目标语言" +
-                        com.openminis.app.tools.TranslateLanguage.display(translateTarget)
+                    // [T-voice-translate-dir] Default is bidirectional, so the
+                    // prompt must say so instead of naming one target language.
+                    "好，进入翻译模式。说中文译成英文，说英文译成中文"
                 }
                 else -> "好，切回助手"
             }
@@ -2566,9 +2567,20 @@ class WakeWordService : Service() {
         if (com.openminis.app.assistant.routing.ChatModeCommand.parse(text) == ChatMode.ASSISTANT) {
             return false
         }
-        AppLogger.info(TAG, "翻译模式识别：$text target=$translateTarget")
+        // [T-voice-translate-dir] AUTO 模式下每句重新判断方向：中文→英文、
+        // 英文→中文；显式「翻成日语」等仍固定目标语言。
+        val resolvedTarget = if (translateTarget == com.openminis.app.tools.TranslateLanguage.AUTO) {
+            com.openminis.app.tools.TranslateLanguage.autoTargetFor(text)
+        } else {
+            translateTarget
+        }
+        AppLogger.info(TAG, "翻译模式识别：$text target=$resolvedTarget mode=$translateTarget")
         VoiceWakeState.trace(this, "翻译模式识别：$text")
-        appendTranslateTurn(sessionId, "user", "识别：$text")
+        appendTranslateTurn(
+            sessionId,
+            "user",
+            "识别（${com.openminis.app.tools.TranslateLanguage.sourceLabel(text)}）：$text",
+        )
 
         conversationState = ConversationState.REPLYING
         wakeConversationRunning = true
@@ -2592,7 +2604,7 @@ class WakeWordService : Service() {
         }
 
         val translated = withContext(Dispatchers.IO) {
-            runCatching { com.openminis.app.tools.TranslateEndpoint.translate(text, translateTarget) }
+            runCatching { com.openminis.app.tools.TranslateEndpoint.translate(text, resolvedTarget) }
         }
         val spoken = translated.getOrNull()
         if (spoken.isNullOrBlank()) {
@@ -2603,12 +2615,12 @@ class WakeWordService : Service() {
             // hanging. The user can keep talking or say the exit phrase.
             speakCloud("翻译服务暂时不可用，请稍后再说")
         } else {
-            AppLogger.info(TAG, "译文 target=$translateTarget chars=${spoken.length}")
+            AppLogger.info(TAG, "译文 target=$resolvedTarget chars=${spoken.length}")
             VoiceWakeState.trace(this, "译文：$spoken")
             appendTranslateTurn(
                 sessionId,
                 "assistant",
-                "译文（${com.openminis.app.tools.TranslateLanguage.display(translateTarget)}）：$spoken",
+                "译文（${com.openminis.app.tools.TranslateLanguage.display(resolvedTarget)}）：$spoken",
             )
             speakCloud(spoken)
         }
@@ -2628,6 +2640,17 @@ class WakeWordService : Service() {
         val repo = (applicationContext as? com.openminis.app.MinisApp)?.chatRepositoryOrNull
         if (repo == null) {
             AppLogger.info(TAG, "翻译会话写入跳过：仓库未就绪")
+            return
+        }
+        // [T-voice-translate] A foreground draft can carry an id the sessions
+        // table has not persisted yet; inserting a message for it trips the
+        // FOREIGN KEY constraint (crash-2026-11-30_22-35-53). Display-only
+        // rows are never worth a crash: skip when the parent row is absent.
+        val exists = runCatching {
+            withContext(Dispatchers.IO) { repo.getSession(sessionId) != null }
+        }.getOrDefault(false)
+        if (!exists) {
+            AppLogger.info(TAG, "翻译会话写入跳过：会话 $sessionId 尚未落库")
             return
         }
         val parts = """[{"type":"text","value":${

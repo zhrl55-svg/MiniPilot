@@ -7710,18 +7710,25 @@ fun ChatScreen(
                             )
                         }
 
-                        // [T-android-chat-mode] 会话模式 chip：助手 / 闲聊。
-                        // 紧跟 / 按钮之后，点击即切换；语音口令切换时同步变化。
+                        // [T-android-chat-mode] 会话模式 chip：助手 / 闲聊 / 翻译。
+                        // 紧跟 / 按钮之后，点击即按 助手 → 闲聊 → 翻译 → 助手
+                        // 循环切换；语音口令切换时同步变化。
+                        // [T-voice-translate] The cycle used to stop at
+                        // CHAT/ASSISTANT, so the translation mode had no
+                        // click entry at all.
                         val chatModeNow by viewModel.chatMode.collectAsState()
                         Spacer(modifier = Modifier.width(8.dp))
                         ChatModeChip(
                             mode = chatModeNow,
                             onClick = {
                                 viewModel.setChatMode(
-                                    if (chatModeNow == com.openminis.app.data.model.ChatMode.CHAT) {
-                                        com.openminis.app.data.model.ChatMode.ASSISTANT
-                                    } else {
-                                        com.openminis.app.data.model.ChatMode.CHAT
+                                    when (chatModeNow) {
+                                        com.openminis.app.data.model.ChatMode.ASSISTANT ->
+                                            com.openminis.app.data.model.ChatMode.CHAT
+                                        com.openminis.app.data.model.ChatMode.CHAT ->
+                                            com.openminis.app.data.model.ChatMode.TRANSLATE
+                                        com.openminis.app.data.model.ChatMode.TRANSLATE ->
+                                            com.openminis.app.data.model.ChatMode.ASSISTANT
                                     },
                                 )
                             },
