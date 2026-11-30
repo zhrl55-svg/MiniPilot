@@ -1626,6 +1626,9 @@
     <string name="settings_voice_sleep_window">Voice sleep delay</string>
     <string name="settings_voice_sleep_window_value">%1$d s</string>
     <string name="settings_voice_sleep_window_footer">How long a voice conversation waits without new speech after you finish talking before going back to standby.</string>
+    <string name="settings_voice_translate_window">Translation listen window</string>
+    <string name="settings_voice_translate_window_value">%1$d s</string>
+    <string name="settings_voice_translate_window_footer">In translation mode, how long the assistant keeps listening after speaking each translation before going back to standby.</string>
     <string name="voice_wake_acknowledgement">I’m here</string>
     <string name="settings_voice_wake_entry_subtitle">Wake word, voiceprint, floating ball and wake tone</string>
     <string name="settings_voice_wake_entry_footer">MiniPilot listens for the wake word in the background. On a wake it starts listening for your request and answers out loud, without opening the app.</string>

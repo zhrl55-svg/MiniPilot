@@ -60,6 +60,21 @@ class TranslateLanguageTest {
     }
 
     @Test
+    fun `translation mode gets its own longer listen window`() {
+        // [T-voice-translate-window] 翻译模式念完后继续聆听的时间更长，
+        // 且是设置项；其他模式仍用普通休眠窗口。
+        assertEquals(30_000L, com.openminis.app.speech.wake.WakeWordSettings.listenWindowMs(true, 8_000L, 30_000L))
+        assertEquals(8_000L, com.openminis.app.speech.wake.WakeWordSettings.listenWindowMs(false, 8_000L, 30_000L))
+        assertTrue(
+            com.openminis.app.speech.wake.WakeWordSettings.DEFAULT_TRANSLATE_LISTEN_WINDOW_MS >
+                com.openminis.app.speech.wake.WakeWordSettings.DEFAULT_VOICE_SLEEP_WINDOW_MS,
+        )
+        val wake = ProductionSources.read("speech/wake/WakeWordService.kt")
+        assertTrue("服务按模式选窗口", wake.contains("WakeWordSettings.listenWindowMs("))
+        assertTrue("翻译窗口来自设置", wake.contains("translateListenWindowMs"))
+    }
+
+    @Test
     fun `translation bubbles reach an open chat immediately`() {
         // [T-voice-translate] UI 只在打开/发送时重载消息，不观察 messages 表；
         // 写库后必须推给仍然活着的 ChatViewModel，否则窗口里看不到。

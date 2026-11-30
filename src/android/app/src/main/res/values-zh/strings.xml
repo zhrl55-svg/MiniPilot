@@ -1499,6 +1499,9 @@
     <string name="settings_voice_sleep_window">语音休眠等待时间</string>
     <string name="settings_voice_sleep_window_value">%1$d 秒</string>
     <string name="settings_voice_sleep_window_footer">说完话后，多久没有新语音就自动回到待命。</string>
+    <string name="settings_voice_translate_window">翻译模式聆听时长</string>
+    <string name="settings_voice_translate_window_value">%1$d 秒</string>
+    <string name="settings_voice_translate_window_footer">翻译模式下念完译文后，继续等待你或对方说话的时间；超时才回到待命。</string>
     <string name="voice_wake_acknowledgement">我在</string>
     <string name="settings_voice_wake_entry_subtitle">唤醒词、声纹、悬浮球与提示音</string>
     <string name="settings_voice_wake_entry_footer">MiniPilot 在后台监听唤醒词；命中后不打开 App，直接进入聆听并语音回复。</string>

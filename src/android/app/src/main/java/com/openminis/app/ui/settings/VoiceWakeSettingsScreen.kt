@@ -82,6 +82,8 @@ fun VoiceWakeSettingsScreen(
     val voiceWakeVoiceprint by WakeWordSettings.voiceprintEnabled.collectAsState()
     val voiceWakeThreshold by WakeWordSettings.voiceprintThreshold.collectAsState()
     val voiceSleepWindowMs by WakeWordSettings.voiceSleepWindowMs.collectAsState()
+    // [T-voice-translate-window] Translation mode's longer listen window.
+    val voiceTranslateWindowMs by WakeWordSettings.translateListenWindowMs.collectAsState()
 
     var canDrawOverlays by remember {
         mutableStateOf(
@@ -342,6 +344,32 @@ fun VoiceWakeSettingsScreen(
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
             BgFooter(stringResource(R.string.settings_voice_sleep_window_footer))
+
+            // [T-voice-translate-window] Translation mode listens longer after
+            // each spoken sentence — its own setting, 5 s steps.
+            Spacer(Modifier.size(8.dp))
+            BgRow(
+                icon = Icons.Outlined.RecordVoiceOver,
+                iconColor = Color(0xFF30B0C7),
+                title = stringResource(R.string.settings_voice_translate_window),
+                subtitle = stringResource(
+                    R.string.settings_voice_translate_window_value,
+                    (voiceTranslateWindowMs / 1000).toInt(),
+                ),
+                onClick = null,
+            )
+            Slider(
+                value = voiceTranslateWindowMs / 5000f,
+                onValueChange = {
+                    WakeWordSettings.setTranslateListenWindowMs(context, (it * 5000).toLong())
+                },
+                valueRange = (WakeWordSettings.MIN_TRANSLATE_LISTEN_WINDOW_MS / 5000f)..
+                    (WakeWordSettings.MAX_TRANSLATE_LISTEN_WINDOW_MS / 5000f),
+                steps = ((WakeWordSettings.MAX_TRANSLATE_LISTEN_WINDOW_MS -
+                    WakeWordSettings.MIN_TRANSLATE_LISTEN_WINDOW_MS) / 5000).toInt() - 1,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            BgFooter(stringResource(R.string.settings_voice_translate_window_footer))
 
             Spacer(Modifier.size(16.dp))
         }

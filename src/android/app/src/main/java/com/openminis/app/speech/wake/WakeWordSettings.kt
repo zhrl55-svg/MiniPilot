@@ -74,6 +74,22 @@ object WakeWordSettings {
     const val MIN_VOICE_SLEEP_WINDOW_MS = 3_000L
     const val MAX_VOICE_SLEEP_WINDOW_MS = 30_000L
 
+    /**
+     * [T-voice-translate-window] How long TRANSLATION mode keeps listening
+     * after a translated sentence is spoken. Translation turns are slower
+     * (endpoint + cloud TTS), and a face-to-face partner needs time to
+     * answer, so the normal 8 s sleep window is too short. Tunable in
+     * Settings › Voice wake; other modes keep [voiceSleepWindowMs].
+     */
+    const val KEY_TRANSLATE_LISTEN_WINDOW_MS = "translateListenWindowMs"
+    const val DEFAULT_TRANSLATE_LISTEN_WINDOW_MS = 30_000L
+    const val MIN_TRANSLATE_LISTEN_WINDOW_MS = 5_000L
+    const val MAX_TRANSLATE_LISTEN_WINDOW_MS = 120_000L
+
+    /** Pure selector so the window decision is unit-testable. */
+    fun listenWindowMs(isTranslateMode: Boolean, sleepMs: Long, translateMs: Long): Long =
+        if (isTranslateMode) translateMs else sleepMs
+
     @Volatile
     private var prefs: SharedPreferences? = null
 
@@ -133,6 +149,10 @@ object WakeWordSettings {
     private val _voiceSleepWindowMs = MutableStateFlow(DEFAULT_VOICE_SLEEP_WINDOW_MS)
     val voiceSleepWindowMs: StateFlow<Long> = _voiceSleepWindowMs.asStateFlow()
 
+    /** [T-voice-translate-window] Translation mode's longer listen window. */
+    private val _translateListenWindowMs = MutableStateFlow(DEFAULT_TRANSLATE_LISTEN_WINDOW_MS)
+    val translateListenWindowMs: StateFlow<Long> = _translateListenWindowMs.asStateFlow()
+
     fun init(context: Context) {
         if (prefs != null) return
         synchronized(this) {
@@ -155,6 +175,9 @@ object WakeWordSettings {
             _voiceSleepWindowMs.value = p
                 .getLong(KEY_VOICE_SLEEP_WINDOW_MS, DEFAULT_VOICE_SLEEP_WINDOW_MS)
                 .coerceIn(MIN_VOICE_SLEEP_WINDOW_MS, MAX_VOICE_SLEEP_WINDOW_MS)
+            _translateListenWindowMs.value = p
+                .getLong(KEY_TRANSLATE_LISTEN_WINDOW_MS, DEFAULT_TRANSLATE_LISTEN_WINDOW_MS)
+                .coerceIn(MIN_TRANSLATE_LISTEN_WINDOW_MS, MAX_TRANSLATE_LISTEN_WINDOW_MS)
             // Config CLI writes the same keys directly; without this listener
             // the flows would keep their construction-time values.
             p.registerOnSharedPreferenceChangeListener { sp, key ->
@@ -178,6 +201,10 @@ object WakeWordSettings {
                         _voiceSleepWindowMs.value = sp
                             .getLong(key, DEFAULT_VOICE_SLEEP_WINDOW_MS)
                             .coerceIn(MIN_VOICE_SLEEP_WINDOW_MS, MAX_VOICE_SLEEP_WINDOW_MS)
+                    KEY_TRANSLATE_LISTEN_WINDOW_MS ->
+                        _translateListenWindowMs.value = sp
+                            .getLong(key, DEFAULT_TRANSLATE_LISTEN_WINDOW_MS)
+                            .coerceIn(MIN_TRANSLATE_LISTEN_WINDOW_MS, MAX_TRANSLATE_LISTEN_WINDOW_MS)
                 }
             }
         }
@@ -253,6 +280,14 @@ object WakeWordSettings {
         val clamped = value.coerceIn(MIN_VOICE_SLEEP_WINDOW_MS, MAX_VOICE_SLEEP_WINDOW_MS)
         prefs?.edit()?.putLong(KEY_VOICE_SLEEP_WINDOW_MS, clamped)?.apply()
         _voiceSleepWindowMs.value = clamped
+    }
+
+    /** [T-voice-translate-window] Apply live; the next listening window uses it. */
+    fun setTranslateListenWindowMs(context: Context, value: Long) {
+        init(context)
+        val clamped = value.coerceIn(MIN_TRANSLATE_LISTEN_WINDOW_MS, MAX_TRANSLATE_LISTEN_WINDOW_MS)
+        prefs?.edit()?.putLong(KEY_TRANSLATE_LISTEN_WINDOW_MS, clamped)?.apply()
+        _translateListenWindowMs.value = clamped
     }
 
     /**

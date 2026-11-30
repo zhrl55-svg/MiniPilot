@@ -557,7 +557,23 @@ class WakeWordService : Service() {
      * ([WakeListenWindowPolicy]).
      */
     private val conversationWindowMs: Long
-        get() = WakeWordSettings.voiceSleepWindowMs.value
+        get() {
+            // [T-voice-translate-window] Translation turns are slower (endpoint
+            // + cloud TTS) and a face-to-face partner needs time to answer, so
+            // this mode listens longer after each spoken sentence. Every other
+            // mode keeps the user's normal sleep window.
+            val sid = translateSessionId
+            val translating = sid != null && ChatModeStore.modeFor(sid) == ChatMode.TRANSLATE
+            return WakeWordSettings.listenWindowMs(
+                translating,
+                WakeWordSettings.voiceSleepWindowMs.value,
+                WakeWordSettings.translateListenWindowMs.value,
+            )
+        }
+
+    /** Session last seen in translation mode; drives [conversationWindowMs]. */
+    @Volatile
+    private var translateSessionId: String? = null
 
     /** Cuts the user's request out of the live microphone stream. */
     private var vad: WakeEnergyVad? = null
@@ -2206,6 +2222,9 @@ class WakeWordService : Service() {
         }.getOrNull()
         val translating = translateSession != null &&
             ChatModeStore.modeFor(translateSession) == ChatMode.TRANSLATE
+        // [T-voice-translate-window] Keep the window selector accurate without
+        // caching a mode anywhere else.
+        translateSessionId = if (translating) translateSession else null
         if (translating && handleTranslateUtterance(translateSession!!, raw)) return
 
         // A segment released by the deadline after this phase already
@@ -2305,6 +2324,10 @@ class WakeWordService : Service() {
             if (changed) {
                 com.openminis.app.data.ChatModeStore.apply(this, sessionId, target)
             }
+            // [T-voice-translate-window] Entering translation makes the very
+            // next listening window the longer one (including the entry
+            // prompt's); leaving it restores the normal window immediately.
+            translateSessionId = if (target == ChatMode.TRANSLATE) sessionId else null
             AppLogger.info(TAG, "模式口令：${target.wireValue} changed=$changed")
             VoiceWakeState.trace(this, "模式切换 ${target.wireValue} changed=$changed")
             publish(VoiceWakePhase.REPLYING, "切换模式")
