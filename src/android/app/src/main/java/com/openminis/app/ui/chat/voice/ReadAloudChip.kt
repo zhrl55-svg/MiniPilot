@@ -6,18 +6,15 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -32,9 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.openminis.app.MinisApp
 import com.openminis.app.R
 import com.openminis.app.icons.automirrored.filled.VolumeOff
@@ -54,6 +49,8 @@ import com.openminis.app.ui.theme.ChatColors
  * 交互：
  *  • 单击 → 开 / 关自动朗读（[VoiceOutputState.setEnabled]，即 voice_prefs
  *    的 readReplies；关闭时会调用 activePlayer.stop() 立即停止当前播报）。
+ *    按钮是 38.dp 圆形，与旁边的 + / 圆形按钮同款：播报开启时显示小喇叭
+ *    (VolumeUp)，关闭/不播报时显示带斜杠的小喇叭 (VolumeOff)。
  *  • 长按 → 打开高级控制浮层，复用原来的 [ExpandedCapsule] + [VolumeBar]，
  *    保持原有的语速循环、音量 0–200 %、静音、音色/模型切换、关闭。
  *
@@ -88,50 +85,35 @@ internal fun ReadAloudChip(
     var showPicker by remember { mutableStateOf(false) }
 
     Box {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        // 圆形按钮，与输入框旁的 + / 圆形按钮同尺寸（38.dp）。
+        // 播报开启/进行中 → 小喇叭；关闭/不播报 → 带斜杠的小喇叭。
+        Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .background(ChatColors.inputIconBg)
+                .size(38.dp)
+                .background(ChatColors.inputIconBg, CircleShape)
                 .border(
                     0.5.dp,
                     if (active) MaterialTheme.colorScheme.primary else ChatColors.inputIconBorder,
-                    RoundedCornerShape(10.dp),
+                    CircleShape,
                 )
+                .clip(CircleShape)
                 .combinedClickable(
                     onClick = { VoiceOutputState.setEnabled(!enabled) },
                     onLongClick = { showControls = true },
                 )
-                .padding(horizontal = 8.dp, vertical = 6.dp)
                 .semantics { contentDescription = "朗读" },
+            contentAlignment = Alignment.Center,
         ) {
             Icon(
-                if (muted && active) {
-                    Icons.AutoMirrored.Filled.VolumeOff
-                } else {
+                imageVector = if (active && !muted) {
                     Icons.AutoMirrored.Filled.VolumeUp
+                } else {
+                    Icons.AutoMirrored.Filled.VolumeOff
                 },
                 contentDescription = null,
                 tint = accent,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(20.dp),
             )
-            Spacer(Modifier.width(4.dp))
-            Text(
-                text = "朗读",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = accent,
-            )
-            // 语速 >1× 时把档位显示出来（原悬浮胶囊的速度徽标）。
-            if (active && speed > 1.0f) {
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    VoiceOutputState.speedLabel(speed),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
         }
 
         DropdownMenu(
