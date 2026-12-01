@@ -13,8 +13,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -30,6 +32,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.openminis.app.MinisApp
 import com.openminis.app.R
 import com.openminis.app.icons.automirrored.filled.VolumeOff
@@ -62,11 +65,16 @@ import com.openminis.app.ui.theme.ChatColors
 internal fun ReadAloudChip(
     /** [T-android-picker-provider-edit] 从音色选择器打开 provider 设置；null 隐藏按钮。 */
     onEditProvider: ((instanceId: String) -> Unit)? = null,
+    /** [T-readaloud-per-session] 当前会话，用于按会话开关；null 退回全局开关。 */
+    sessionId: String? = null,
 ) {
     val context = LocalContext.current
     LaunchedEffect(Unit) { VoiceOutputState.init(context) }
 
     val enabled by VoiceOutputState.isEnabled.collectAsState()
+    // 这两张名单变化时本组件需要重组，才能在图标与菜单上反映“本会话”状态。
+    val allowSet by VoiceOutputState.sessionAllow.collectAsState()
+    val denySet by VoiceOutputState.sessionDeny.collectAsState()
     val muted by VoiceOutputState.isMuted.collectAsState()
     val speed by VoiceOutputState.speed.collectAsState()
     val speaking by VoiceOutputState.isSpeaking.collectAsState()
@@ -75,8 +83,17 @@ internal fun ReadAloudChip(
     val modelLabel by VoiceOutputState.activeModelLabel.collectAsState()
     val systemVoiceLabel by VoiceOutputState.systemVoiceLabel.collectAsState()
 
-    // 只要开着朗读、或正在播放/合成，就高亮，让“当前会不会读”一眼可见。
-    val active = enabled || speaking || synthesizing
+    // [T-readaloud-per-session] 本会话实际会不会读：全局开关 + 本会话覆盖。
+    // 读 allowSet/denySet 也是重组依赖——名单一变图标就要跟着变。
+    val sessionOn = sessionId != null && allowSet.contains(sessionId)
+    val sessionOff = sessionId != null && denySet.contains(sessionId)
+    val audibleHere = when {
+        sessionOff -> false
+        sessionOn -> true
+        else -> enabled
+    }
+    // 只要本会话会读、或正在播放/合成，就高亮，让“当前会不会读”一眼可见。
+    val active = audibleHere || speaking || synthesizing
     val accent = if (active) MaterialTheme.colorScheme.primary
     else MaterialTheme.colorScheme.onSurfaceVariant
 
@@ -98,7 +115,12 @@ internal fun ReadAloudChip(
                 )
                 .clip(CircleShape)
                 .combinedClickable(
-                    onClick = { VoiceOutputState.setEnabled(!enabled) },
+                    onClick = {
+                        // [T-readaloud-per-session] 有会话归属时只翻本会话，
+                        // 不把别的会话一起打开/关掉。
+                        if (sessionId != null) VoiceOutputState.toggleForSession(sessionId)
+                        else VoiceOutputState.setEnabled(!enabled)
+                    },
                     onLongClick = { showControls = true },
                 )
                 .semantics { contentDescription = "朗读" },
@@ -127,6 +149,26 @@ internal fun ReadAloudChip(
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.End,
             ) {
+                // [T-readaloud-per-session] 三态：跟随全局 → 始终朗读 → 始终不读。
+                // 点击不关闭菜单，方便连续切换并立即看到当前状态。
+                if (sessionId != null) {
+                    val modeLabel = when {
+                        sessionOn -> "本会话：始终朗读"
+                        sessionOff -> "本会话：始终不朗读"
+                        else -> "本会话：跟随全局"
+                    }
+                    DropdownMenuItem(
+                        text = { Text(modeLabel, fontSize = 13.sp) },
+                        onClick = { VoiceOutputState.cycleSessionMode(sessionId) },
+                    )
+                    // 有任意会话自定义时才显示；一键把所有会话恢复成「跟随全局」。
+                    if (allowSet.isNotEmpty() || denySet.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("清除所有会话设置", fontSize = 13.sp) },
+                            onClick = { VoiceOutputState.clearAllSessionOverrides() },
+                        )
+                    }
+                }
                 if (showVolume) {
                     VolumeBar(
                         volume = volume,

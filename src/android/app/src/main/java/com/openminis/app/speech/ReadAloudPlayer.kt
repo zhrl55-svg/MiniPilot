@@ -105,6 +105,15 @@ class ReadAloudPlayer(
      * publishes the global speaking flag the wake UI already uses.
      */
     private val registerWithCapsule: Boolean = true,
+    /**
+     * [T-readaloud-per-session] 开关闸门。聊天页的回复朗读器传入
+     * `{ VoiceOutputState.canPlayFor(activeSessionId) }`，按「全局 + 本会话
+     * 覆盖」判定；唤醒服务保持 null（只看全局）。
+     *
+     * 用 lambda 而不是固定的 sessionId：新会话在发第一条消息前是草稿 id，
+     * 之后会换成真实 id，固定字符串会失效。
+     */
+    private val canPlayGate: (() -> Boolean)? = null,
 ) {
 
     private val appContext = context.applicationContext
@@ -483,11 +492,13 @@ class ReadAloudPlayer(
      * exactly one place.
      */
     private fun enqueueGated(raw: String, policy: SpeakPolicy) {
-        if (!speakAllowed(policy, VoiceOutputState.canPlay, VoiceOutputState.isMuted.value)) {
+        // [T-readaloud-per-session] 有闸门时按会话判定，否则回退到全局开关。
+        val canPlay = canPlayGate?.invoke() ?: VoiceOutputState.canPlay
+        if (!speakAllowed(policy, canPlay, VoiceOutputState.isMuted.value)) {
             AppLogger.info(
                 TAG,
                 "speech dropped — gate (readReplies=${policy.honorReadReplies} " +
-                    "canPlay=${VoiceOutputState.canPlay} muted=${VoiceOutputState.isMuted.value})",
+                    "canPlay=$canPlay muted=${VoiceOutputState.isMuted.value})",
             )
             return
         }

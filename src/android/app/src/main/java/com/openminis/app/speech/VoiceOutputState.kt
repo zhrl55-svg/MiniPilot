@@ -201,6 +201,129 @@ object VoiceOutputState {
     /** Effective gate for producing reply audio: enabled AND not muted. */
     val canPlay: Boolean get() = _isEnabled.value && !_isMuted.value
 
+    // ─── [T-readaloud-per-session] 按会话覆盖 ─────────────────────────────
+    //
+    // 全局开关保持不变（默认关闭），另外记两张会话名单：
+    //   • allow：这些会话即使全局关闭也朗读；
+    //   • deny ：这些会话即使全局打开也不朗读。
+    // 都不在名单里 → 跟随全局开关。这样用户可以让某个会话（例如播报用的
+    // 会话）单独朗读，而其它会话保持安静。
+
+    private const val KEY_SESSION_ALLOW = "readReplies.sessionAllow"
+    private const val KEY_SESSION_DENY = "readReplies.sessionDeny"
+
+    private val _sessionAllow = MutableStateFlow<Set<String>>(emptySet())
+    val sessionAllow: StateFlow<Set<String>> = _sessionAllow.asStateFlow()
+
+    private val _sessionDeny = MutableStateFlow<Set<String>>(emptySet())
+    val sessionDeny: StateFlow<Set<String>> = _sessionDeny.asStateFlow()
+
+    enum class SessionMode { FOLLOW, ALWAYS_ON, ALWAYS_OFF }
+
+    fun sessionMode(sessionId: String): SessionMode = when {
+        _sessionAllow.value.contains(sessionId) -> SessionMode.ALWAYS_ON
+        _sessionDeny.value.contains(sessionId) -> SessionMode.ALWAYS_OFF
+        else -> SessionMode.FOLLOW
+    }
+
+    /**
+     * 本会话是否真的会朗读。mute 仍然全局生效；会话覆盖只管
+     * read-replies 这一层的开关。
+     */
+    fun canPlayFor(sessionId: String?): Boolean {
+        if (!sessionId.isNullOrEmpty()) {
+            if (_sessionDeny.value.contains(sessionId)) return false
+            if (_sessionAllow.value.contains(sessionId)) return !_isMuted.value
+        }
+        return canPlay
+    }
+
+    private fun updateSessionSets(allow: Set<String>, deny: Set<String>) {
+        _sessionAllow.value = allow
+        _sessionDeny.value = deny
+        prefs?.edit()
+            ?.putStringSet(KEY_SESSION_ALLOW, HashSet(allow))
+            ?.putStringSet(KEY_SESSION_DENY, HashSet(deny))
+            ?.apply()
+    }
+
+    /** 单击朗读按钮：只翻转本会话，别的会话不受影响。 */
+    fun toggleForSession(sessionId: String) {
+        val allow = _sessionAllow.value
+        val deny = _sessionDeny.value
+        if (canPlayFor(sessionId)) {
+            // 本会话原本会读 → 关掉它。
+            updateSessionSets(
+                allow = allow - sessionId,
+                // 全局开着的话必须显式 deny 才会静音；全局本来就关，去掉 allow 即可。
+                deny = if (canPlay) deny + sessionId else deny - sessionId,
+            )
+            // 立刻停止本会话正在播放的内容（其它会话的播放不受影响）。
+            stopForSession(sessionId)
+        } else {
+            updateSessionSets(allow = allow + sessionId, deny = deny - sessionId)
+        }
+    }
+
+    /**
+     * [T-readaloud-per-session] 会话 id 从草稿换成真实 id 时，把覆盖跟着搬。
+     * 没有覆盖就什么都不做（不写盘）。
+     */
+    fun migrateSessionKeys(from: String, to: String) {
+        if (from.isEmpty() || to.isEmpty() || from == to) return
+        val allow = _sessionAllow.value
+        val deny = _sessionDeny.value
+        if (!allow.contains(from) && !deny.contains(from)) return
+        updateSessionSets(
+            allow = (allow - from) + if (allow.contains(from)) setOf(to) else emptySet(),
+            deny = (deny - from) + if (deny.contains(from)) setOf(to) else emptySet(),
+        )
+        synchronized(sessionPlayers) {
+            sessionPlayers.remove(from)?.let { sessionPlayers[to] = it }
+        }
+    }
+
+    /** 清空所有会话的自定义（全部回到「跟随全局」）。 */
+    fun clearAllSessionOverrides() {
+        if (_sessionAllow.value.isEmpty() && _sessionDeny.value.isEmpty()) return
+        updateSessionSets(allow = emptySet(), deny = emptySet())
+    }
+
+    /** 长按菜单：三态循环 跟随全局 → 始终朗读 → 始终不读 → 跟随全局。 */
+    fun cycleSessionMode(sessionId: String) {
+        val allow = _sessionAllow.value
+        val deny = _sessionDeny.value
+        when (sessionMode(sessionId)) {
+            SessionMode.FOLLOW ->
+                updateSessionSets(allow = allow + sessionId, deny = deny - sessionId)
+            SessionMode.ALWAYS_ON ->
+                updateSessionSets(allow = allow - sessionId, deny = deny + sessionId)
+            SessionMode.ALWAYS_OFF ->
+                updateSessionSets(allow = allow - sessionId, deny = deny - sessionId)
+        }
+        if (!canPlayFor(sessionId)) stopForSession(sessionId)
+    }
+
+    /**
+     * 只停掉某个会话的播放器。会话覆盖只应该影响自己：全局 `stop()` 会把
+     * 别的会话正在念的内容也掐掉。
+     */
+    private fun stopForSession(sessionId: String) {
+        synchronized(sessionPlayers) { sessionPlayers[sessionId]?.stop() }
+    }
+
+    /** 会话 → 它自己的朗读器，用于「只停本会话」。 */
+    private val sessionPlayers =
+        java.util.Collections.synchronizedMap(LinkedHashMap<String, ReadAloudPlayer>())
+
+    fun registerSessionPlayer(sessionId: String?, player: ReadAloudPlayer?) {
+        if (sessionId.isNullOrEmpty()) return
+        synchronized(sessionPlayers) {
+            if (player == null) sessionPlayers.remove(sessionId)
+            else sessionPlayers[sessionId] = player
+        }
+    }
+
     /**
      * [T-android-tts-stop-on-capture] Silence EVERY live player because the mic
      * is about to open, holding unspoken text for [resumeAllAfterCapture].
@@ -319,6 +442,10 @@ object VoiceOutputState {
         _volume.value = clampVolume(p.getFloat(KEY_VOLUME, DEFAULT_VOLUME))
         _systemVoiceName.value = p.getString(KEY_SYSTEM_VOICE, null)
         _systemVoiceLabel.value = p.getString(KEY_SYSTEM_VOICE_LABEL, null)
+        // [T-readaloud-per-session] getStringSet 返回的集合可能被框架复用，
+        // 一律拷贝成新的不可变集合，避免跨实例互相污染。
+        _sessionAllow.value = p.getStringSet(KEY_SESSION_ALLOW, null)?.toSet() ?: emptySet()
+        _sessionDeny.value = p.getStringSet(KEY_SESSION_DENY, null)?.toSet() ?: emptySet()
         // [T-android-tts-capsule-drag] Both keys must be present: a half-written
         // pair (or a default sentinel) would silently anchor the capsule to a
         // bogus corner, so treat anything incomplete as "never dragged".

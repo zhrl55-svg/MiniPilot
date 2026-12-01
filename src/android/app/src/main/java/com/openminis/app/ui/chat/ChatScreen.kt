@@ -7714,6 +7714,10 @@ fun ChatScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         com.openminis.app.ui.chat.voice.ReadAloudChip(
                             onEditProvider = onEditProviderClick,
+                            // [T-readaloud-per-session] 带上会话，单击只改本会话。
+                            // 用 currentSessionId：草稿会话发第一条消息后会自动
+                            // 变成真实 id，覆盖也会跟着迁移。
+                            sessionId = viewModel.currentSessionId,
                         )
 
                         // T187: Exit Edit Mode pill, only while editingMessageId

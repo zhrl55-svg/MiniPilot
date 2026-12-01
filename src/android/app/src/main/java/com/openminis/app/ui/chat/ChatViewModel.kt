@@ -6400,6 +6400,10 @@ class ChatViewModel(
             memoryEnabled = _memoryEnabled.value,
         )
         realSessionId = session.id
+        // [T-readaloud-per-session] 如果用户在这条新会话还是草稿时就设过
+        // “本会话朗读/不读”，把覆盖从草稿 id 迁到真实 id，否则发第一条消息
+        // 后设置就失效了。
+        com.openminis.app.speech.VoiceOutputState.migrateSessionKeys(sessionId, session.id)
         followStoredTitle(session.id)
         // [T-android-opencode-session-header] Hand the just-minted real id to
         // the provider built while this chat was still a draft. Without it the
@@ -11304,7 +11308,18 @@ class ChatViewModel(
     private fun ensureReplyReader(): com.openminis.app.speech.ReadAloudPlayer {
         replyReader?.let { return it }
         return synchronized(this) {
-            replyReader ?: com.openminis.app.speech.ReadAloudPlayer(context).also { replyReader = it }
+            replyReader ?: com.openminis.app.speech.ReadAloudPlayer(
+                context,
+                // [T-readaloud-per-session] 这个朗读器只服务本会话的回复。
+                // 闸门用 lambda 读 activeSessionId：新会话从草稿 id 迁到真实
+                // id 后依然生效，不会因为固定 id 过期而失效。
+                canPlayGate = {
+                    com.openminis.app.speech.VoiceOutputState.canPlayFor(activeSessionId)
+                },
+            ).also {
+                replyReader = it
+                com.openminis.app.speech.VoiceOutputState.registerSessionPlayer(activeSessionId, it)
+            }
         }
     }
 
@@ -11321,7 +11336,7 @@ class ChatViewModel(
      * TextToSpeech engine binding overlaps with model generation.
      */
     private fun warmTtsForTurn(diagSid: String, turn: Int) {
-        if (!com.openminis.app.speech.VoiceOutputState.canPlay) return
+        if (!com.openminis.app.speech.VoiceOutputState.canPlayFor(activeSessionId)) return
         // [T-wake-reply-state] A voice turn (listening → thinking → replying)
         // owns its reply audio from start to finish: starting the app's stream
         // mid-turn made the wake service speak the same reply again after
@@ -11360,7 +11375,7 @@ class ChatViewModel(
     /** Enqueue one raw SSE delta for the main-thread reader. */
     private fun feedReplyDelta(text: String) {
         if (text.isEmpty()) return
-        if (!com.openminis.app.speech.VoiceOutputState.canPlay) return
+        if (!com.openminis.app.speech.VoiceOutputState.canPlayFor(activeSessionId)) return
         // [T-wake-readaloud-double] A wake conversation speaks this reply
         // itself (blocking player); streaming read-aloud here would be a
         // second voice over the same text. The flag covers the whole voice
@@ -11374,7 +11389,7 @@ class ChatViewModel(
 
     /** Enqueue an end-of-stream marker (empty string) so the tail is spoken. */
     private fun flushReplyDelta() {
-        if (!com.openminis.app.speech.VoiceOutputState.canPlay) return
+        if (!com.openminis.app.speech.VoiceOutputState.canPlayFor(activeSessionId)) return
         replyDelta.trySend("")
         ensureReplyReaderJob()
     }
@@ -11395,7 +11410,7 @@ class ChatViewModel(
                     com.openminis.app.speech.VoiceOutputState.streamingReplyActive = false
                     continue
                 }
-                if (!com.openminis.app.speech.VoiceOutputState.canPlay) continue
+                if (!com.openminis.app.speech.VoiceOutputState.canPlayFor(activeSessionId)) continue
                 session = session ?: ensureReplyReader()
                     .stream(com.openminis.app.speech.SpeakPolicy(interrupt = false))
                 session.feed(chunk)
@@ -19926,6 +19941,9 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         // [T-android-tts-stream-replies] Stop the streaming reader and release
         // its TTS engine with the VM.
         val dyingReader = replyReader
+        // [T-readaloud-per-session] 会话关闭时把它从「只停本会话」的登记表里
+        // 摘掉，避免 map 里留下一个已销毁的播放器。
+        com.openminis.app.speech.VoiceOutputState.registerSessionPlayer(activeSessionId, null)
         stopReplyReader()
         dyingReader?.shutdown()
         localActionVoice.release()
