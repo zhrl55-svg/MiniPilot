@@ -499,7 +499,7 @@ private fun CompactSpeaker(
 }
 
 @Composable
-private fun ExpandedCapsule(
+internal fun ExpandedCapsule(
     muted: Boolean,
     synthesizing: Boolean,
     speed: Float,
@@ -628,7 +628,7 @@ private fun ExpandedCapsule(
  * when the drag ends.
  */
 @Composable
-private fun VolumeBar(
+internal fun VolumeBar(
     volume: Float,
     muted: Boolean,
     width: androidx.compose.ui.unit.Dp,

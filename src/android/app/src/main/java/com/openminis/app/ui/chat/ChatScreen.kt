@@ -5776,39 +5776,13 @@ fun ChatScreen(
                     SideEffect { toolBarHeightPx = 0 }
                 }
 
-                // [T-android-tts-capsule] Floating speech-player control for
-                // "Read replies" TTS — expand/compact capsule with mute, model
-                // switch and speed cycling. Mounted LAST in this Box so it
-                // draws above the list, the FABs and the floating tool bar
-                // (iOS mounts its SpeechPlayerControl at app root; chat-screen
-                // scope is the Android first pass).
-                // [T-android-tts-capsule-avoid] toolBarHeightPx is the same
-                // measurement bottomReserve uses — the capsule lifts above the
-                // floating tool bar instead of covering its trailing edge.
-                // [T-android-tts-capsule-avoid-fabs] The scroll FABs share the
-                // capsule's bottom-end corner and OVERLAPPED it (user report:
-                // capsule stacked on the jump-to-user-message / scroll-to-
-                // bottom buttons). Mirror their exact placement math — same
-                // visibility predicates, same base offsets as the FAB blocks
-                // below — so the capsule clears the TOP of whatever part of
-                // the FAB stack is currently visible, and drops back when the
-                // FABs hide. This is the Android stand-in for iOS's
-                // protectedRects: derived from the same layout constants
-                // instead of measured rects, which keeps it deterministic.
-                val upFabVisible = messages.isNotEmpty() && !isNearBottom.value
-                val downFabVisible =
-                    userScrolledAway && contentOverflows.value && messages.isNotEmpty()
-                val fabBaseDp = if (lastToolBlocks.isNotEmpty()) 80.dp else 8.dp
-                val fabStackTopDp = when {
-                    upFabVisible -> fabBaseDp + 46.dp + 36.dp
-                    downFabVisible -> fabBaseDp + 36.dp
-                    else -> 0.dp
-                }
-                com.openminis.app.ui.chat.voice.SpeechPlayerCapsule(
-                    bottomObstructionPx = toolBarHeightPx,
-                    additionalObstructionDp = fabStackTopDp,
-                    onEditProvider = onEditProviderClick,
-                )
+                // [T-readaloud-relocate] 原本这里挂载的是“回复自动朗读”的悬浮
+                // 胶囊（SpeechPlayerCapsule，位于右下角、可上下拖动）。用户要求
+                // 改成一个常驻按钮、放在「助手/闲聊」模式切换旁边，并且不想要
+                // 悬浮球。入口已迁移到 composer row 里的 ReadAloudChip；语速 /
+                // 音量 / 音色 / 静音 / 关闭等高级控制仍可长按该 chip 打开（复用
+                // ExpandedCapsule / VolumeBar）。此处的悬浮胶囊不再挂载。
+
 
                 // T261: tool-detail sheet hoisted out of LazyColumn item
                 // scope. Visibility driven by ViewModel state so streaming /
@@ -7732,6 +7706,14 @@ fun ChatScreen(
                                     },
                                 )
                             },
+                        )
+
+                        // [T-readaloud-relocate] 常驻“回复自动朗读”开关，紧挨在
+                        // 模式切换 chip 旁边。单击开/关，长按打开语速/音量/音色
+                        // 高级控制。它取代了原本位于右下角、可拖动的悬浮胶囊。
+                        Spacer(modifier = Modifier.width(8.dp))
+                        com.openminis.app.ui.chat.voice.ReadAloudChip(
+                            onEditProvider = onEditProviderClick,
                         )
 
                         // T187: Exit Edit Mode pill, only while editingMessageId
