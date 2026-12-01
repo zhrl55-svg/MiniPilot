@@ -38,11 +38,18 @@ import kotlinx.coroutines.withContext
  * resumes standby when the hold ends, because a device can only hold one
  * AudioRecord.
  *
- * The voiceprint gate decides whether a sentence counts as "the owner
- * talking". The user-configured voice-sleep window (3–30 s, default 8 s,
- * shared with background wake listening) without a sentence that passes the
- * gate puts the controller back to sleep — a hold that nobody used must not
- * leave the microphone open forever.
+ * Hold-to-talk is a **user-initiated** path: the owner deliberately held the
+ * button and is speaking, so there is no false wake to defend against. The
+ * voiceprint gate is therefore advisory here — it is scored and logged for
+ * diagnostics but it must NEVER drop a sentence (the old hard reject silently
+ * lost short sentences, whose scores 0.19–0.40 straddle the 0.30 threshold
+ * with no discrimination). The anti-false-wake protection lives in the
+ * background wake chain (WakeWordService) and is untouched.
+ *
+ * The user-configured voice-sleep window (3–30 s, default 8 s, shared with
+ * background wake listening) without any speech still puts the controller
+ * back to sleep — a hold that nobody used must not leave the microphone open
+ * forever.
  */
 class HoldToTalkController(private val context: Context) {
 
@@ -53,10 +60,10 @@ class HoldToTalkController(private val context: Context) {
         /** The microphone is open and a sentence is being recorded. */
         LISTENING,
 
-        /** A sentence passed the voiceprint and is being transcribed. */
+        /** A sentence is being transcribed. */
         TRANSCRIBING,
 
-        /** The voice-sleep window passed without an accepted sentence — back to sleep. */
+        /** The voice-sleep window passed without any sentence — back to sleep. */
         SLEEPING,
     }
 
@@ -81,8 +88,17 @@ class HoldToTalkController(private val context: Context) {
     /** Called with the final text once the finger has been released. */
     var onSend: ((String) -> Unit)? = null
 
-    /** Called when the listening window expired without an accepted sentence. */
+    /** Called when the listening window expired without any sentence. */
     var onSleep: (() -> Unit)? = null
+
+    /**
+     * Called when a hold heard speech but produced no deliverable text
+     * (recognition failed / was too short). The host must surface this
+     * visibly — a silent drop is exactly the bug this controller must not
+     * have. Only fired when speech was actually heard, never on a no-speech
+     * sleep.
+     */
+    var onNotice: ((String) -> Unit)? = null
 
     /**
      * Asks the host for the microphone permission.
@@ -116,6 +132,9 @@ class HoldToTalkController(private val context: Context) {
 
     /** When the last sentence passed the voiceprint. */
     private var lastAcceptedAt = 0L
+
+    /** True once the VAD cut at least one sentence this hold (speech was heard). */
+    private var heardSpeech = false
 
     /** True once the finger was lifted. */
     private var released = false
@@ -170,6 +189,7 @@ class HoldToTalkController(private val context: Context) {
         released = false
         transcribing = false
         pendingSegments = 0
+        heardSpeech = false
         startedAt = SystemClock.elapsedRealtime()
         lastAcceptedAt = startedAt
 
@@ -177,6 +197,7 @@ class HoldToTalkController(private val context: Context) {
             onSpeechStart = { AppLogger.info(TAG, "开口") },
             onSegment = { pcm ->
                 AppLogger.info(TAG, "切句 ${pcm.size * 1000 / WakeAudioCapture.SAMPLE_RATE}ms")
+                heardSpeech = true
                 pendingSegments++
                 scope.launch {
                     try {
@@ -328,6 +349,7 @@ class HoldToTalkController(private val context: Context) {
         released = true
         transcribing = false
         pendingSegments = 0
+        heardSpeech = false
         transcript = ""
         state = State.IDLE
     }
@@ -377,19 +399,18 @@ class HoldToTalkController(private val context: Context) {
     /**
      * One finished sentence.
      *
-     * The voiceprint decides whether this was the owner. A sentence that
-     * does not pass is ignored — the hold stays open, waiting for the real
-     * one.
+     * Hold-to-talk is user-initiated, so the voiceprint is advisory only: it
+     * is scored and logged for diagnostics but never drops the sentence.
+     * Every finished sentence is transcribed; if a hold that heard speech
+     * still yields no text, [settle] surfaces a visible notice instead of
+     * dropping it silently.
      */
     private suspend fun onSegment(pcm: ShortArray, currentSession: Int) {
         segmentLock.withLock {
             if (currentSession != session) return
             if (state == State.IDLE || state == State.SLEEPING) return
-            val accepted = withContext(Dispatchers.Default) { passesVoiceprint(pcm) }
-            if (!accepted) {
-                AppLogger.info(TAG, "声纹不通过，忽略这句话")
-                return
-            }
+            // Advisory: score + log only, the verdict never gates delivery.
+            withContext(Dispatchers.Default) { passesVoiceprint(pcm) }
             lastAcceptedAt = SystemClock.elapsedRealtime()
             transcribing = true
             state = State.TRANSCRIBING
@@ -421,7 +442,14 @@ class HoldToTalkController(private val context: Context) {
         // The hold is over (sent or dropped): the preview line goes with it.
         previewText = ""
         if (text.isBlank()) {
-            AppLogger.info(TAG, "没有可发送的语音")
+            // Never drop silently. If speech was actually heard but nothing
+            // recognisable came back, tell the user so they can retry.
+            if (heardSpeech) {
+                AppLogger.info(TAG, "听到语音但没有可发送的文字，提示重说")
+                onNotice?.invoke("没听清，请再按住说一次")
+            } else {
+                AppLogger.info(TAG, "没有可发送的语音（本次未检测到语音）")
+            }
             resumeWake()
             state = State.IDLE
             return
@@ -451,10 +479,21 @@ class HoldToTalkController(private val context: Context) {
     }
 
     /**
-     * The voiceprint gate.
+     * The voiceprint gate — advisory for hold-to-talk only.
      *
-     * A gate that cannot run (no model, no template, audio too short) lets
-     * the sentence through — a soft gate must never lock the owner out.
+     * Returns true unconditionally: a user-initiated hold must never lose a
+     * sentence to a voiceprint mismatch. Short utterances carry too little
+     * voice to score reliably (real-device scores 0.19–0.40 straddle the
+     * 0.30 threshold), so a hard reject here silently ate short sentences.
+     * The score is still computed and logged so quality stays observable,
+     * but the verdict no longer gates delivery.
+     *
+     * The background wake chain keeps its own hard gate
+     * (WakeWordService.passesVoiceprint) — that is where anti-false-wake
+     * protection lives and it is untouched.
+     *
+     * If there is no template yet, the first long-enough sentence still
+     * enrols the owner (that only helps the wake chain and cannot drop here).
      */
     private fun passesVoiceprint(pcm: ShortArray): Boolean {
         if (!com.openminis.app.speech.wake.WakeWordSettings.voiceprintEnabled.value) return true
@@ -463,15 +502,15 @@ class HoldToTalkController(private val context: Context) {
             gate.enrollIfAbsent(pcm, ENROLL_MIN_SECONDS)
             return true
         }
-        val score = gate.verify(pcm) ?: return true
-        val threshold = com.openminis.app.speech.wake.WakeWordSettings.voiceprintThreshold.value
-        val ok = score >= threshold
-        AppLogger.info(
-            TAG,
-            "声纹分数 ${"%.3f".format(score)} 阈值 ${"%.2f".format(threshold)} → " +
-                (if (ok) "通过" else "拒绝"),
-        )
-        return ok
+        val score = gate.verify(pcm)
+        if (score != null) {
+            val threshold = com.openminis.app.speech.wake.WakeWordSettings.voiceprintThreshold.value
+            AppLogger.info(
+                TAG,
+                "声纹分数 ${"%.3f".format(score)} 阈值 ${"%.2f".format(threshold)} → 放行（按住说话不拦截）",
+            )
+        }
+        return true
     }
 
     /** Recognise the recorded sentence offline — no microphone needed. */

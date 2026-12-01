@@ -6549,6 +6549,14 @@ fun ChatScreen(
                     holdToTalk.onSleep = {
                         AppLogger.info("VoiceSend", "[hold-to-talk] slept without a sentence")
                     }
+                    // Heard speech but nothing recognisable: tell the user
+                    // instead of dropping the utterance silently.
+                    holdToTalk.onNotice = { notice ->
+                        AppLogger.info("VoiceSend", "[hold-to-talk] notice: $notice")
+                        android.widget.Toast.makeText(
+                            context, notice, android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                     onDispose { holdToTalk.release() }
                 }
                 Box(modifier = Modifier
