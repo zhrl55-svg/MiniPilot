@@ -756,6 +756,54 @@ object DebugMethodRegistry {
             returns = "{ok, status, value, err, ms, devtools}",
             example = JSONObject(),
         ),
+        MethodSpec(
+            name = "debug.browser.snap",
+            description = "DEV_TOOLS only (T-011). Take a pocket-agent semantic snapshot of an " +
+                "off-screen WebView pair and keep the page alive for clickRef/typeRef. Refs are " +
+                "@e1-style and only valid for the document they were issued on.",
+            params = listOf(
+                ParamSpec("url", "string", required = false, description = "Optional page URL to navigate before snapshotting."),
+                ParamSpec("scope", "string", required = false, description = "'full' (default) or 'viewport'."),
+                ParamSpec("maxNodes", "int", required = false, description = "Node budget (default 800, capped by the engine)."),
+                ParamSpec("maxBytes", "int", required = false, description = "Byte budget (engine default 8 KB)."),
+                ParamSpec("script", "string", required = false, description = "Optional BrowserRun script overriding the default goto+snapshot call; return {snapshot, href} to keep the ref session in sync."),
+                ParamSpec("timeoutMs", "long", required = false, description = "Overall timeout ms (default 60000)."),
+                ParamSpec("navigationTimeoutMs", "long", required = false, description = "Per-navigation timeout ms (default 15000)."),
+                ParamSpec("opTimeoutMs", "long", required = false, description = "Per-op timeout ms (default 30000)."),
+            ),
+            returns = "{ok, status, value:{snapshot:{nodes,truncated,...}, href, title}, err, logs, navigations, ms, session}",
+            example = ex("url" to "https://example.com"),
+        ),
+        MethodSpec(
+            name = "debug.browser.clickRef",
+            description = "DEV_TOOLS only (T-011). Click a ref handed out by debug.browser.snap. " +
+                "Rejects refs after navigation or a newer snapshot with code=ref_stale and does not click; " +
+                "the in-run script re-snapshots and verifies role/name before acting.",
+            params = listOf(
+                ParamSpec("ref", "string", required = true, description = "Ref from the latest debug.browser.snap, e.g. @e3."),
+                ParamSpec("script", "string", required = false, description = "Optional BrowserRun script overriding the default verified click."),
+                ParamSpec("timeoutMs", "long", required = false, description = "Overall timeout ms (default 60000)."),
+                ParamSpec("navigationTimeoutMs", "long", required = false, description = "Per-navigation timeout ms (default 15000)."),
+                ParamSpec("opTimeoutMs", "long", required = false, description = "Per-op timeout ms (default 30000)."),
+            ),
+            returns = "{ok, status, value:{ref,name,clicked,before,after,urlChanged,title,text}, err, ms, session}",
+            example = ex("ref" to "@e3"),
+        ),
+        MethodSpec(
+            name = "debug.browser.typeRef",
+            description = "DEV_TOOLS only (T-011). Type into a ref handed out by debug.browser.snap and " +
+                "read the active element back. Same ref_stale rules as clickRef.",
+            params = listOf(
+                ParamSpec("ref", "string", required = true, description = "Ref from the latest debug.browser.snap."),
+                ParamSpec("text", "string", required = true, description = "Text to type."),
+                ParamSpec("script", "string", required = false, description = "Optional BrowserRun script overriding the default verified type."),
+                ParamSpec("timeoutMs", "long", required = false, description = "Overall timeout ms (default 60000)."),
+                ParamSpec("navigationTimeoutMs", "long", required = false, description = "Per-navigation timeout ms (default 15000)."),
+                ParamSpec("opTimeoutMs", "long", required = false, description = "Per-op timeout ms (default 30000)."),
+            ),
+            returns = "{ok, status, value:{ref,name,typed,before,readback}, err, ms, session}",
+            example = ex("ref" to "@e2", "text" to "hello"),
+        ),
 
         // --- Provider (read-only — Phase 1) ---
         MethodSpec(

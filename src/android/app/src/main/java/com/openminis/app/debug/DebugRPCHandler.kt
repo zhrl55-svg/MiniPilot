@@ -143,6 +143,9 @@ class DebugRPCHandler(private val context: Context) {
             "debug.browser.netList" -> BrowserNetProbeMethods.list(context, params)
             "debug.browser.netReplay" -> BrowserNetProbeMethods.replay(context, params)
             "debug.browser.netStop" -> BrowserNetProbeMethods.stop(context, params)
+            "debug.browser.snap" -> BrowserSnapProbeMethods.snap(context, params)
+            "debug.browser.clickRef" -> BrowserSnapProbeMethods.clickRef(context, params)
+            "debug.browser.typeRef" -> BrowserSnapProbeMethods.typeRef(context, params)
 
             // Provider (read)
             "provider.types" -> ProviderDebugMethods.types()
