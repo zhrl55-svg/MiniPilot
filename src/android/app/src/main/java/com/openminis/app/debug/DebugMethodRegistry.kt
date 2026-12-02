@@ -676,6 +676,86 @@ object DebugMethodRegistry {
             returns = "{base64, size, encoding: 'jpeg', tabId}",
             example = JSONObject(),
         ),
+        MethodSpec(
+            name = "debug.browser.runProbe",
+            description = "DEV_TOOLS only (T-004). Run pocket-agent AndroidBrowserRun against an existing browser tab (isolated=false) or a dedicated WebView pair (isolated=true).",
+            params = listOf(
+                ParamSpec("script", "string", required = true, description = "JS body executed in driver context."),
+                ParamSpec("tabId", "int", required = false, description = "Target tab id; defaults to selected tab."),
+                ParamSpec("isolated", "boolean", required = false, description = "Use a dedicated target WebView instead of replacing host client (default false)."),
+                ParamSpec("delegateEnabled", "boolean", required = false, description = "Opt into host WebViewClient delegate hooks, incl. HTTP Auth forwarding (default false)."),
+                ParamSpec("timeoutMs", "long", required = false, description = "Overall timeout ms (default 60000)."),
+                ParamSpec("navigationTimeoutMs", "long", required = false, description = "Per-navigation timeout ms (default 15000)."),
+                ParamSpec("opTimeoutMs", "long", required = false, description = "Per-op timeout ms (default 30000)."),
+            ),
+            returns = "{tabId, isolated, ok, status, value, err, hostClientBefore, hostClientDuringRun, hostClientAfter, hostClientRestored, hostClientNeverReplaced, hostPageFinishedBefore, hostPageFinishedAfter, ...}",
+            example = ex("script" to "return await p.title();"),
+        ),
+        MethodSpec(
+            name = "debug.browser.probeHostNavigate",
+            description = "DEV_TOOLS only (T-004). Navigate a tab via host BrowserUseManager and return hostPageFinishedCount before/after.",
+            params = listOf(
+                ParamSpec("url", "string", required = true, description = "Target URL."),
+                ParamSpec("tabId", "int", required = false, description = "Target tab id; defaults to selected tab."),
+            ),
+            returns = "{tabId, success, url, title, hostPageFinishedBefore, hostPageFinishedAfter, hostClientBefore, hostClientAfter}",
+            example = ex("url" to "https://example.com"),
+        ),
+        MethodSpec(
+            name = "debug.browser.probeFindElements",
+            description = "DEV_TOOLS only (T-004). Run host BrowserAction.FIND_ELEMENTS on a tab.",
+            params = listOf(
+                ParamSpec("selector", "string", required = true, description = "CSS selector."),
+                ParamSpec("tabId", "int", required = false, description = "Target tab id; defaults to selected tab."),
+            ),
+            returns = "{tabId, success, text}",
+            example = ex("selector" to "a"),
+        ),
+        MethodSpec(
+            name = "debug.browser.netStart",
+            description = "DEV_TOOLS only (T-006). Start CDP network recording in a dedicated WebView pair.",
+            params = listOf(
+                ParamSpec("url", "string", required = false, description = "Optional page URL to navigate before starting the recorder (devtools needs a real target)."),
+                ParamSpec("fixtureUrl", "string", required = false, description = "Optional local fixture page URL to load and await before a list script; used for C8 bulk checks."),
+                ParamSpec("script", "string", required = false, description = "Optional BrowserRun script overriding the default p.net('start') call."),
+                ParamSpec("timeoutMs", "long", required = false, description = "Overall timeout ms (default 60000)."),
+                ParamSpec("navigationTimeoutMs", "long", required = false, description = "Per-navigation timeout ms (default 15000)."),
+                ParamSpec("opTimeoutMs", "long", required = false, description = "Per-op timeout ms (default 30000)."),
+            ),
+            returns = "{ok, status, value, err, logs, ms, devtools}",
+            example = ex("url" to "https://kyfw.12306.cn/otn/leftTicket/init"),
+        ),
+        MethodSpec(
+            name = "debug.browser.netList",
+            description = "DEV_TOOLS only (T-006). List recorded network entries with body redaction.",
+            params = listOf(
+                ParamSpec("filter", "string", required = false, description = "URL filter regex."),
+                ParamSpec("limit", "int", required = false, description = "Maximum entries (default 50)."),
+                ParamSpec("bodyBytes", "int", required = false, description = "Body prefix bytes per entry (default 4096, max 65536)."),
+                ParamSpec("script", "string", required = false, description = "Optional BrowserRun script overriding the default p.net('list') call."),
+            ),
+            returns = "{ok, status, value:{total, entries:[...], recording, dropped}, err, ms, devtools}",
+            example = ex("filter" to "leftTicket", "limit" to 10),
+        ),
+        MethodSpec(
+            name = "debug.browser.netReplay",
+            description = "DEV_TOOLS only (T-006). Replay a recorded GET request by seq.",
+            params = listOf(
+                ParamSpec("seq", "long", required = true, description = "Sequence number from netList."),
+                ParamSpec("script", "string", required = false, description = "Optional BrowserRun script overriding the default p.net('replay') call."),
+            ),
+            returns = "{ok, status, value:{status, bodyBytes, bodySnip, ms}, err, ms, devtools}",
+            example = ex("seq" to 1),
+        ),
+        MethodSpec(
+            name = "debug.browser.netStop",
+            description = "DEV_TOOLS only (T-006). Stop network recording and return the frozen list.",
+            params = listOf(
+                ParamSpec("script", "string", required = false, description = "Optional BrowserRun script overriding the default stop+list call."),
+            ),
+            returns = "{ok, status, value, err, ms, devtools}",
+            example = JSONObject(),
+        ),
 
         // --- Provider (read-only — Phase 1) ---
         MethodSpec(

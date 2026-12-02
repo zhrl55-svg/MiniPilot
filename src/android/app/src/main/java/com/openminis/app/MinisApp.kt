@@ -259,6 +259,13 @@ class MinisApp : Application(), ImageLoaderFactory {
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     override fun onCreate() {
         super.onCreate()
+        // [T-006] browser_net attaches through the WebView devtools socket.
+        // It is a process-wide debugging switch, so release builds must never
+        // flip it; DEV_TOOLS is false outside debug/dev variants.
+        if (com.openminis.app.BuildConfig.DEV_TOOLS) {
+            runCatching { pocketagent.engines.webview.android.AndroidWebViewNetRecorder.enableWebViewDevtools() }
+                .onFailure { AppLogger.warning("BrowserNet", "devtools enable failed: ${it.message}") }
+        }
         // [perf 2026-11-19] The :data module cannot log through the app's
         // logger (that would be a cycle), so it takes a sink. Install it
         // before anything can fail a TLS handshake.

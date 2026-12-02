@@ -472,6 +472,7 @@ dependencies {
     implementation(files("libs/vad/vad-1.0.5-no-ort.aar"))
     // 端侧语音识别（sherpa-onnx v2.0.1）。二进制不进版本库，由 deps/fetch_sherpa.ps1 获取。
     implementation(files("libs/sherpa/sherpa-onnx.aar"))
+    implementation(files("libs/pocket-agent-0.1.0-m1-p0.jar"))
 
     // rclone, via its official gomobile binding, for backup destinations
     // (SMB / WebDAV / SFTP / S3 / FTP). Build it with

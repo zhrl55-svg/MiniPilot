@@ -436,6 +436,9 @@ class BrowserUseManager(
         Log.w(TAG, "Tab marked unresponsive: $reason")
     }
 
+    /** T-004 probe: incremented by the HOST WebViewClient on every finished page. */
+    val hostPageFinishedCount = java.util.concurrent.atomic.AtomicLong(0)
+
     private fun setupWebViewClient() {
         webView.webViewClient = object : WebViewClient() {
             // [T-net-android-phase3] Settings > Network: answer the local entry's
@@ -496,6 +499,7 @@ class BrowserUseManager(
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
+                hostPageFinishedCount.incrementAndGet()
                 _isLoading.value = false
                 _currentURL.value = url ?: ""
                 _pageTitle.value = view.title ?: ""

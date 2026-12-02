@@ -219,3 +219,10 @@ tools/hub/hubroot/ego_srv.pid
 
 # 设备告警镜像：内容来自手机会话（问题单摘要），只留本地
 minis-inbox/alerts.jsonl
+
+# pocket-agent 库（由 D:/pocket-agent 构建，不随本仓库入库）
+src/android/app/libs/pocket-agent-*.jar
+
+# Minis 派活单正文（运行期产物，不随仓库入库）
+minis-inbox/dispatch-*.md
+minis-inbox/dispatch-*.txt

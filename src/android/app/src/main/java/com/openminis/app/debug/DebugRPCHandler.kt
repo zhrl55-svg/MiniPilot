@@ -136,6 +136,13 @@ class DebugRPCHandler(private val context: Context) {
             "debug.browser.getText" -> BrowserDebugMethods.getText(context, params)
             "debug.browser.screenshot" -> BrowserDebugMethods.screenshot(context, params)
             "debug.browser.cookies" -> BrowserDebugMethods.cookies(params)
+            "debug.browser.runProbe" -> BrowserRunProbeMethods.run(context, params)
+            "debug.browser.probeHostNavigate" -> BrowserRunProbeMethods.hostNavigate(context, params)
+            "debug.browser.probeFindElements" -> BrowserRunProbeMethods.findElements(context, params)
+            "debug.browser.netStart" -> BrowserNetProbeMethods.start(context, params)
+            "debug.browser.netList" -> BrowserNetProbeMethods.list(context, params)
+            "debug.browser.netReplay" -> BrowserNetProbeMethods.replay(context, params)
+            "debug.browser.netStop" -> BrowserNetProbeMethods.stop(context, params)
 
             // Provider (read)
             "provider.types" -> ProviderDebugMethods.types()
