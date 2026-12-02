@@ -676,6 +676,23 @@ object DebugMethodRegistry {
             returns = "{base64, size, encoding: 'jpeg', tabId}",
             example = JSONObject(),
         ),
+        MethodSpec(
+            name = "debug.browser.runProbe",
+            description = "[T-004] Debug/perf only. Run a browser_run script against a real browser-pool tab and " +
+                "report host-client displacement/restore, driver visibility, and before/after regression " +
+                "measurements through the browser_use path.",
+            params = listOf(
+                ParamSpec("script", "string", required = true, description = "browser_run JS. Use p.goto(...), p.waitForTimeout(...), p.evaluate(...)."),
+                ParamSpec("mode", "string", required = false, default = "run", description = "run | timeout"),
+                ParamSpec("tabId", "int", required = false, description = "Target tab id; defaults to selected tab."),
+                ParamSpec("regressionUrl", "string", required = false, description = "URL used for the before/after navigate+text+screenshot comparison."),
+                ParamSpec("timeoutMs", "int", required = false, description = "Whole-run budget."),
+                ParamSpec("navigationTimeoutMs", "int", required = false, description = "Per-navigation budget."),
+                ParamSpec("opTimeoutMs", "int", required = false, description = "Per-operation budget."),
+            ),
+            returns = "{ok, mode, tabId, driver, hostClient, baseline, after, regression, hostClientCounts, run, settings}",
+            example = ex("mode" to "run", "script" to "return await p.title();"),
+        ),
 
         // --- Provider (read-only — Phase 1) ---
         MethodSpec(

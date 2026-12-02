@@ -135,6 +135,8 @@ class DebugRPCHandler(private val context: Context) {
             "debug.browser.getReadable" -> BrowserDebugMethods.getReadable(context, params)
             "debug.browser.getText" -> BrowserDebugMethods.getText(context, params)
             "debug.browser.screenshot" -> BrowserDebugMethods.screenshot(context, params)
+            // [T-004] browser_run ↔ host browser coexistence probe. Debug/perf only.
+            "debug.browser.runProbe" -> BrowserProbeBridge.handle(context, params)
             "debug.browser.cookies" -> BrowserDebugMethods.cookies(params)
 
             // Provider (read)

@@ -155,6 +155,17 @@ class BrowserUseManager(
     val currentURL: StateFlow<String> = _currentURL.asStateFlow()
 
     /**
+     * [T-004 probe] Monotonic count of `onPageFinished` calls this tab's HOST
+     * client has served. Instrumentation only — no behaviour reads it. The
+     * browser_run coexistence probe navigates before and after a run and
+     * checks this increments, which proves the host client was re-installed
+     * and is still receiving callbacks.
+     */
+    @Volatile
+    var hostPageFinishedCount: Long = 0L
+        private set
+
+    /**
      * [T-android-js-dialogs-256] JS dialogs this tab intercepted but did not
      * show, drained into the next tool result so the model learns the page
      * tried to open one. Per-tab (the manager is per-tab) and in-memory only,
@@ -496,6 +507,8 @@ class BrowserUseManager(
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
+                // [T-004 probe] Count only; every line below is unchanged.
+                hostPageFinishedCount++
                 _isLoading.value = false
                 _currentURL.value = url ?: ""
                 _pageTitle.value = view.title ?: ""

@@ -211,9 +211,15 @@ android {
         getByName("androidTest") {
             assets.srcDirs("../data/schemas")
         }
+        // [T-004] The browser_run coexistence probe needs the pocket-agent JAR,
+        // so it compiles into debug/perf only — never release.
+        getByName("debug") {
+            java.srcDirs("$projectDir/src/probe/kotlin")
+        }
         // perf shares the debug-only assets (debug-server skill bundle).
         getByName("perf") {
             assets.srcDirs("$projectDir/src/debug/assets")
+            java.srcDirs("$projectDir/src/probe/kotlin")
         }
     }
 
@@ -473,6 +479,13 @@ dependencies {
     // 端侧语音识别（sherpa-onnx v2.0.1）。二进制不进版本库，由 deps/fetch_sherpa.ps1 获取。
     implementation(files("libs/sherpa/sherpa-onnx.aar"))
 
+    // [T-004] pocket-agent browser_run (T-001 的产物) 只给 debug/perf 的接入探针用。
+    // JAR 由 D:\pocket-agent `gradlew jar` 生成，不进版本库；release 不依赖它。
+    // 配置名带 flavor 前缀（githubDebug / githubPerf），且 `perf` 是自定义
+    // buildType，Kotlin DSL 不生成 `perfImplementation` 访问器。这两个配置在
+    // dependencies 块求值时还没创建，放到 afterEvaluate 里按名字挂。
+    debugImplementation(files("libs/pocketagent/pocket-agent-0.1.0-m1-p0.jar"))
+
     // rclone, via its official gomobile binding, for backup destinations
     // (SMB / WebDAV / SFTP / S3 / FTP). Build it with
     // `deps/build_rclone_android.sh` — the .aar is a build artifact under
@@ -595,4 +608,11 @@ tasks.configureEach {
     if (name.startsWith("pre") && name.endsWith("Build")) {
         dependsOn(verifyJniLibs)
     }
+}
+
+afterEvaluate {
+    dependencies.add(
+        "githubPerfImplementation",
+        files("libs/pocketagent/pocket-agent-0.1.0-m1-p0.jar"),
+    )
 }
