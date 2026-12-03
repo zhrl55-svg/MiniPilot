@@ -37,6 +37,96 @@ DEVICE_ALERT = "/var/minis/shared/self-improve/alerts.jsonl"
 RPC_URL = "http://127.0.0.1:5321"
 POLL_S = 30
 
+# ─── single-instance guard ──────────────────────────────────────────────────
+# The Monitor re-arms this watcher every 30 minutes; an expired Monitor can
+# leak the python child, and a re-arm would then double-consume the mailbox
+# (both advance .claude-cursor). One lock file keeps exactly one consumer.
+LOCK = os.path.join(BASE, ".mailbox-watch.lock")
+
+
+def pid_alive(pid):
+    """True when [pid] is a live process. Cross-platform, no extra deps."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        k32 = ctypes.windll.kernel32
+        handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            ok = k32.GetExitCodeProcess(handle, ctypes.byref(code))
+            return bool(ok) and code.value == STILL_ACTIVE
+        finally:
+            k32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def read_lock():
+    """(pid, owner) from the lock file, or (0, "") when absent/unreadable."""
+    try:
+        with open(LOCK, encoding="utf-8") as f:
+            data = json.load(f)
+        return int(data.get("pid") or 0), str(data.get("owner") or "")
+    except (OSError, ValueError):
+        return 0, ""
+
+
+def holder():
+    """(pid, owner) of the LIVE watcher, or (0, "")."""
+    pid, owner = read_lock()
+    if pid and pid != os.getpid() and pid_alive(pid):
+        return pid, owner
+    return 0, ""
+
+
+def acquire(owner, force=False):
+    """Claim the watcher slot. False means another live watcher owns it."""
+    pid, other = read_lock()
+    if not force and pid and pid != os.getpid() and pid_alive(pid):
+        print(
+            "mailbox watcher already running (pid %d, owner %s); not starting another"
+            % (pid, other or "?"),
+            file=sys.stderr,
+            flush=True,
+        )
+        return False
+    tmp = LOCK + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "owner": owner, "started": time.time()}, f)
+        os.replace(tmp, LOCK)
+    except OSError:
+        return True  # never let a lock-file problem stop the watcher
+    import atexit
+
+    atexit.register(release)
+    return True
+
+
+def release():
+    pid, _ = read_lock()
+    if pid == os.getpid():
+        try:
+            os.remove(LOCK)
+        except OSError:
+            pass
+
+
 _rpc_id = 0
 
 
@@ -154,12 +244,28 @@ def pull_device_alerts():
         emit(payload, "alert")
 
 
-def main():
+def main(argv=None):
+    """Run the bridge follower. One live consumer per bridge, by design.
+
+    Flags:
+      --force            take the slot even if another live pid holds it
+      --exit-with-parent stop when the parent (the Monitor shell) is gone,
+                         so an expired Monitor cannot leak a consumer
+    """
+    argv = list(argv or [])
+    exit_with_parent = "--exit-with-parent" in argv
+    if not acquire("self_improve_watch", force="--force" in argv):
+        return
     tail_mailbox()
     pull_device_alerts()
     print("bridge listening (mailbox + device alerts)", file=sys.stderr, flush=True)
     while True:
         time.sleep(POLL_S)
+        if exit_with_parent:
+            parent = os.getppid()
+            if parent <= 0 or not pid_alive(parent):
+                print("parent gone; watcher exiting", file=sys.stderr, flush=True)
+                return
         try:
             tail_mailbox()
             pull_device_alerts()
@@ -168,4 +274,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])
