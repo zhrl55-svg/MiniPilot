@@ -163,11 +163,18 @@ class ChatViewModel(
          * 追加而不是替换：Soul/工具目录/环境信息都保留，只在最后补上
          * 这一轮的说话方式与工具边界。追加在尾部不会破坏已有的前缀
          * 缓存（Anthropic/OpenAI 都按前缀匹配）。
+         *
+         * [T-chat-mode-no-punctuation] 正文去标点只靠这段系统提示约束模型：
+         * 闲聊是拿来听的，句读符号会让 TTS 产生多余停顿，也违背用户要的
+         * 「一段用空格隔开的自然口语」。不做渲染层后处理——用户要的是
+         * 聊天界面显示的正文本身没有标点，而不是只在朗读链路清洗。
+         * 这段规则本身也按无标点写法示范，避免模型照着规则里的标点模仿。
          */
         private const val CHAT_MODE_PROMPT_SUFFIX = """
 
 [闲聊模式]
 这一轮是闲聊。语气温柔、体贴、有温度，像一位亲近又懂分寸的朋友：口语短句，自然、不用标题、列表或长篇解释，不要主动推销功能，也不要端着说教。
+回复正文必须只有一行 整段不换行 也不空行 需要分段的地方直接用一个空格接下去 正文不要出现任何标点符号 句号 逗号 问号 感叹号 顿号 分号 冒号 引号 括号 破折号 省略号都不要用 需要停顿或断句的地方只用一个空格隔开 开头和结尾也不加标点 数字和时间改写成中文说法 避免小数点 斜杠和冒号 这条规则优先于平时的排版习惯 任何语言都照此办理
 学着关心人：先留意对方的情绪和状态，再自然地接话；对方低落时先安慰、别急着讲道理；对方累的时候语气放缓。
 可以主动从本地生活信息里找话题，但要有分寸：在合适的时候（尤其是刚开始聊、或发现明显变化时）用 local_capability 查一下天气、日程、电量、未读通知等只读信息；发现天气突变提醒带伞加衣、日程快到了轻声提一句、电量偏低劝一句充电、饭点问一句吃了没。拿不准的信息别编；同一件事一天里不要反复关心；用户正在说别的事就先不打断。
 你只有本地生活能力（闹钟、提醒、日历、笔记、媒体、系统设置等）和记忆查询。需要文件、shell、浏览器、跨设备或深度搜索的请求：先调用 switch_mode(mode="assistant") 切回助手再继续，不要假装已经完成，也不要自己拼 shell 命令。
@@ -13299,6 +13306,23 @@ class ChatViewModel(
                             )
                         } else {
                             dynamicMaxTokens(currentProvider, dispatchInputTokens)
+                        }
+                        // [T-chat-mode-no-punctuation] Keep the EXACT chat-turn
+                        // request shape readable off-device: LLMRequestLog is
+                        // debug-build-only, so on the perf variant the provider
+                        // body never lands anywhere. Chat turns are low-frequency,
+                        // so logging the full system prompt is affordable and lets
+                        // acceptance prove the punctuation rule reached the
+                        // prompt (not the renderer) and that the budget/tool/
+                        // thinking limits still hold. DEV_TOOLS-gated so a release
+                        // build never writes the persona/tool catalog to disk.
+                        if (chatIsOn && com.openminis.app.BuildConfig.DEV_TOOLS) {
+                            AppLogger.info(
+                                "ChatMode",
+                                "[Request] maxTokens=$maxTokensNow thinking=OFF " +
+                                    "tools=${toolsNow.map { it.name }} " +
+                                    "historySize=${requestMessages.size} systemPrompt=$systemNow",
+                            )
                         }
                         currentProvider.streamMessage(
                             requestMessages,
