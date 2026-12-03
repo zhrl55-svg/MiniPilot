@@ -35,17 +35,38 @@ object HubApprovals {
     private const val TAG = "HubApprovals"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private const val LABEL_ONCE = "允许一次"
+    private const val LABEL_SESSION = "10 分钟内允许这类"
+    private const val LABEL_ALWAYS = "总是允许这类"
+    private const val LABEL_DENY = "拒绝"
+
+    /** The scope the person picked, sent back with the `approve` call. */
+    enum class Scope(val wire: String) {
+        ONCE("once"),
+        SESSION("session"),
+        ALWAYS("always"),
+    }
+
+    data class Answer(
+        val approvalId: String,
+        val allow: Boolean,
+        val scope: Scope = Scope.ONCE,
+        val ruleKey: String? = null,
+        val ruleDisplay: String? = null,
+    )
+
     /**
      * Show the card and answer it.
      *
-     * @param onAnswer called with (approvalId, allow) once the person answered
-     *   or the card timed out — the caller turns that into the `approve` call.
+     * @param onAnswer called once the person answered or the card timed out —
+     *   the caller turns that into the `approve` call, carrying the chosen
+     *   scope so the PC side can remember the rule.
      */
     fun present(
         card: JSONObject,
         sessionId: String,
         toolCallId: String,
-        onAnswer: (String, Boolean) -> Unit,
+        onAnswer: (Answer) -> Unit,
     ) {
         val approvalId = card.optString("approval_id")
         if (approvalId.isEmpty()) return
@@ -54,16 +75,32 @@ object HubApprovals {
         val preview = card.optString("preview_zh").ifBlank { card.optString("preview") }
         val device = card.optString("device").ifBlank { "远程设备" }
         val risk = if (card.optString("risk") == "high") UserAskRisk.HIGH else UserAskRisk.MEDIUM
+        val scopes = card.optJSONArray("scopes")
+        val offered = (0 until (scopes?.length() ?: 0)).map { scopes!!.optString(it) }.toSet()
+        val ruleKey = card.optString("rule_key").ifBlank { null }
+        val ruleDisplay = card.optString("rule_display").ifBlank { null }
+        // Never offer a lasting rule for an action whose key the PC did not
+        // send (mode.set), or when the answer could cover a red line.
+        val canRemember = ruleKey != null && ruleDisplay != null &&
+            offered.contains(Scope.ALWAYS.wire) && risk != UserAskRisk.HIGH
 
+        val options = buildList {
+            add(UserAskOption(LABEL_ONCE, "只执行这一次"))
+            if (canRemember) {
+                add(UserAskOption(LABEL_SESSION, "同类操作 10 分钟内不再询问"))
+                add(UserAskOption(LABEL_ALWAYS, "总是允许这类，可在 PC 上撤销"))
+            }
+            add(UserAskOption(LABEL_DENY, "不执行"))
+        }
         val question = UserAskQuestion(
             type = UserAskQuestionType.OPTIONS,
             question = preview.ifBlank { "$device 请求执行一个远程动作" },
             header = "$device 的远程请求",
-            options = listOf(
-                UserAskOption("允许一次", "只执行这一次"),
-                UserAskOption("拒绝", "不执行"),
-            ),
-            impact = "这个动作会在 $device 上真实执行",
+            options = options,
+            impact = buildString {
+                append("这个动作会在 $device 上真实执行")
+                if (canRemember) append("\n规则：").append(ruleDisplay)
+            },
             risk = risk,
         )
         val ask = PendingAsk.create(
@@ -81,10 +118,53 @@ object HubApprovals {
 
         scope.launch {
             val result = UserAskCenter.wait(ask.requestId)
-            val allow = parseAllow(result)
-            AppLogger.info(TAG, "approval $approvalId answered allow=$allow")
-            onAnswer(approvalId, allow)
+            val answer = parseAnswer(result, approvalId, ruleKey, ruleDisplay, canRemember)
+            AppLogger.info(
+                TAG,
+                "approval $approvalId answered allow=${answer.allow} scope=${answer.scope.wire}",
+            )
+            onAnswer(answer)
         }
+    }
+
+    /** The card's chosen label, or null when there was no clear selection. */
+    internal fun chosenLabel(resultJson: String): String? {
+        val arr = runCatching { JSONObject(resultJson).optJSONArray("results") }.getOrNull() ?: return null
+        var allowLabel: String? = null
+        for (i in 0 until arr.length()) {
+            val entry = arr.optJSONObject(i) ?: continue
+            if (entry.optString("status") != UserAskResultStatus.ANSWERED.wire) continue
+            val text = when (val a = entry.opt("answer")) {
+                is String -> a
+                is JSONArray -> (0 until a.length()).map { a.optString(it) }.joinToString(" ")
+                else -> ""
+            }
+            // Keep the old fail-closed rule: an explicit denial ANYWHERE wins.
+            if (text.contains(LABEL_DENY)) return LABEL_DENY
+            if (text.contains(LABEL_ALWAYS)) allowLabel = LABEL_ALWAYS
+            else if (text.contains(LABEL_SESSION) && allowLabel != LABEL_ALWAYS) allowLabel = LABEL_SESSION
+            else if (text.contains(LABEL_ONCE) && allowLabel == null) allowLabel = LABEL_ONCE
+        }
+        return allowLabel
+    }
+
+    /** Fail-closed answer: only an explicit allow label can become allow=true. */
+    internal fun parseAnswer(
+        resultJson: String,
+        approvalId: String,
+        ruleKey: String?,
+        ruleDisplay: String?,
+        canRemember: Boolean,
+    ): Answer {
+        val label = chosenLabel(resultJson)
+        if (label == LABEL_DENY || label == null) return Answer(approvalId, allow = false)
+        if (!canRemember) return Answer(approvalId, allow = true)
+        val scope = when (label) {
+            LABEL_ALWAYS -> Scope.ALWAYS
+            LABEL_SESSION -> Scope.SESSION
+            else -> Scope.ONCE
+        }
+        return Answer(approvalId, allow = true, scope = scope, ruleKey = ruleKey, ruleDisplay = ruleDisplay)
     }
 
     /**
@@ -94,43 +174,6 @@ object HubApprovals {
      */
     // internal, not private: this is the one place where "允许一次" can turn
     // into allow=false, and it already did twice. HubApprovalsTest pins it.
-    internal fun parseAllow(resultJson: String): Boolean {
-        // One variable, assigned only. An earlier version declared a second
-        // `var allow` inside the try and returned the outer one, which is why
-        // "允许一次" kept going out as allow=false: Kotlin treats the shadowing
-        // as a warning, so it compiled and looked right.
-        var allow = false
-        try {
-            // The card's tool_result is an OBJECT: {"results":[{...},{...}]} —
-            // UserAskResultEntry.encode(). A bare JSONArray here threw on every
-            // answer, the exception was swallowed, and "允许一次" turned into
-            // "拒绝" on the wire.
-            val arr = JSONObject(resultJson).optJSONArray("results")
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val e = arr.optJSONObject(i) ?: continue
-                    // Only an answered card can allow. A timeout, a dismissal
-                    // or a cancel carries no answer, and must never be read as
-                    // a yes even if its note happens to contain the word.
-                    if (e.optString("status") != UserAskResultStatus.ANSWERED.wire) continue
-                    val answer = e.opt("answer")
-                    val text = when (answer) {
-                        is String -> answer
-                        is JSONArray -> (0 until answer.length()).map { answer.optString(it, "") }.joinToString(" ")
-                        else -> ""
-                    }
-                    // An explicit denial wins over anything else in the payload.
-                    if (text.contains("拒绝")) {
-                        allow = false
-                        break
-                    }
-                    if (text.contains("允许")) allow = true
-                }
-            }
-        } catch (e: Exception) {
-            AppLogger.warning(TAG, "cannot read the card result: ${e.message}")
-            allow = false
-        }
-        return allow
-    }
+    internal fun parseAllow(resultJson: String): Boolean =
+        parseAnswer(resultJson, "", null, null, canRemember = false).allow
 }

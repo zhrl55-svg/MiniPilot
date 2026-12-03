@@ -308,7 +308,7 @@ class Executor:
     def _fail_pending(self, why: str) -> None:
         for approval_id, fut in list(self._approvals.items()):
             if not fut.done():
-                fut.set_result((False, None, "aborted"))
+                fut.set_result((False, None, "aborted", {"scope": "once"}))
             self._approvals.pop(approval_id, None)
         self.log.debug("pending approvals aborted: %s", why)
 
@@ -395,15 +395,22 @@ class Executor:
         self._inflight += 1
         try:
             if decision.mode == policy.ASK:
-                allowed, approver, status = await self._ask(call_id, sender_name, action, args, decision)
+                allowed, approver, status, approval = await self._ask(call_id, sender_name, action, args, decision)
                 if not allowed:
                     message = "denied by a person" if status == "denied" else f"approval {status}"
                     await self._send(fail(call_id, "not_allowed", message))
                     self._record(call_id, sender_id, action, started, status, None, decision.reason, extra)
                     return
-                # One card per action, not per call: the same device may repeat
-                # this action without asking again for grant_s (policy).
-                self.gate.note_approval(sender_id, action)
+                # One card per action/family, not per call: the same device may
+                # repeat it without asking again for grant_s. "always" writes a
+                # persistent rule; "session"/"once" only live in memory.
+                self.gate.note_approval(
+                    sender_id,
+                    action,
+                    scope=str(approval.get("scope") or "once"),
+                    rule_key=approval.get("rule_key"),
+                    rule_display=approval.get("rule_display"),
+                )
 
             if action == "shell":
                 # [T-hub-working] The phone waits for this result with a
@@ -440,7 +447,7 @@ class Executor:
         action: str,
         args: dict[str, Any],
         decision: policy.Decision,
-    ) -> tuple[bool, dict[str, Any] | None, str]:
+    ) -> tuple[bool, dict[str, Any] | None, str, dict[str, Any]]:
         approval_id = f"ap-{uuid.uuid4().hex[:12]}"
         loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
@@ -467,7 +474,12 @@ class Executor:
             "app": "hub-executor",
             "task": {"id": call_id, "title": f"remote {action}"},
             "chat": sender_name,
-            "scopes": ["once"],
+            # C4.4 scopes. Only shell / file / screen offer `session` and
+            # `always`: they have a stable rule key. mode.set stays once-only
+            # — widening your own permissions is a person's decision each time.
+            "scopes": ["once"] if action == "mode.set" else ["once", "session", "always"],
+            "rule_key": decision.rule_key or "",
+            "rule_display": decision.rule_display or "",
             "timeout": int(self.cfg.approval_timeout_s),
             "device": self.cfg.device_name,
             "any_device": True,
@@ -475,19 +487,29 @@ class Executor:
         self.log.info("asking %s for approval: %s", sender_name, preview)
         await self._send({"type": "event", "id": call_id, "body": body})
 
+        approval: dict[str, Any] = {"scope": "once", "rule_key": decision.rule_key, "rule_display": decision.rule_display}
         try:
-            allowed, approver, status = await asyncio.wait_for(fut, timeout=self.cfg.approval_timeout_s)
+            allowed, approver, status, answered = await asyncio.wait_for(fut, timeout=self.cfg.approval_timeout_s)
+            approval.update(answered)
         except asyncio.TimeoutError:
             allowed, approver, status = False, None, "timeout"
         finally:
             self._approvals.pop(approval_id, None)
 
-        result_body: dict[str, Any] = {"stage": "approval_result", "approval_id": approval_id, "status": status}
+        result_body: dict[str, Any] = {
+            "stage": "approval_result",
+            "approval_id": approval_id,
+            "status": status,
+            "scope": approval.get("scope", "once"),
+        }
         if approver:
             result_body["by"] = approver
         await self._send({"type": "event", "id": call_id, "body": result_body})
-        self.log.info("approval %s -> %s%s", approval_id, status, f" by {approver}" if approver else "")
-        return allowed, approver, status
+        self.log.info(
+            "approval %s -> %s%s scope=%s", approval_id, status,
+            f" by {approver}" if approver else "", approval.get("scope", "once"),
+        )
+        return allowed, approver, status, approval
 
     async def _on_approve(self, call_id: str, sender_id: str, args: dict[str, Any]) -> None:
         approval_id = str(args.get("approval_id") or "")
@@ -496,7 +518,16 @@ class Executor:
         if fut is None or fut.done():
             await self._send(fail(call_id, "unknown_call", "no such pending approval"))
             return
-        fut.set_result((allow, {"id": sender_id}, "allowed" if allow else "denied"))
+        fut.set_result((
+            allow,
+            {"id": sender_id},
+            "allowed" if allow else "denied",
+            {
+                "scope": str(args.get("scope") or "once"),
+                "rule_key": str(args.get("rule_key") or ""),
+                "rule_display": str(args.get("rule_display") or ""),
+            },
+        ))
         await self._send(ok(call_id, {"approval_id": approval_id, "resolved": True}))
 
     async def _on_stop(self, call_id: str, sender_id: str, args: dict[str, Any]) -> None:
@@ -539,6 +570,7 @@ class Executor:
             "actions": list(self.cfg.actions),
             "mode": self.gate.current_mode(),
             "modes": list(policy.RUNTIME_MODES),
+            "allow_rules": self.gate.rules(),
         }
 
     async def _do_mode_set(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -549,6 +581,20 @@ class Executor:
         self.gate.set_mode(target)
         self.log.info("approval mode %s -> %s", previous, target)
         return {"mode": target, "previous": previous, "file": self.gate.mode_file}
+
+    async def _do_rules_list(self, args: dict[str, Any]) -> dict[str, Any]:
+        return {"rules": self.gate.rules(), "file": self.gate.allow_file}
+
+    async def _do_rules_remove(self, args: dict[str, Any]) -> dict[str, Any]:
+        key = str(args.get("key") or "").strip()
+        if not key:
+            raise ActionError("bad_frame", "rules.remove needs args.key")
+        self.gate.remove_rule(key)
+        return {"key": key, "removed": True}
+
+    async def _do_rules_clear(self, args: dict[str, Any]) -> dict[str, Any]:
+        self.gate.clear_rules()
+        return {"cleared": True}
 
     async def _do_shell(self, args: dict[str, Any]) -> dict[str, Any]:
         command = str(args.get("command") or "")

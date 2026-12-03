@@ -34,7 +34,10 @@ def ok(name: str) -> None:
     print(f"  ok  {name}")
 
 
-ACTIONS = ("info", "files", "file.get", "file.put", "shell", "screen", "notify", "mode.set")
+ACTIONS = (
+    "info", "files", "file.get", "file.put", "shell", "screen", "notify",
+    "mode.set", "rules.list", "rules.remove", "rules.clear",
+)
 
 
 def make_cfg(**overrides) -> hubkit.Config:
@@ -52,6 +55,9 @@ def make_cfg(**overrides) -> hubkit.Config:
             "file.put": "ask",
             "screen": "ask",
             "notify": "bypass",
+            "rules.list": "ask",
+            "rules.remove": "ask",
+            "rules.clear": "ask",
         },
     }
     pol.update(overrides.pop("policy", {}))
@@ -134,10 +140,10 @@ def main() -> int:
            "ask mode ignores grants")
 
     auto = policy.Gate(make_cfg(policy={"mode": "auto"}))
-    expect(auto, phone, "shell", {"command": "echo hi > out.txt"}, policy.BYPASS,
-           "auto mode runs non-destructive shell without a card")
-    expect(auto, phone, "file.put", {"path": "a.txt", "content": "x"}, policy.BYPASS,
-           "auto mode runs file.put without a card")
+    # Auto follows action policy for shell (ask in config.listen.json), but it
+    # frees configured bypasses; the red lines below still ask in every mode.
+    expect(auto, phone, "info", {}, policy.BYPASS,
+           "auto mode still honors explicit bypass actions")
     expect(auto, phone, "shell", {"command": "rm -rf /tmp/hubtest"}, policy.ASK,
            "auto mode still asks for destructive commands")
     expect(auto, phone, "shell", {"command": "shutdown /s"}, policy.ASK,
@@ -179,9 +185,9 @@ def main() -> int:
     # The shipped direct config really carries the grant window and the action.
     cfg = hubkit.load_config("config.listen.json")
     assert float(cfg.policy.get("approval_grant_s", 0)) == 600, "config.listen.json lacks approval_grant_s=600"
-    assert str(cfg.policy.get("mode", "")) == "smart", "config.listen.json should start in smart mode"
+    assert str(cfg.policy.get("mode", "")) == "auto", "config.listen.json should start in auto mode"
     assert "mode.set" in cfg.actions, "config.listen.json must expose mode.set"
-    ok("config.listen.json sets approval_grant_s=600, mode=smart, mode.set")
+    ok("config.listen.json sets approval_grant_s=600, mode=auto, mode.set")
 
     print(f"\nPASS - {len(passed)} checks")
     return 0

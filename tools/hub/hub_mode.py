@@ -3,7 +3,7 @@
 Modes (see policy.py):
   ask    every call asks, read-only included
   smart  read-only shell runs free; one approval covers that action 10 min
-  auto   everything except destructive commands runs free
+  auto   everything except destructive / money / file-write calls runs free
 
     python hub_mode.py                 # print the effective mode
     python hub_mode.py ask|smart|auto  # persist it; the running executor
@@ -15,6 +15,7 @@ card, because widening your own permissions must be a person's decision.
 
 from __future__ import annotations
 
+import json
 import sys
 
 import hubkit
@@ -27,9 +28,22 @@ def main(argv: list[str]) -> int:
     cfg = hubkit.load_config(CONFIG)
     gate = policy.Gate(cfg)
     current = gate.current_mode()
+    if len(argv) == 2 and argv[1] in ("rules", "rules.list"):
+        rules = gate.rules()
+        print(json.dumps(rules, ensure_ascii=False, indent=2, sort_keys=True) if rules else "{}")
+        return 0
+    if len(argv) == 3 and argv[1] in ("rules.remove", "rules.rm"):
+        gate.remove_rule(argv[2])
+        print(f"removed {argv[2]}")
+        return 0
+    if len(argv) == 2 and argv[1] in ("rules.clear", "rules.reset"):
+        gate.clear_rules()
+        print("cleared")
+        return 0
     if len(argv) < 2:
         print(current)
         print(f"modes: {', '.join(policy.RUNTIME_MODES)}  file: {gate.mode_file}")
+        print(f"allow rules: {len(gate.rules())}  file: {gate.allow_file}")
         return 0
     target = argv[1].strip().lower()
     try:

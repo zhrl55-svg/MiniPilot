@@ -53,6 +53,9 @@ class HubCallToolTest {
     @Test
     fun `desktop notification is offered`() {
         assertTrue("notify" in HubCallTool.ACTIONS)
+        assertTrue("rules.list" in HubCallTool.ACTIONS)
+        assertTrue("rules.remove" in HubCallTool.ACTIONS)
+        assertTrue("rules.clear" in HubCallTool.ACTIONS)
     }
 
     /**

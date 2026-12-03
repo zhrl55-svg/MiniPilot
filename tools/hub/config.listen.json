@@ -18,11 +18,14 @@
     "shell",
     "screen",
     "notify",
-    "mode.set"
+    "mode.set",
+    "rules.list",
+    "rules.remove",
+    "rules.clear"
   ],
   "policy": {
     "default": "ask",
-    "mode": "smart",
+    "mode": "auto",
     "allow_read_only_shell": true,
     "approval_grant_s": 600,
     "by_sender": {},
@@ -33,7 +36,10 @@
       "shell": "ask",
       "file.put": "ask",
       "screen": "ask",
-      "notify": "bypass"
+      "notify": "bypass",
+      "rules.list": "ask",
+      "rules.remove": "ask",
+      "rules.clear": "ask"
     }
   },
   "limits": {

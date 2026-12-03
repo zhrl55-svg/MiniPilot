@@ -23,7 +23,10 @@ object HubCallTool {
     const val PROVENANCE_PREFIX = "[来自 %s] "
 
     /** The actions the PC side implements (contract C3.1 / C3.2). */
-    val ACTIONS = listOf("info", "shell", "files", "file.get", "file.put", "screen", "mode.set", "notify")
+    val ACTIONS = listOf(
+        "info", "shell", "files", "file.get", "file.put", "screen", "mode.set",
+        "rules.list", "rules.remove", "rules.clear", "notify",
+    )
 
     fun definition(devices: List<String>): AgentToolDefinition = AgentToolDefinition(
         name = NAME,
@@ -57,7 +60,9 @@ object HubCallTool {
                 "object",
                 "The arguments of the action: shell → {command, cwd?, timeout_ms?}; files → {path?, depth?}; " +
                     "file.get → {path, offset?, length?}; file.put → {path, mime, data(base64)}; " +
-                    "screen → {display?}; info → {}; mode.set → {mode: ask|smart|auto}; " +
+                    "screen → {display?}; info → {} (includes mode and allow_rules); " +
+                    "mode.set → {mode: ask|smart|auto}; " +
+                    "rules.list / rules.remove / rules.clear → {} / {key} / {} (manage PC auto-approval); " +
                     "notify → {title?, body?, receipt?} — title/body optional, title defaults to \"minis\"; " +
                     "receipt is an optional machine-readable handover " +
                     "{re, status: working|done|blocked, summary, artifacts:[{path, sha256?, lines?}], needs:[…]} " +

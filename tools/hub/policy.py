@@ -7,6 +7,7 @@ grant the wrong thing to the wrong caller.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tempfile
@@ -27,6 +28,12 @@ DENY = "deny"
 #:           approval_grant_s; destructive commands still ask.
 #: - auto  : everything except destructive commands runs free.
 #:
+#: "Destructive" is the red line in every mode: shell commands that delete,
+#: format or shut down. Money-like intents (payment / transfer / checkout words
+#: in a shell command) also ask; an approval grant or an "always allow" rule
+#: never covers either. `file.put` keeps its existing action policy in auto
+#: mode (ask by default) so a remote write still needs a person.
+#:
 #: There is deliberately no runtime "trust everything" mode: full trust is a
 #: config decision (by_sender) a person edits on the PC, not something the
 #: remote caller can switch itself into.
@@ -38,8 +45,12 @@ RUNTIME_MODES = (MODE_ASK, MODE_SMART, MODE_AUTO)
 MODE_ZH = {
     MODE_ASK: "每一步都询问（只读命令也询问）",
     MODE_SMART: "只读命令直放，其余询问；允许一次管同类 10 分钟",
-    MODE_AUTO: "除删除/关机等销毁命令外全部直放",
+    MODE_AUTO: "除删除/关机、资金操作、文件写入外全部直放",
 }
+
+#: Actions that are safe to answer without a person (or are protocol replies).
+#: All other actions — including rules.* lookups from an untrusted device — ask.
+SAFE_AUTO_ACTIONS = {"info", "files", "file.get", "notify", "approve", "stop"}
 
 #: Actions whose risk a checker can actually judge from their text.
 RISK = {
@@ -85,11 +96,80 @@ def shell_is_destructive(command: str) -> bool:
     return bool(_DESTRUCTIVE.search(command or ""))
 
 
+#: A money action cannot be judged from a shell command's text alone, but the
+#: words are a strong enough signal that letting one through auto mode would be
+#: irresponsible. False positives cost one extra card.
+_MONEY = re.compile(
+    r"支付|付款|转账|下单|收款|余额|\bpay\b|\btransfer\b|\bcheckout\b|[¥￥]",
+    re.IGNORECASE,
+)
+
+#: Multiplexers whose subcommand changes what the family means. Mirrors
+#: ApprovalPolicy.commandFamily() on the phone.
+_MULTIPLEXERS = {
+    "pm", "am", "cmd", "svc", "settings", "git", "docker", "kubectl",
+    "npm", "pnpm", "yarn", "pip", "pip3", "gradle", "cargo", "go",
+    "systemctl", "service", "ssh",
+}
+
+
+def command_family(command: str) -> str | None:
+    """The family an "always allow" rule covers: first word (+ subcommand).
+
+    `adb -s SERIAL shell dumpsys x` and `adb shell dumpsys y` are the same
+    family; `git push` and `git status` are not. Flags and option values are
+    skipped, so a rule is stable under parameter changes. Lowercased and
+    capped so it is safe to persist and show on a card.
+    """
+    words = (command or "").split()
+    while words and re.match(r"^[A-Za-z_]\w*=.*$", words[0]):
+        words = words[1:]
+    if not words:
+        return None
+    head = words[0].replace("\\", "/").rsplit("/", 1)[-1]
+    rest = words[1:]
+    if head.lower() == "adb":
+        try:
+            shell_at = rest.index("shell")
+        except ValueError:
+            i = 0
+            while i < len(rest) and rest[i].startswith("-"):
+                i += 1 if rest[i].lower() in {"-d", "-e", "-a", "-t"} else 2
+            parts = ["adb"] + rest[i:i + 1]
+        else:
+            parts = ["adb", "shell"] + rest[shell_at + 1:shell_at + 2]
+    elif head.lower() in _MULTIPLEXERS:
+        parts = [head] + rest[:1]
+    else:
+        parts = [head]
+    parts = [p for p in parts if p and not p.startswith("-")]
+    return " ".join(parts).lower()[:80] or None
+
+
+def rule_key(action: str, args: dict[str, Any]) -> tuple[str, str] | None:
+    """(key, display) of the rule an "always allow" approval would write."""
+    if action == "shell":
+        family = command_family(str(args.get("command", "")))
+        return (f"shell:{family}", f"{family} *") if family else None
+    if action in ("file.put", "file.get"):
+        path = str(args.get("path", "")).strip().replace("\\", "/").rstrip("/")
+        if not path:
+            return None
+        folder = path.rsplit("/", 1)[0] if "/" in path else path
+        return (f"file:{folder}", f"{folder}/*")
+    if action == "screen":
+        return ("screen:capture", "screen capture")
+    return None
+
+
 @dataclass
 class Decision:
     mode: str
     risk: str
     reason: str
+    #: Rule key when the card should offer "always allow this kind".
+    rule_key: str | None = None
+    rule_display: str | None = None
 
     @property
     def allowed(self) -> bool:
@@ -144,6 +224,15 @@ class Gate:
             self.grant_s = 600.0
         self._grants: dict[tuple[str, str], float] = {}
 
+        #: Persistent "always allow this family" rules. Kept next to the mode
+        #: file so deleting `policy.allow_file` removes every rule the person
+        #: added through a card. Never covers the red lines below.
+        allow_file = str(policy.get("allow_file") or "allow.json")
+        if not os.path.isabs(allow_file):
+            base = os.path.dirname(cfg.journal) if cfg.journal else os.getcwd()
+            allow_file = os.path.join(base, allow_file)
+        self.allow_file = allow_file
+
         #: Approval mode. Kept in a tiny file next to the journal so the human
         #: can flip it from the PC (hub_mode.py) or through an approved
         #: mode.set call, and the executor picks it up without a restart.
@@ -193,14 +282,86 @@ class Gate:
         self._mode_state = None
         return mode
 
-    def note_approval(self, sender_id: str, action: str) -> None:
-        """A person allowed [action] for [sender]: trust it for grant_s."""
-        if self.grant_s > 0:
-            self._grants[(sender_id, action)] = time.monotonic() + self.grant_s
+    def note_approval(
+        self,
+        sender_id: str,
+        action: str,
+        scope: str = "once",
+        rule_key: str | None = None,
+        rule_display: str | None = None,
+    ) -> str:
+        """A person answered a card: remember whatever scope they chose.
 
-    def _grant_left(self, sender_id: str, action: str) -> float:
-        left = self._grants.get((sender_id, action), 0.0) - time.monotonic()
+        `once` still keeps the legacy short grant (one card per action in a
+        multi-step task) so adding these options does not make approvals more
+        frequent. `session` covers only the named rule for grant_s; `always`
+        writes a persistent rule next to the mode file. Both are per sender,
+        so a different device never inherits the trust.
+        """
+        scope = scope if scope in ("once", "session", "always") else "once"
+        if scope == "always" and rule_key:
+            self.add_rule(rule_key, rule_display or rule_key)
+        # A "once" approval keeps the legacy action-level grant: one card per
+        # action in a multi-step task. "session"/"always" are rule-scoped, so
+        # choosing a narrower-looking option never widens an unrelated call.
+        key = f"action:{action}" if scope == "once" else (rule_key or f"action:{action}")
+        if self.grant_s > 0:
+            self._grants[(sender_id, key)] = time.monotonic() + self.grant_s
+        return scope
+
+    def _grant_left(self, sender_id: str, key: str) -> float:
+        left = self._grants.get((sender_id, key), 0.0) - time.monotonic()
         return max(0.0, left)
+
+    # ------------------------------------------------------------------ rules
+    def rules(self) -> dict[str, str]:
+        """The persistent always-allow rules as {key: display}."""
+        try:
+            with open(self.allow_file, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(k): str(v) for k, v in data.items() if str(k)}
+
+    def add_rule(self, key: str, display: str) -> None:
+        rules = self.rules()
+        rules[key] = display
+        directory = os.path.dirname(self.allow_file) or "."
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".allow-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(rules, fh, ensure_ascii=False, indent=2, sort_keys=True)
+                fh.write("\n")
+            os.replace(tmp, self.allow_file)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+    def remove_rule(self, key: str) -> None:
+        rules = self.rules()
+        if key not in rules:
+            return
+        del rules[key]
+        directory = os.path.dirname(self.allow_file) or "."
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".allow-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(rules, fh, ensure_ascii=False, indent=2, sort_keys=True)
+                fh.write("\n")
+            os.replace(tmp, self.allow_file)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+    def clear_rules(self) -> None:
+        try:
+            os.remove(self.allow_file)
+        except OSError:
+            pass
 
     def _action_mode(self, action: str) -> tuple[str, str]:
         entry = self.per_action.get(action)
@@ -215,6 +376,9 @@ class Gate:
             return Decision(DENY, "n/a", f"{action!r} is not in this device's actions")
 
         risk = RISK.get(action, "high")
+        key = rule_key(action, args)
+        rule_id = key[0] if key else None
+        rule_display = key[1] if key else None
 
         # A mode change is meta: only a person may make it, never a grant, a
         # read-only shortcut or auto mode — otherwise the caller could widen
@@ -230,7 +394,7 @@ class Gate:
         # An explicitly trusted device skips everything below, including the
         # destructive check — that is what "trusted" means.
         if sender_id in self.by_sender:
-            return Decision(self.by_sender[sender_id], risk, f"trusted device {sender_id}")
+            return Decision(self.by_sender[sender_id], risk, f"trusted device {sender_id}", rule_id, rule_display)
 
         mode = self.current_mode()
         configured, source = self._action_mode(action)
@@ -239,27 +403,44 @@ class Gate:
         if configured == DENY:
             return Decision(DENY, risk, f"{source} for {action!r}")
 
+        red_line = None
+        command = str(args.get("command", ""))
         if action == "shell":
-            command = str(args.get("command", ""))
-            # No mode or grant covers destruction: it is exactly the class of
-            # call that must be looked at, every time.
+            # No mode, grant or rule covers destruction or a money action:
+            # these are exactly the calls that must be looked at, every time.
             if shell_is_destructive(command):
-                return Decision(ASK, "high", "destructive shell command")
+                red_line = "destructive shell command"
+            elif _MONEY.search(command):
+                red_line = "money action in shell command"
+        if red_line:
+            return Decision(ASK, "high", red_line)
+
+        # A rule the person added covers only its own family and its own sender;
+        # "always" needs no short-lived grant — the stored rule is the trust.
+        if rule_id and rule_id in self.rules():
+            return Decision(BYPASS, risk, f"always allowed {rule_display}", rule_id, rule_display)
 
         if mode == MODE_AUTO:
-            return Decision(BYPASS, risk, "auto mode: non-destructive calls run free")
+            # Auto frees everything except the red lines above: destructive /
+            # money shell calls always ask. Action-level policies remain a hard
+            # limit — an "auto" mode is not a config override.
+            return Decision(configured, risk, f"auto mode: {source} for {action!r}", rule_id, rule_display)
         if mode == MODE_SMART:
             if configured == BYPASS:
                 return Decision(BYPASS, risk, f"{source} for {action!r}")
+            if action == "rules.list" and self._grant_left(sender_id, f"action:{action}") <= 0:
+                return Decision(ASK, "medium", f"{source} for {action!r} (mode=smart)")
             if action == "shell" and self.read_only_bypass:
                 read_only, why = shell_is_read_only(command)
                 if read_only:
                     return Decision(BYPASS, "low", f"shell is read-only ({why})")
-            left = self._grant_left(sender_id, action)
+            left = self._grant_left(sender_id, f"action:{action}")
+            if left <= 0 and rule_id:
+                left = self._grant_left(sender_id, rule_id)
             if left > 0:
                 return Decision(BYPASS, risk, f"{action!r} was allowed {int(self.grant_s - left)}s ago")
 
-        return Decision(configured, risk, f"{source} for {action!r} (mode={mode})")
+        return Decision(configured, risk, f"{source} for {action!r} (mode={mode})", rule_id, rule_display)
 
 
 def path_is_inside(root: str, candidate: str) -> bool:

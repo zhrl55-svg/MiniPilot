@@ -391,19 +391,21 @@ object Hub {
             AppLogger.info(TAG, "approval for an unknown call $callId")
             return
         }
-        HubApprovals.present(body, call.sessionId, call.toolCallId) { approvalId, allow ->
-            sendApprove(call.target, approvalId, allow)
+        HubApprovals.present(body, call.sessionId, call.toolCallId) { answer ->
+            sendApprove(call.target, answer)
         }
     }
 
     /** C4.2 — `approve` is a call: it has an id, a timeout and a result. */
-    private fun sendApprove(target: String, approvalId: String, allow: Boolean) {
+    private fun sendApprove(target: String, answer: HubApprovals.Answer) {
         val ctx = appContext ?: return
         val id = nextCallId(ctx)
         val args = JSONObject()
-            .put("approval_id", approvalId)
-            .put("allow", allow)
-            .put("scope", "once")
+            .put("approval_id", answer.approvalId)
+            .put("allow", answer.allow)
+            .put("scope", answer.scope.wire)
+        answer.ruleKey?.let { args.put("rule_key", it) }
+        answer.ruleDisplay?.let { args.put("rule_display", it) }
         client?.send(HubFrames.call(id, target, "approve", args))
     }
 }

@@ -2,7 +2,9 @@ package com.openminis.app.hub
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -85,5 +87,30 @@ class HubApprovalsTest {
         assertFalse(HubApprovals.parseAllow(""))
         assertFalse(HubApprovals.parseAllow("not json"))
         assertFalse(HubApprovals.parseAllow("{\"results\":null}"))
+    }
+
+    @Test
+    fun `session and always scopes are carried back with the rule`() {
+        val session = HubApprovals.parseAnswer(
+            results(entry("answered", "10 分钟内允许这类")), "ap-1", "shell:git push", "git push *", true,
+        )
+        assertTrue(session.allow)
+        assertEquals(HubApprovals.Scope.SESSION, session.scope)
+        assertEquals("shell:git push", session.ruleKey)
+
+        val always = HubApprovals.parseAnswer(
+            results(entry("answered", "总是允许这类")), "ap-2", "shell:git push", "git push *", true,
+        )
+        assertEquals(HubApprovals.Scope.ALWAYS, always.scope)
+    }
+
+    @Test
+    fun `a lasting scope needs a rule key from the PC card`() {
+        val answer = HubApprovals.parseAnswer(
+            results(entry("answered", "总是允许这类")), "ap-3", null, null, false,
+        )
+        assertTrue(answer.allow)
+        assertEquals(HubApprovals.Scope.ONCE, answer.scope)
+        assertNull(answer.ruleKey)
     }
 }
