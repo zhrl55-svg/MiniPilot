@@ -5360,12 +5360,21 @@ fun ChatScreen(
                                         ToolCallPill(item.block, allToolBlocks = item.allToolBlocks, onOpenDetail = { viewModel.openToolDetail(it) })
                                     }
                                 }
-                            } else if (item.block.toolName == com.openminis.app.hub.HubCallTool.NAME) {
+                            } else if (item.block.toolName == com.openminis.app.hub.HubCallTool.NAME ||
+                                item.block.toolName in com.openminis.app.agent.guard.GuardTool.ASKING_TOOL_NAMES
+                            ) {
                                 // [T-minis-hub] A cross-device call. While the
                                 // other device is waiting for an approval this
                                 // block shows that card; otherwise it stays the
                                 // ordinary pill (the card is only rendered
                                 // when a live ask exists — see HubApprovalBlock).
+                                //
+                                // [T-guard-auto-approve] Guard's safety card is
+                                // born mid-call too — attached to the tool block
+                                // that triggered it, not to a `user_ask` tool in
+                                // the transcript. Without this branch the card
+                                // exists in UserAskCenter but the person sees
+                                // only a "running" pill until it times out.
                                 CompositionLocalProvider(LocalChatToggleAnchor provides toggleAnchor) {
                                     HubApprovalBlock(item.block) {
                                         ToolCallPill(item.block, allToolBlocks = item.allToolBlocks, onOpenDetail = { viewModel.openToolDetail(it) })

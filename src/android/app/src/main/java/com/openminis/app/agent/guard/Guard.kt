@@ -36,6 +36,15 @@ import java.util.UUID
  * never asked: they get `decision=denied` in the audit and the call proceeds,
  * so a scheduled task can never block on a card nobody is there to answer.
  */
+object GuardTool {
+    /**
+     * Tool blocks that can own a Guard confirmation card. Keep in sync with
+     * [Guard.scannedText]; ChatScreen uses this to render a live ask on the
+     * triggering block instead of leaving a spinner with no card.
+     */
+    val ASKING_TOOL_NAMES = setOf("shell_execute", "file_write", "file_edit", "browser_use")
+}
+
 object Guard {
     private const val TAG = "Guard"
 
