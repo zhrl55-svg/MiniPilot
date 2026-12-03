@@ -474,10 +474,11 @@ class Executor:
             "app": "hub-executor",
             "task": {"id": call_id, "title": f"remote {action}"},
             "chat": sender_name,
-            # C4.4 scopes. Only shell / file / screen offer `session` and
-            # `always`: they have a stable rule key. mode.set stays once-only
-            # — widening your own permissions is a person's decision each time.
-            "scopes": ["once"] if action == "mode.set" else ["once", "session", "always"],
+            # C4.4 scopes. Every card offers "always allow this kind" — the
+            # phone shows it whenever a rule key is present. mode.set has no
+            # `session` scope: "allow once" must stay once for a permission
+            # change; only an explicit persistent rule (or by_sender) frees it.
+            "scopes": ["once", "always"] if action == "mode.set" else ["once", "session", "always"],
             "rule_key": decision.rule_key or "",
             "rule_display": decision.rule_display or "",
             "timeout": int(self.cfg.approval_timeout_s),

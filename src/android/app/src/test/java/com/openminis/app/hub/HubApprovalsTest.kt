@@ -91,15 +91,16 @@ class HubApprovalsTest {
 
     @Test
     fun `session and always scopes are carried back with the rule`() {
+        val both = setOf(HubApprovals.Scope.SESSION, HubApprovals.Scope.ALWAYS)
         val session = HubApprovals.parseAnswer(
-            results(entry("answered", "10 分钟内允许这类")), "ap-1", "shell:git push", "git push *", true,
+            results(entry("answered", "10 分钟内允许这类")), "ap-1", "shell:git push", "git push *", both,
         )
         assertTrue(session.allow)
         assertEquals(HubApprovals.Scope.SESSION, session.scope)
         assertEquals("shell:git push", session.ruleKey)
 
         val always = HubApprovals.parseAnswer(
-            results(entry("answered", "总是允许这类")), "ap-2", "shell:git push", "git push *", true,
+            results(entry("answered", "总是允许这类")), "ap-2", "shell:git push", "git push *", both,
         )
         assertEquals(HubApprovals.Scope.ALWAYS, always.scope)
     }
@@ -107,7 +108,64 @@ class HubApprovalsTest {
     @Test
     fun `a lasting scope needs a rule key from the PC card`() {
         val answer = HubApprovals.parseAnswer(
-            results(entry("answered", "总是允许这类")), "ap-3", null, null, false,
+            results(entry("answered", "总是允许这类")), "ap-3", null, null, emptySet(),
+        )
+        assertTrue(answer.allow)
+        assertEquals(HubApprovals.Scope.ONCE, answer.scope)
+        assertNull(answer.ruleKey)
+    }
+
+    /**
+     * The regression behind the "只有允许一次和拒绝" complaint: a shell card is
+     * labelled high risk as a whole, and the card used to treat that as "no
+     * lasting rule". The PC already withholds `rule_key` for the red lines,
+     * so risk must not be a second gate.
+     */
+    @Test
+    fun `a high risk card still offers always when the PC sent a rule`() {
+        val card = JSONObject()
+            .put("risk", "high")
+            .put("scopes", JSONArray(listOf("once", "session", "always")))
+            .put("rule_key", "shell:git")
+            .put("rule_display", "git *")
+        val offers = HubApprovals.offers(card)
+        assertTrue(offers.session)
+        assertTrue(offers.always)
+        assertEquals("git *", offers.ruleDisplay)
+    }
+
+    @Test
+    fun `a red line card without a rule key offers no lasting option`() {
+        val card = JSONObject()
+            .put("risk", "high")
+            .put("scopes", JSONArray(listOf("once", "always")))
+            .put("rule_key", "")
+            .put("rule_display", "")
+        val offers = HubApprovals.offers(card)
+        assertFalse(offers.always)
+        assertFalse(offers.session)
+        assertEquals(emptySet<HubApprovals.Scope>(), offers.scopes)
+    }
+
+    /** mode.set offers a persistent rule but never the 10-minute session one. */
+    @Test
+    fun `mode set offers always but not session`() {
+        val card = JSONObject()
+            .put("scopes", JSONArray(listOf("once", "always")))
+            .put("rule_key", "mode:set")
+            .put("rule_display", "切换审批模式")
+        val offers = HubApprovals.offers(card)
+        assertTrue(offers.always)
+        assertFalse(offers.session)
+        assertEquals(setOf(HubApprovals.Scope.ALWAYS), offers.scopes)
+    }
+
+    /** A scope the card did not offer collapses to allow-once. */
+    @Test
+    fun `an unoffered session label collapses to once`() {
+        val answer = HubApprovals.parseAnswer(
+            results(entry("answered", "10 分钟内允许这类")), "ap-4", "mode:set", "切换审批模式",
+            setOf(HubApprovals.Scope.ALWAYS),
         )
         assertTrue(answer.allow)
         assertEquals(HubApprovals.Scope.ONCE, answer.scope)

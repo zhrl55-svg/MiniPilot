@@ -163,6 +163,41 @@ def main() -> int:
     expect(denied_mode, phone, "mode.set", {"mode": "auto"}, policy.DENY,
            "a denied device cannot set the mode")
 
+    # Every action that can raise a card carries a rule key, so every card can
+    # offer "always allow this kind". A card without one has to hide the
+    # option — that was the bug behind the "只有允许一次和拒绝" report.
+    for action, args in (
+        ("shell", {"command": "echo hi > out.txt"}),
+        ("file.put", {"path": "a.txt", "content": "x"}),
+        ("file.get", {"path": "a.txt"}),
+        ("screen", {}),
+        ("notify", {"text": "hi"}),
+        ("info", {}),
+        ("files", {}),
+        ("rules.list", {}),
+        ("rules.remove", {"key": "shell:rm"}),
+        ("rules.clear", {}),
+        ("mode.set", {"mode": "ask"}),
+    ):
+        assert policy.rule_key(action, args) is not None, f"{action} card has no rule key"
+    ok("every card action has a stable rule key")
+
+    # An explicit persistent rule is what frees a repeated mode change or a
+    # shell family; a once/session grant still never covers mode.set, and no
+    # rule at all covers a destructive command.
+    allow_path = os.path.join(tempfile.mkdtemp(prefix="hub-allow-"), "allow.json")
+    ruled = policy.Gate(make_cfg(policy={"allow_file": allow_path}))
+    ruled.add_rule("mode:set", "切换审批模式")
+    expect(ruled, phone, "mode.set", {"mode": "auto"}, policy.BYPASS,
+           "an always rule covers mode.set")
+    ruled.add_rule("shell:git commit", "git commit *")
+    expect(ruled, phone, "shell", {"command": "git commit -m x > out.txt"}, policy.BYPASS,
+           "an always rule covers its own family")
+    ruled.add_rule("shell:rm", "rm *")
+    expect(ruled, phone, "shell", {"command": "rm -rf /tmp/hubtest"}, policy.ASK,
+           "an always rule never covers a destructive command")
+    ok("always rules free their family but never the red lines")
+
     # The mode is persisted and hot-read, like Claude Code's shift+tab.
     path = mode_file()
     first = policy.Gate(make_cfg(policy={"mode": "smart", "mode_file": path}))

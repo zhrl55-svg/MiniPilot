@@ -45,6 +45,11 @@ object HubApprovals {
         ONCE("once"),
         SESSION("session"),
         ALWAYS("always"),
+        ;
+
+        companion object {
+            fun parse(raw: String): Scope? = entries.firstOrNull { it.wire == raw }
+        }
     }
 
     data class Answer(
@@ -75,19 +80,15 @@ object HubApprovals {
         val preview = card.optString("preview_zh").ifBlank { card.optString("preview") }
         val device = card.optString("device").ifBlank { "远程设备" }
         val risk = if (card.optString("risk") == "high") UserAskRisk.HIGH else UserAskRisk.MEDIUM
-        val scopes = card.optJSONArray("scopes")
-        val offered = (0 until (scopes?.length() ?: 0)).map { scopes!!.optString(it) }.toSet()
-        val ruleKey = card.optString("rule_key").ifBlank { null }
-        val ruleDisplay = card.optString("rule_display").ifBlank { null }
-        // Never offer a lasting rule for an action whose key the PC did not
-        // send (mode.set), or when the answer could cover a red line.
-        val canRemember = ruleKey != null && ruleDisplay != null &&
-            offered.contains(Scope.ALWAYS.wire) && risk != UserAskRisk.HIGH
+        val offers = offers(card)
+        val canRemember = offers.always || offers.session
 
         val options = buildList {
             add(UserAskOption(LABEL_ONCE, "只执行这一次"))
-            if (canRemember) {
+            if (offers.session) {
                 add(UserAskOption(LABEL_SESSION, "同类操作 10 分钟内不再询问"))
+            }
+            if (offers.always) {
                 add(UserAskOption(LABEL_ALWAYS, "总是允许这类，可在 PC 上撤销"))
             }
             add(UserAskOption(LABEL_DENY, "不执行"))
@@ -99,7 +100,7 @@ object HubApprovals {
             options = options,
             impact = buildString {
                 append("这个动作会在 $device 上真实执行")
-                if (canRemember) append("\n规则：").append(ruleDisplay)
+                if (canRemember) append("\n规则：").append(offers.ruleDisplay)
             },
             risk = risk,
         )
@@ -118,13 +119,52 @@ object HubApprovals {
 
         scope.launch {
             val result = UserAskCenter.wait(ask.requestId)
-            val answer = parseAnswer(result, approvalId, ruleKey, ruleDisplay, canRemember)
+            val answer = parseAnswer(result, approvalId, offers.ruleKey, offers.ruleDisplay, offers.scopes)
             AppLogger.info(
                 TAG,
                 "approval $approvalId answered allow=${answer.allow} scope=${answer.scope.wire}",
             )
             onAnswer(answer)
         }
+    }
+
+    /**
+     * Which lasting options a card may show, and the rule they would write.
+     *
+     * The PC is the authority: it sends `scopes` for the actions a person may
+     * remember, and a `rule_key` only when the rule is safe to store (never
+     * for a destructive or money command). The card's `risk` field is a
+     * display badge, not a second gate — `shell` is labelled "high" as a
+     * whole, and treating that as "no lasting rule" hid the option on every
+     * remote shell card.
+     */
+    internal data class Offers(
+        val session: Boolean,
+        val always: Boolean,
+        val ruleKey: String?,
+        val ruleDisplay: String?,
+    ) {
+        val scopes: Set<Scope>
+            get() = buildSet {
+                if (session) add(Scope.SESSION)
+                if (always) add(Scope.ALWAYS)
+            }
+    }
+
+    internal fun offers(card: JSONObject): Offers {
+        val arr = card.optJSONArray("scopes")
+        val scopes = (0 until (arr?.length() ?: 0))
+            .mapNotNull { Scope.parse(arr!!.optString(it)) }
+            .toSet()
+        val ruleKey = card.optString("rule_key").ifBlank { null }
+        val ruleDisplay = card.optString("rule_display").ifBlank { null }
+        val rememberable = ruleKey != null && ruleDisplay != null
+        return Offers(
+            session = rememberable && Scope.SESSION in scopes,
+            always = rememberable && Scope.ALWAYS in scopes,
+            ruleKey = ruleKey,
+            ruleDisplay = ruleDisplay,
+        )
     }
 
     /** The card's chosen label, or null when there was no clear selection. */
@@ -148,22 +188,26 @@ object HubApprovals {
         return allowLabel
     }
 
-    /** Fail-closed answer: only an explicit allow label can become allow=true. */
+    /**
+     * Fail-closed answer: only an explicit allow label can become allow=true.
+     * A lasting scope is honoured only when the card actually offered it;
+     * anything else collapses to "allow once".
+     */
     internal fun parseAnswer(
         resultJson: String,
         approvalId: String,
         ruleKey: String?,
         ruleDisplay: String?,
-        canRemember: Boolean,
+        allowedScopes: Set<Scope>,
     ): Answer {
         val label = chosenLabel(resultJson)
         if (label == LABEL_DENY || label == null) return Answer(approvalId, allow = false)
-        if (!canRemember) return Answer(approvalId, allow = true)
         val scope = when (label) {
-            LABEL_ALWAYS -> Scope.ALWAYS
-            LABEL_SESSION -> Scope.SESSION
+            LABEL_ALWAYS -> if (Scope.ALWAYS in allowedScopes) Scope.ALWAYS else Scope.ONCE
+            LABEL_SESSION -> if (Scope.SESSION in allowedScopes) Scope.SESSION else Scope.ONCE
             else -> Scope.ONCE
         }
+        if (scope == Scope.ONCE) return Answer(approvalId, allow = true)
         return Answer(approvalId, allow = true, scope = scope, ruleKey = ruleKey, ruleDisplay = ruleDisplay)
     }
 
@@ -175,5 +219,5 @@ object HubApprovals {
     // internal, not private: this is the one place where "允许一次" can turn
     // into allow=false, and it already did twice. HubApprovalsTest pins it.
     internal fun parseAllow(resultJson: String): Boolean =
-        parseAnswer(resultJson, "", null, null, canRemember = false).allow
+        parseAnswer(resultJson, "", null, null, emptySet()).allow
 }

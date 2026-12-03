@@ -171,8 +171,10 @@ notify   {title, body}                         → {}
 
 ```
 {approval_id, preview, preview_zh, risk, reason, app, task:{id,title}, chat,
- scopes:["once","schedule"?], timeout, device, any_device:true}
+ scopes:["once","session"?,"always"?], rule_key, rule_display, timeout, device, any_device:true}
 ```
+
+`scopes` 是执行侧允许的应答范围；`rule_key`/`rule_display` 是「总是允许这类」会写入的规则（PC 的 `allow.json`，可按设备撤销）。`mode.set` 给 `["once","always"]`，不给 `session`：一次授权不能顺带覆盖十分钟内的下一次权限变更。
 
 `timeout` 为手机显示秒数（上游取 **600**）。`any_device:true` 表示**账户内任意设备都可应答，首个应答者决定结果**。
 
@@ -180,7 +182,7 @@ notify   {title, body}                         → {}
 
 - 默认 `any_device:true`（上游行为），**任何设备的人**都能批。
 - 但 `approval_result` 必须带 `by:{id,name}` 并**落审计**（C9）。谁批的必须可查，否则审计链断。
-- **例外**：L2 盲操作与 `shell` 的写操作，`scopes` 只给 `once`，不给 `schedule`；且**不允许 agent 自批**（T4）——人的点击才算。
+- **例外**：`mode.set` 只给 `once` / `always`；删除、资金类 shell 的红线判定**不带 `rule_key`**，卡片因此没有「总是允许这类」——任何持久规则都不覆盖红线。且**不允许 agent 自批**（T4）——人的点击才算。
 
 **C4.6 审批等待的位置**：必须发生在 **WS 帧层**，绝不能落在 offload 调用栈里。原因见 C10.2。
 

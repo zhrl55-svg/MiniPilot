@@ -146,6 +146,25 @@ def command_family(command: str) -> str | None:
     return " ".join(parts).lower()[:80] or None
 
 
+#: Actions with one fixed identity: the whole action is the family, because
+#: it either takes no arguments or all of its arguments are the same kind of
+#: decision. Every action that can raise a card must appear here or in
+#: rule_key()'s per-argument cases — a card with no rule key would have to
+#: hide its "always allow" option, which is exactly the bug this table fixes.
+_FIXED_RULES: dict[str, tuple[str, str]] = {
+    "info": ("tool:info", "查看设备信息"),
+    "files": ("tool:files", "浏览目录"),
+    "notify": ("tool:notify", "发送通知"),
+    "screen": ("screen:capture", "screen capture"),
+    # A person may still decide to stop being asked about switching the
+    # approval mode; the card offers it, the stored rule is per sender.
+    "mode.set": ("mode:set", "切换审批模式"),
+    "rules.list": ("rules:list", "查看免审批规则"),
+    "rules.remove": ("rules:remove", "删除免审批规则"),
+    "rules.clear": ("rules:clear", "清空免审批规则"),
+}
+
+
 def rule_key(action: str, args: dict[str, Any]) -> tuple[str, str] | None:
     """(key, display) of the rule an "always allow" approval would write."""
     if action == "shell":
@@ -157,9 +176,7 @@ def rule_key(action: str, args: dict[str, Any]) -> tuple[str, str] | None:
             return None
         folder = path.rsplit("/", 1)[0] if "/" in path else path
         return (f"file:{folder}", f"{folder}/*")
-    if action == "screen":
-        return ("screen:capture", "screen capture")
-    return None
+    return _FIXED_RULES.get(action)
 
 
 @dataclass
@@ -380,16 +397,19 @@ class Gate:
         rule_id = key[0] if key else None
         rule_display = key[1] if key else None
 
-        # A mode change is meta: only a person may make it, never a grant, a
-        # read-only shortcut or auto mode — otherwise the caller could widen
-        # its own permissions. by_sender still decides for a known device.
+        # A mode change is meta: a grant never carries it — otherwise the
+        # caller could widen its own permissions with one "allow once". Only a
+        # person's explicit persistent rule (the card's "always allow this
+        # kind") or by_sender decides without a card.
         if action == "mode.set":
             explicit = self.by_sender.get(sender_id)
             if explicit == DENY:
                 return Decision(DENY, "high", f"trusted device {sender_id} denies mode changes")
             if explicit == BYPASS:
-                return Decision(BYPASS, "high", f"trusted device {sender_id}")
-            return Decision(ASK, "high", "approval mode is changed by a person, never by grant")
+                return Decision(BYPASS, "high", f"trusted device {sender_id}", rule_id, rule_display)
+            if rule_id and rule_id in self.rules():
+                return Decision(BYPASS, "high", f"always allowed {rule_display}", rule_id, rule_display)
+            return Decision(ASK, "high", "approval mode is changed by a person, never by a grant", rule_id, rule_display)
 
         # An explicitly trusted device skips everything below, including the
         # destructive check — that is what "trusted" means.

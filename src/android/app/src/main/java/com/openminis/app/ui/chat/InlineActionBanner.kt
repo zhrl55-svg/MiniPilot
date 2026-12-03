@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,6 +53,7 @@ data class InlineBannerAction(
     val destructive: Boolean = false,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InlineActionBanner(
     icon: ImageVector,
@@ -221,17 +224,20 @@ fun InlineActionBanner(
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
-                Row(
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
+                // [T-banner-four-actions] 审批卡有四个选项（允许一次 / 10 分钟 /
+                // 总是允许 / 拒绝）。原来的单行 Row 会把最后一个按钮挤出卡片，
+                // 「拒绝」直接看不见 —— FlowRow 让按钮换行，顺序与选项一致。
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    actions.forEachIndexed { index, action ->
-                        if (index > 0) Spacer(Modifier.size(6.dp))
+                    actions.forEach { action ->
                         if (action.primary) {
                             Button(
                                 onClick = action.onClick,
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (action.destructive) {
                                         MaterialTheme.colorScheme.error
@@ -245,12 +251,17 @@ fun InlineActionBanner(
                                     },
                                 ),
                             ) {
-                                Text(action.label, fontWeight = FontWeight.SemiBold)
+                                Text(action.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         } else {
-                            TextButton(onClick = action.onClick) {
+                            TextButton(
+                                onClick = action.onClick,
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                            ) {
                                 Text(
                                     action.label,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
                                     color = if (action.destructive) {
                                         MaterialTheme.colorScheme.error
                                     } else {
