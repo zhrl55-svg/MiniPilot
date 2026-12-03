@@ -994,18 +994,27 @@ object DebugMethodRegistry {
         ),
         MethodSpec(
             name = "agent.guard.setEnforce",
-            description = "[T-guard] Turn high-risk confirmation on/off. Default false: audit only, nothing is blocked.",
+            description = "[T-guard] Kill switch for high-risk confirmation. Default true: the approval mode decides what asks.",
             params = listOf(
-                ParamSpec("value", "bool", required = true, description = "true = ask before EXTERNAL and above."),
+                ParamSpec("value", "bool", required = true, description = "false = audit only, nothing is ever blocked."),
             ),
             returns = "{enforce:bool}",
-            example = ex("value" to false),
+            example = ex("value" to true),
+        ),
+        MethodSpec(
+            name = "agent.guard.setMode",
+            description = "[T-guard-auto-approve] Approval mode: ask = every call asks; smart = read-only runs free; auto = only money, irreversible and sensitive calls ask.",
+            params = listOf(
+                ParamSpec("mode", "string", required = true, description = "ask | smart | auto"),
+            ),
+            returns = "{mode}",
+            example = ex("mode" to "auto"),
         ),
         MethodSpec(
             name = "agent.guard.status",
-            description = "[T-guard] Enforcement switch, on-disk paths for the audit log and skill store, and current sizes.",
+            description = "[T-guard] Kill switch, approval mode, always-allow rule count, on-disk paths for the audit log and skill store, and current sizes.",
             params = emptyList(),
-            returns = "{enforce, auditPath, skillsPath, auditLines, skillCount}",
+            returns = "{enforce, mode, allowRules, auditPath, skillsPath, auditLines, skillCount}",
             example = JSONObject(),
         ),
 

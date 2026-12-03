@@ -19,18 +19,22 @@ import java.util.UUID
 /**
  * Risk classification, audit and optional confirmation for tool calls.
  *
- * The audit line is written for every classified call. Confirmation is
- * OPT-IN: [enforceEnabled] reads `guard_enforce` from the `agent_settings`
- * preferences and defaults to **false**, so by default this object only
- * observes — every existing workflow (scheduled tasks, sub agents, headless
- * runs) behaves exactly as before.
+ * The audit line is written for every classified call. Enforcement is ON by
+ * default (`guard_enforce`, [ENFORCE_KEY]); what actually needs a card is
+ * decided by [ApprovalPolicy.mode] —
  *
- * When enforcement is on, a call at or above [RiskLevel.EXTERNAL] asks through
- * [UserAskCenter] — the same card stack `user_ask` and hub approvals use. A
- * denial or a timeout turns the call into a failure result instead of running
- * it. Runs with no UI behind them (helper / scheduled / headless) are never
- * asked: they get `decision=denied` in the audit and the call proceeds, so a
- * scheduled task can never block on a card nobody is there to answer.
+ * - `ask`   every call asks;
+ * - `smart` read-only calls run free;
+ * - `auto`  everything runs free except money, irreversible actions and
+ *           sensitive data (the default).
+ *
+ * A call the policy frees runs and is audited (`auto_allowed` / an
+ * `always_granted` / `session_granted` rule). A call it asks about goes
+ * through [UserAskCenter] — the same card stack `user_ask` and hub approvals
+ * use. A denial or a timeout turns the call into a failure result instead of
+ * running it. Runs with no UI behind them (helper / scheduled / headless) are
+ * never asked: they get `decision=denied` in the audit and the call proceeds,
+ * so a scheduled task can never block on a card nobody is there to answer.
  */
 object Guard {
     private const val TAG = "Guard"
@@ -38,8 +42,17 @@ object Guard {
     /** Same SharedPreferences file as the other agent tool switches. */
     const val PREFS = "agent_settings"
 
-    /** Read by [enforceEnabled]; absent means false. */
+    /** Read by [enforceEnabled]; absent means true (enforcement on). */
     const val ENFORCE_KEY = "guard_enforce"
+
+    /** Card labels. Kept as literals like the rest of this card's copy. */
+    private const val LABEL_ONCE = "允许一次"
+    private const val LABEL_SESSION = "10 分钟内允许这类"
+    private const val LABEL_ALWAYS = "总是允许这类"
+    private const val LABEL_DENY = "拒绝"
+
+    /** Decisions that let the call run. */
+    private val APPROVING = setOf("asked_approved", "always_granted", "session_granted")
 
     private const val MAX_EVIDENCE = 200
 
@@ -274,21 +287,92 @@ object Guard {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** Default false: audit only, nothing is ever blocked. */
+    /** Default true: the running mode decides what asks; this is the kill switch. */
     fun enforceEnabled(context: Context): Boolean =
-        runCatching { prefs(context).getBoolean(ENFORCE_KEY, false) }.getOrDefault(false)
+        runCatching { prefs(context).getBoolean(ENFORCE_KEY, true) }.getOrDefault(true)
 
     fun setEnforce(context: Context, value: Boolean): Boolean {
         runCatching { prefs(context).edit().putBoolean(ENFORCE_KEY, value).apply() }
         return value
     }
 
-    // ── Confirmation card ───────────────────────────────────────────────────
+    // ── Policy precheck ─────────────────────────────────────────────────────
+
+    /** What [precheck] decided for one call. */
+    data class Precheck(
+        val outcome: ApprovalPolicy.Outcome,
+        /** Audit decision when the call runs free; empty when a card must ask. */
+        val decision: String,
+        val ruleKey: String?,
+        val ruleDisplay: String?,
+    )
+
+    /** Best effort at "this call only observes", for [ApprovalPolicy.Mode.SMART]. */
+    fun readOnlyCall(toolName: String, argsJson: String, verdict: RiskVerdict): Boolean {
+        if (verdict.level.atLeast(RiskLevel.EXTERNAL)) return false
+        return when (toolName) {
+            "shell_execute" -> ApprovalPolicy.isReadOnlyShell(
+                runCatching { JSONObject(argsJson).optString("command", "") }.getOrDefault(""),
+            )
+            "file_write", "file_edit", "browser_use" -> false
+            else -> verdict.level == RiskLevel.NONE
+        }
+    }
 
     /**
-     * Show a confirmation card for [verdict] and wait. Returns the audit
-     * decision string; the caller records it and, unless it is
-     * `asked_approved`, turns the call into a failure.
+     * Apply [ApprovalPolicy] to one call. Returns the decision to audit; an
+     * outcome of [ApprovalPolicy.Outcome.ASK] means the caller must show the
+     * card. [Precheck.ruleKey] / [Precheck.ruleDisplay] are the family the
+     * card's "always allow" option would add, null when the tool has none.
+     *
+     * A persisted rule or a session grant that matched has its hit count
+     * bumped here, before the call runs.
+     */
+    fun precheck(context: Context, toolName: String, argsJson: String, verdict: RiskVerdict): Precheck {
+        val key = ApprovalPolicy.ruleKey(toolName, argsJson)
+        val ruleKey = key?.first
+        val hasRule = ruleKey != null && ApprovalPolicy.rule(context, ruleKey) != null
+        val session = ruleKey != null && ApprovalPolicy.sessionAllowed(ruleKey)
+        val outcome = ApprovalPolicy.plan(
+            mode = ApprovalPolicy.mode(context),
+            level = verdict.level,
+            readOnly = readOnlyCall(toolName, argsJson, verdict),
+            hasRule = hasRule,
+            sessionAllowed = session,
+        )
+        val decision = when (outcome) {
+            ApprovalPolicy.Outcome.AUTO_ALLOWED -> "auto_allowed"
+            ApprovalPolicy.Outcome.ALWAYS_RULE -> "always_granted"
+            ApprovalPolicy.Outcome.SESSION_GRANT -> "session_granted"
+            ApprovalPolicy.Outcome.ASK -> ""
+        }
+        if (ruleKey != null && (outcome == ApprovalPolicy.Outcome.ALWAYS_RULE || outcome == ApprovalPolicy.Outcome.SESSION_GRANT)) {
+            if (outcome == ApprovalPolicy.Outcome.ALWAYS_RULE) ApprovalPolicy.recordUse(context, ruleKey)
+            AppLogger.info(TAG, "[guard] $decision rule=$ruleKey")
+        }
+        return Precheck(outcome, decision, ruleKey, key?.second)
+    }
+
+    // ── Confirmation card ───────────────────────────────────────────────────
+
+    /** What the person picked on the card beyond approve/deny. */
+    enum class GrantKind { NONE, SESSION, ALWAYS }
+
+    data class ApprovalResult(
+        val decision: String,
+        val approved: Boolean,
+        val grantKind: GrantKind = GrantKind.NONE,
+        val grantKey: String? = null,
+        val grantDisplay: String? = null,
+    )
+
+    /**
+     * Show a confirmation card for [verdict] and wait.
+     *
+     * The card offers "allow once", and — for calls a rule may cover — "allow
+     * this kind for 10 minutes" and "always allow this kind". Money,
+     * irreversible and sensitive calls get approve/deny only: no rule may
+     * ever cover them.
      *
      * The card uses the user_ask machinery with `ownedByToolCall = false`
      * (like [com.openminis.app.hub.HubApprovals]): the approval is not the
@@ -299,16 +383,31 @@ object Guard {
         verdict: RiskVerdict,
         sessionId: String,
         toolCallId: String,
-    ): String {
+        ruleKey: String? = null,
+        ruleDisplay: String? = null,
+    ): ApprovalResult {
+        val offerGrants = ruleKey != null && ruleDisplay != null &&
+            verdict.level != RiskLevel.MONEY &&
+            verdict.level != RiskLevel.IRREVERSIBLE &&
+            verdict.level != RiskLevel.SENSITIVE
+        val options = buildList {
+            add(UserAskOption(LABEL_ONCE, "只执行这一次"))
+            if (offerGrants) {
+                add(UserAskOption(LABEL_SESSION, "同类操作 10 分钟内不再询问"))
+                add(UserAskOption(LABEL_ALWAYS, "写入自动批准规则，可在设置里撤销"))
+            }
+            add(UserAskOption(LABEL_DENY, "不执行"))
+        }
+        val impact = buildString {
+            append(verdict.evidence.take(MAX_EVIDENCE))
+            if (offerGrants) append("\n规则：").append(ruleDisplay)
+        }.take(MAX_EVIDENCE + 80)
         val question = UserAskQuestion(
             type = UserAskQuestionType.OPTIONS,
             question = "即将执行高风险操作：${verdict.rule}",
             header = "安全确认 · ${levelLabel(verdict.level)}",
-            options = listOf(
-                UserAskOption("允许一次", "只执行这一次"),
-                UserAskOption("拒绝", "不执行"),
-            ),
-            impact = verdict.evidence.take(MAX_EVIDENCE),
+            options = options,
+            impact = impact,
             risk = if (verdict.level.atLeast(RiskLevel.IRREVERSIBLE)) UserAskRisk.HIGH else UserAskRisk.MEDIUM,
         )
         val ask = PendingAsk.create(
@@ -328,24 +427,68 @@ object Guard {
                 "risk=${verdict.level.name} rule=${verdict.rule}",
         )
         val result = UserAskCenter.wait(ask.requestId)
-        return decisionFrom(result)
+        return approvalFrom(result, ruleKey, ruleDisplay, offerGrants)
     }
 
-    /** Map the card's result JSON to an audit decision. Anything unreadable is a denial. */
-    internal fun decisionFrom(resultJson: String?): String {
-        val entry = UserAskResolver.parseResults(resultJson).firstOrNull() ?: return "asked_denied"
-        return when (entry.status) {
-            UserAskResultStatus.TIMEOUT -> "asked_timeout"
-            // The card is an options question today; APPROVED covers a future
-            // confirm-style rendering of the same ask.
-            UserAskResultStatus.APPROVED -> "asked_approved"
-            UserAskResultStatus.ANSWERED, UserAskResultStatus.OTHER, UserAskResultStatus.DELEGATED -> {
-                val answer = entry.answer.joinToString(" ")
-                if (answer.contains("允许")) "asked_approved" else "asked_denied"
+    /** Persist / activate the grant the person chose (no-op for approve-once). */
+    fun applyGrant(context: Context, result: ApprovalResult) {
+        if (!result.approved) return
+        val key = result.grantKey ?: return
+        val display = result.grantDisplay ?: key
+        when (result.grantKind) {
+            GrantKind.ALWAYS -> {
+                ApprovalPolicy.addRule(context, key, display)
+                AppLogger.info(TAG, "[guard] always_allow added $key")
             }
-            else -> "asked_denied"
+            GrantKind.SESSION -> {
+                ApprovalPolicy.grantSession(key)
+                AppLogger.info(TAG, "[guard] session_allow $key")
+            }
+            GrantKind.NONE -> Unit
         }
     }
+
+    /**
+     * Map the card's result JSON to a decision. Anything unreadable is a
+     * denial. Labels are matched by prefix so the option's description text
+     * cannot be mistaken for the choice.
+     */
+    internal fun approvalFrom(
+        resultJson: String?,
+        ruleKey: String?,
+        ruleDisplay: String?,
+        offerGrants: Boolean,
+    ): ApprovalResult {
+        val entry = UserAskResolver.parseResults(resultJson).firstOrNull()
+            ?: return ApprovalResult("asked_denied", approved = false)
+        return when (entry.status) {
+            UserAskResultStatus.TIMEOUT -> ApprovalResult("asked_timeout", approved = false)
+            // The card is an options question today; APPROVED covers a future
+            // confirm-style rendering of the same ask.
+            UserAskResultStatus.APPROVED -> ApprovalResult("asked_approved", approved = true)
+            UserAskResultStatus.ANSWERED, UserAskResultStatus.OTHER,
+            UserAskResultStatus.DELEGATED,
+            -> {
+                val answer = entry.answer.joinToString(" ")
+                when {
+                    offerGrants && answer.startsWith(LABEL_ALWAYS) -> ApprovalResult(
+                        "always_granted", approved = true,
+                        grantKind = GrantKind.ALWAYS, grantKey = ruleKey, grantDisplay = ruleDisplay,
+                    )
+                    offerGrants && answer.startsWith(LABEL_SESSION) -> ApprovalResult(
+                        "session_granted", approved = true,
+                        grantKind = GrantKind.SESSION, grantKey = ruleKey, grantDisplay = ruleDisplay,
+                    )
+                    answer.contains("允许") -> ApprovalResult("asked_approved", approved = true)
+                    else -> ApprovalResult("asked_denied", approved = false)
+                }
+            }
+            else -> ApprovalResult("asked_denied", approved = false)
+        }
+    }
+
+    /** True when the decision lets the call run. */
+    fun approved(decision: String): Boolean = decision in APPROVING
 
     private fun levelLabel(level: RiskLevel): String = when (level) {
         RiskLevel.MONEY -> "资金操作"

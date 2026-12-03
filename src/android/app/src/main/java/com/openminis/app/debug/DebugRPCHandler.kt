@@ -190,6 +190,7 @@ class DebugRPCHandler(private val context: Context) {
             "agent.skills.clear" -> AgentDebugMethods.skillsClear(context, params)
             "agent.audit.tail" -> AgentDebugMethods.auditTail(context, params)
             "agent.guard.setEnforce" -> AgentDebugMethods.guardSetEnforce(context, params)
+            "agent.guard.setMode" -> AgentDebugMethods.guardSetMode(context, params)
             "agent.guard.status" -> AgentDebugMethods.guardStatus(context)
 
             // Private storage composition / controlled cleanup (P0 acceptance).

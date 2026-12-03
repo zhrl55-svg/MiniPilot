@@ -15652,15 +15652,15 @@ class ChatViewModel(
         assistantId: String,
         currentText: String,
     ): ToolExecutionResult {
-        // [T-guard] Classify and audit BEFORE any branch runs. `guard_enforce`
-        // defaults to false, so this is observation only and every existing
-        // workflow behaves exactly as before. With it on, a call at EXTERNAL
-        // or above asks the person first — but only in an interactive,
-        // foreground run; headless / scheduled runs are audited as denied and
-        // allowed through so they can never block on a card nobody answers.
+        // [T-guard] Classify and audit BEFORE any branch runs. What needs a
+        // card is decided by ApprovalPolicy (ask / smart / auto, default
+        // auto); the kill switch is `guard_enforce`. A call the policy frees
+        // is audited with the rule that freed it. Only an interactive,
+        // foreground run can ask — headless / scheduled runs are audited as
+        // denied and allowed through so they can never block on a card
+        // nobody answers.
         val guardVerdict = com.openminis.app.agent.guard.Guard.classify(name, argsJson)
-        val guardEnforced = guardVerdict.level.atLeast(com.openminis.app.agent.guard.RiskLevel.EXTERNAL) &&
-            com.openminis.app.agent.guard.Guard.enforceEnabled(context)
+        val guardEnforced = com.openminis.app.agent.guard.Guard.enforceEnabled(context)
         when {
             !guardEnforced -> com.openminis.app.agent.guard.Guard.record(
                 context, guardVerdict, sessionId = activeSessionId, toolName = name, decision = "allowed",
@@ -15669,29 +15669,39 @@ class ChatViewModel(
                 context, guardVerdict, sessionId = activeSessionId, toolName = name, decision = "denied",
             )
             else -> {
-                val guardDecision = try {
-                    com.openminis.app.agent.guard.Guard.requestApproval(
-                        context, guardVerdict, sessionId = activeSessionId, toolCallId = toolId,
-                    )
-                } catch (ce: kotlinx.coroutines.CancellationException) {
-                    // Stop / run teardown while the card waited: audit it and
-                    // let the cancellation propagate as everywhere else.
+                val precheck = com.openminis.app.agent.guard.Guard.precheck(context, name, argsJson, guardVerdict)
+                if (precheck.outcome != com.openminis.app.agent.guard.ApprovalPolicy.Outcome.ASK) {
                     com.openminis.app.agent.guard.Guard.record(
                         context, guardVerdict, sessionId = activeSessionId, toolName = name,
-                        decision = "asked_denied",
+                        decision = precheck.decision,
                     )
-                    throw ce
-                }
-                com.openminis.app.agent.guard.Guard.record(
-                    context, guardVerdict, sessionId = activeSessionId, toolName = name,
-                    decision = guardDecision,
-                )
-                if (guardDecision != "asked_approved") {
-                    return ToolExecutionResult(
-                        "用户未批准高风险操作：${guardVerdict.rule}",
-                        false,
-                        toolTitle = "",
+                } else {
+                    val approval = try {
+                        com.openminis.app.agent.guard.Guard.requestApproval(
+                            context, guardVerdict, sessionId = activeSessionId, toolCallId = toolId,
+                            ruleKey = precheck.ruleKey, ruleDisplay = precheck.ruleDisplay,
+                        )
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        // Stop / run teardown while the card waited: audit it and
+                        // let the cancellation propagate as everywhere else.
+                        com.openminis.app.agent.guard.Guard.record(
+                            context, guardVerdict, sessionId = activeSessionId, toolName = name,
+                            decision = "asked_denied",
+                        )
+                        throw ce
+                    }
+                    com.openminis.app.agent.guard.Guard.applyGrant(context, approval)
+                    com.openminis.app.agent.guard.Guard.record(
+                        context, guardVerdict, sessionId = activeSessionId, toolName = name,
+                        decision = approval.decision,
                     )
+                    if (!approval.approved) {
+                        return ToolExecutionResult(
+                            "用户未批准高风险操作：${guardVerdict.rule}",
+                            false,
+                            toolTitle = "",
+                        )
+                    }
                 }
             }
         }

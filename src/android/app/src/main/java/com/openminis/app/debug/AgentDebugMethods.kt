@@ -16,8 +16,9 @@ import org.json.JSONObject
 /**
  * `agent.*` RPC surface for the skill store and the guard audit — the
  * acceptance hooks for both capabilities. Read-only except
- * `agent.guard.setEnforce` (the opt-in switch; false by default),
- * `agent.skills.clear`, and the retrieval knobs (`agent.skills.config.set`).
+ * `agent.guard.setEnforce` (the kill switch; on by default),
+ * `agent.guard.setMode`, `agent.skills.clear`, and the retrieval knobs
+ * (`agent.skills.config.set`).
  *
  * All file work runs on [Dispatchers.IO]; `audit.jsonl` can be a few MB by the
  * time a harness tails it.
@@ -369,17 +370,28 @@ internal object AgentDebugMethods {
         AuditLog.tail(context, params.optInt("limit", 20))
     }
 
-    /** `agent.guard.setEnforce {value: Bool}` — the opt-in enforcement switch. */
+    /** `agent.guard.setEnforce {value: Bool}` — the kill switch (default on). */
     suspend fun guardSetEnforce(context: Context, params: JSONObject): JSONObject {
         if (!params.has("value")) throw RPCException(-32602, "Missing 'value' param")
         Guard.setEnforce(context, params.optBoolean("value", false))
         return JSONObject().put("enforce", Guard.enforceEnabled(context))
     }
 
-    /** `agent.guard.status` — switch state, both file paths, current sizes. */
+    /** `agent.guard.setMode {mode: "ask"|"smart"|"auto"}` — the approval mode. */
+    suspend fun guardSetMode(context: Context, params: JSONObject): JSONObject {
+        val raw = params.optString("mode", "")
+        val mode = com.openminis.app.agent.guard.ApprovalPolicy.Mode.entries.firstOrNull { it.wire == raw }
+            ?: throw RPCException(-32602, "mode must be ask|smart|auto")
+        com.openminis.app.agent.guard.ApprovalPolicy.setMode(context, mode)
+        return JSONObject().put("mode", mode.wire)
+    }
+
+    /** `agent.guard.status` — switch state, approval mode, both file paths, current sizes. */
     suspend fun guardStatus(context: Context): JSONObject = withContext(Dispatchers.IO) {
         JSONObject().apply {
             put("enforce", Guard.enforceEnabled(context))
+            put("mode", com.openminis.app.agent.guard.ApprovalPolicy.mode(context).wire)
+            put("allowRules", com.openminis.app.agent.guard.ApprovalPolicy.rules(context).size)
             put("auditPath", AuditLog.auditFile(context)?.absolutePath ?: "")
             put("skillsPath", SkillStore.skillsFile(context)?.absolutePath ?: "")
             put("auditLines", AuditLog.lineCount(context))
