@@ -19,13 +19,18 @@ import com.openminis.app.provider.ProviderFactory
 object TranslateFallback {
 
     private const val TAG = "TranslateFallback"
-    private const val MAX_CANDIDATES = 3
+    private const val MAX_CANDIDATES = 10
 
     suspend fun translate(context: Context, text: String, target: String): String {
         val app = context.applicationContext as? MinisApp
             ?: error("MinisApp 未初始化")
         val repo = app.providerRepository
-        val candidates = repo.allVisibleEntries().take(MAX_CANDIDATES)
+        val candidates = repo.allVisibleEntries()
+            // One entry per model id: the same model can be listed under
+            // several provider instances, and burning candidate slots on
+            // duplicates of a dead upstream wastes the whole chain.
+            .distinctBy { it.baseModel.id }
+            .take(MAX_CANDIDATES)
         if (candidates.isEmpty()) error("没有可用的模型")
         var last: Throwable? = null
         for (entry in candidates) {
