@@ -1,0 +1,64 @@
+package com.openminis.app.pocketagent
+
+import android.content.Context
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+
+/**
+ * [P1-1/P1-2 pocket_capability] The tool entry point.
+ *
+ * Two things must hold after the old direct-HTTP tool was deleted:
+ *  - the schema the model sees is the `pocket_capability` one and promises no
+ *    departure-time filter (the contract exposes no such column);
+ *  - `execute` is a thin delegation into the governed runtime, so the only
+ *    wording a caller can get back is the error table's. The retired tool
+ *    answered missing stations with its own sentence, so the assertion below
+ *    fails if any old path is still reachable.
+ */
+@RunWith(RobolectricTestRunner::class)
+class PocketCapabilityToolTest {
+
+    @Test
+    fun `definition is the pocket_capability schema without a time range`() {
+        val definition = PocketCapabilityTool.definition()
+
+        assertEquals("pocket_capability", definition.name)
+        assertEquals(
+            listOf("tool_title", "from", "to", "date", "max_results", "only_available"),
+            definition.propertyOrdering,
+        )
+        assertEquals(setOf("tool_title", "from", "to", "date", "max_results", "only_available"), definition.parameters.keys)
+        assertFalse("time_range must not be promised", "time_range" in definition.parameters)
+        assertEquals(listOf("tool_title", "from", "to"), definition.required)
+        assertTrue(definition.description.contains("Read-only"))
+    }
+
+    @Test
+    fun `legacy alias is dispatch only and differs from the advertised name`() {
+        assertEquals("train_12306", PocketCapabilityTool.LEGACY_ALIAS)
+        assertFalse(PocketCapabilityTool.NAME == PocketCapabilityTool.LEGACY_ALIAS)
+    }
+
+    @Test
+    fun `execute delegates to the governed runtime`() = runTest {
+        val context: Context = RuntimeEnvironment.getApplication()
+
+        // `to` is missing, so the runtime rejects at step 1 (parameter parse)
+        // before any asset read, audit write or network access.
+        val result = PocketCapabilityTool.execute(
+            context,
+            """{"tool_title":"查车票","from":"北京南"}""",
+            "session-a",
+        )
+
+        assertFalse(result.success)
+        assertEquals(PocketCapabilityErrors.human("E_CAPABILITY_PARAMS"), result.output)
+        assertEquals("查车票", result.toolTitle)
+    }
+}

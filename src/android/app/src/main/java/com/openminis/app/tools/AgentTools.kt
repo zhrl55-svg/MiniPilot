@@ -4,6 +4,7 @@ import com.openminis.app.browser.BrowserAction
 import com.openminis.app.data.model.AgentToolDefinition
 import com.openminis.app.data.model.AgentToolParam
 import com.openminis.app.data.model.SubAgentDefinition
+import com.openminis.app.pocketagent.PocketCapabilityTool
 
 /**
  * Central registry of all agent tool definitions.
@@ -86,9 +87,9 @@ object AgentTools {
         // on-device assistant through LocalCapabilityRegistry + routes.
         add(NewsSearchTool.definition())
         add(StockQuoteTool.definition())
-        // [T-android-train-quote] 12306 余票（只读）。站表与会话 cookie 都在
-        // 端侧维护，直连手机网络，不走沙箱/代理。
-        add(TrainQuoteTool.definition())
+        // [P1-1/P1-2 pocket_capability] 12306 余票（只读）。查询由契约脚本
+        // 经执行面闸门、授权与审计后通过 BrowserRun 完成，不再走旧的直连实现。
+        add(PocketCapabilityTool.definition())
         // [T-android-notification-summary] 最近通知摘要（只读，需通知访问权限）。
         add(NotificationsTool.definition())
         // [T-android-brave-web-search] Brave 网页搜索；Key 未配置时工具会明确提示。

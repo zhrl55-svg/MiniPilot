@@ -41,6 +41,13 @@ object WebViewNetworkProxy {
     fun isSupported(): Boolean =
         runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) }.getOrDefault(false)
 
+    /**
+     * [P1-1/P1-2 pocket_capability] True while an override points the app's
+     * WebViews at a proxy. The pocket capability refuses to run in that state
+     * (design §7.5): 12306 traffic must stay on the direct path.
+     */
+    fun hasActiveOverride(): Boolean = applied != null
+
     /** Called on every runtime publish (NetworkHub registers it). */
     fun apply(snapshot: NetworkRuntime.Snapshot) {
         val ep = snapshot.endpoint(NetworkScope.BROWSER.tag)

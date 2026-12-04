@@ -72,8 +72,8 @@ import com.openminis.app.tools.AmapSearchTool
 import com.openminis.app.tools.NewsSearchTool
 import com.openminis.app.tools.NotificationsTool
 import com.openminis.app.tools.StockQuoteTool
-import com.openminis.app.tools.TrainQuoteTool
 import com.openminis.app.tools.WebSearchTool
+import com.openminis.app.pocketagent.PocketCapabilityTool
 import com.openminis.app.tools.ToolExecutionResult
 import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.service.SessionActivityTracker
@@ -15861,11 +15861,14 @@ class ChatViewModel(
                     StockQuoteTool.execute(argsJson)
                 }
             }
-            TrainQuoteTool.NAME -> {
-                // [T-android-train-quote] 12306 余票；站表/会话 cookie 在
-                // 进程内缓存，阻塞 HTTP 放 IO。
+            PocketCapabilityTool.NAME,
+            PocketCapabilityTool.LEGACY_ALIAS -> {
+                // [P1-1/P1-2 pocket_capability] 12306 余票走契约 + 执行面闸门 +
+                // 授权 + 审计 + BrowserRun，没有直连 HTTP 的旁路。
+                // `train_12306` 只是分发别名：端侧路由/抽参/语音标签仍按旧
+                // 能力 id 匹配，但工具表只对外声明 pocket_capability。
                 withContext(Dispatchers.IO) {
-                    TrainQuoteTool.execute(argsJson)
+                    PocketCapabilityTool.execute(context, argsJson, activeSessionId)
                 }
             }
             NotificationsTool.NAME -> {

@@ -196,6 +196,14 @@ android {
         // KWS/ASR ONNX files are read by native code; leave them uncompressed
         // so sherpa can mmap them straight out of the APK.
         noCompress += listOf("tar.gz", "proot-aarch64", "onnx")
+        // [P1-1/P1-2 pocket_capability] aapt's default asset ignore list contains
+        // ".*", which silently drops every asset whose name starts with a dot —
+        // including the staged contracts/.execution-surface.json, so the packaged
+        // precheck could never load it. Keep the same default list minus ".*" so
+        // the execution-surface contract actually ships. (Side effect: dotfiles
+        // that were already in src/main/assets, e.g. default_mount/root/.ashrc,
+        // now ship too, which matches the iOS bundle behavior.)
+        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"
     }
 
     testOptions {
@@ -314,6 +322,28 @@ val copyBashismRules by tasks.registering(Copy::class) {
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }
     .configureEach { dependsOn(copyBashismRules) }
 tasks.named("preBuild") { dependsOn(copyBashismRules) }
+
+// [P1-1/P1-2 pocket_capability] Package the runtime capability contracts as
+// assets: contracts/cn.12306.json and contracts/.execution-surface.json end up
+// in the APK, so the packaged precheck hashes exactly what the contracts repo
+// audits. Single source of truth stays D:/pocket-agent/contracts (sibling of
+// this repo); unit tests read the source directory directly through the
+// pocket.contracts.dir system property instead of going through the APK.
+val pocketContractsDir = rootProject.file("../../../pocket-agent/contracts")
+val stagePocketContracts by tasks.registering(Copy::class) {
+    from(pocketContractsDir) {
+        include("cn.12306.json", ".execution-surface.json")
+    }
+    into(layout.buildDirectory.dir("generated/pocketAgentAssets/contracts"))
+}
+android.sourceSets.getByName("main").assets.srcDir(
+    layout.buildDirectory.dir("generated/pocketAgentAssets").get().asFile
+)
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }
+    .configureEach { dependsOn(stagePocketContracts) }
+tasks.withType<Test>().configureEach {
+    systemProperty("pocket.contracts.dir", pocketContractsDir.absolutePath)
+}
 
 // [T-android-debugserver-skill] Stage the debug-server skill + an Android
 // reference client into the DEBUG-ONLY asset source set, so the debug server

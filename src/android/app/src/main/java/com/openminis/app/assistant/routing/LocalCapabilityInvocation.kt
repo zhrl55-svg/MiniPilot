@@ -48,8 +48,12 @@ object LocalCapabilityInvocation {
                     LocalCapabilityCatalog.invokableCapabilityIds.joinToString(", "),
             )
         if (capabilityId !in LocalCapabilityRegistry.inProcessCapabilities) {
+            // [P1-1/P1-2 pocket_capability] Name the tool that is actually
+            // registered: `train_12306` keeps its capability id for routing but
+            // is dispatched through the `pocket_capability` agent tool.
+            val toolName = LocalCapabilityCatalog.agentToolNameFor(capabilityId)
             return LocalCapabilityPlan.Reject(
-                "`$capabilityId` has a dedicated agent tool — call `$capabilityId` directly " +
+                "`$capabilityId` has a dedicated agent tool — call `$toolName` directly " +
                     "instead of `$TOOL_NAME`.",
             )
         }

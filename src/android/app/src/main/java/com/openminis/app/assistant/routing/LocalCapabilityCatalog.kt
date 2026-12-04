@@ -28,10 +28,11 @@ object LocalCapabilityCatalog {
             .filter { it in LocalCapabilityRegistry.inProcessCapabilities }
 
     /**
-     * Capabilities that already have a first-class agent tool with the same
-     * name (shell_execute, file_read, calendar-adjacent network tools, ...).
-     * The cloud should call those tools directly; a second dispatcher path for
-     * them would duplicate schema, guard and confirmation behaviour.
+     * Capabilities that already have a first-class agent tool (shell_execute,
+     * file_read, calendar-adjacent network tools, ...). The cloud should call
+     * those tools directly; a second dispatcher path for them would duplicate
+     * schema, guard and confirmation behaviour. The tool name is normally the
+     * capability id; see [agentToolNameAliases] for the one exception.
      */
     val directToolCapabilityIds: List<String>
         get() = LocalCapabilityRegistry.all
@@ -39,6 +40,28 @@ object LocalCapabilityCatalog {
             .filter { it !in LocalCapabilityRegistry.inProcessCapabilities }
 
     val totalCapabilityCount: Int get() = LocalCapabilityRegistry.all.size
+
+    /**
+     * [P1-1/P1-2 pocket_capability] Direct-tool capabilities whose agent tool
+     * is registered under a different name.
+     *
+     * The deterministic router, the slot extractor and the speech labels all
+     * match the historical `train_12306` capability id, so that id stays in the
+     * registry and routing semantics are unchanged. The tool table advertises
+     * only the governed `pocket_capability` tool (the old direct-HTTP
+     * implementation is gone), so the prompt and the catalog validation must
+     * name the tool the model can actually call — that is [agentToolNameFor].
+     *
+     * Keep this minimal: an entry belongs here only where the agent tool name
+     * genuinely differs from the capability id.
+     */
+    val agentToolNameAliases: Map<String, String> = mapOf(
+        "train_12306" to "pocket_capability",
+    )
+
+    /** The agent tool name a direct-tool capability is dispatched through. */
+    fun agentToolNameFor(capabilityId: String): String =
+        agentToolNameAliases[capabilityId] ?: capabilityId
 
     /**
      * The system-prompt section. Kept byte-stable for a given build (no dates,
@@ -73,7 +96,7 @@ object LocalCapabilityCatalog {
         appendLine(
             "These local capabilities already have a dedicated agent tool — use that " +
                 "tool directly instead of `local_capability`: " +
-                directToolCapabilityIds.joinToString(", ") + ".",
+                directToolCapabilityIds.joinToString(", ") { agentToolNameFor(it) } + ".",
         )
         append(
             "When no local capability and no dedicated agent tool matches, use the " +

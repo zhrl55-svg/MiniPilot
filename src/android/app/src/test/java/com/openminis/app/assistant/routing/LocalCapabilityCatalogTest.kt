@@ -44,11 +44,42 @@ class LocalCapabilityCatalogTest {
             hubEnabled = true,
         ).map { it.name }.toSet()
         val direct = LocalCapabilityCatalog.directToolCapabilityIds.toSet()
-        // Every direct-tool capability must be dispatchable as a same-named
-        // agent tool. hub_call is built by HubCallTool with the same name.
+        // Every direct-tool capability must be dispatchable as an agent tool.
+        // hub_call is built by HubCallTool with the same name; train_12306 is
+        // the one capability whose tool is registered under another name
+        // (pocket_capability), so the check goes through the alias map instead
+        // of comparing raw ids.
+        val toolNamesForDirect = direct.map { LocalCapabilityCatalog.agentToolNameFor(it) }.toSet()
         assertTrue(
-            "direct capabilities without a same-named tool: ${direct - agentToolNames}",
-            agentToolNames.containsAll(direct),
+            "direct capabilities without a registered agent tool: ${toolNamesForDirect - agentToolNames}",
+            agentToolNames.containsAll(toolNamesForDirect),
+        )
+    }
+
+    @Test
+    fun `agent tool alias maps only train_12306 to a registered tool`() {
+        val aliases = LocalCapabilityCatalog.agentToolNameAliases
+        assertEquals(mapOf("train_12306" to "pocket_capability"), aliases)
+
+        val agentToolNames = com.openminis.app.tools.AgentTools.makeAgentTools(
+            hubEnabled = true,
+        ).map { it.name }.toSet()
+        for ((capabilityId, toolName) in aliases) {
+            assertTrue(
+                "$capabilityId is not a direct-tool capability",
+                capabilityId in LocalCapabilityCatalog.directToolCapabilityIds,
+            )
+            assertTrue(
+                "alias target $toolName is not a registered agent tool",
+                toolName in agentToolNames,
+            )
+        }
+        // No other direct capability may need an alias: its tool keeps the id.
+        val unaliased = LocalCapabilityCatalog.directToolCapabilityIds
+            .filterNot { it in aliases }
+        assertTrue(
+            "direct capabilities whose tool name differs from the id: $unaliased",
+            unaliased.all { LocalCapabilityCatalog.agentToolNameFor(it) == it },
         )
     }
 
@@ -67,10 +98,11 @@ class LocalCapabilityCatalogTest {
                     )
                 }
             } else {
+                val toolName = LocalCapabilityCatalog.agentToolNameFor(capability.id)
                 assertTrue("direct tool ${capability.id} must not get a callable line", line == null)
                 assertTrue(
-                    "direct tool ${capability.id} missing from the use-that-tool list",
-                    prompt.contains(capability.id),
+                    "direct tool ${capability.id} (agent tool $toolName) missing from the use-that-tool list",
+                    prompt.contains(toolName),
                 )
             }
         }
