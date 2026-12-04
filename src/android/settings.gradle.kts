@@ -33,3 +33,9 @@ include(":app")
 // app module means Room's KSP processor no longer re-analyzes all 875 files
 // on every change.
 include(":data")
+
+// [P0-3, 19-audit-2026-12-04 §1.4/§2.3-1] pocket-agent used to be consumed as
+// a hand-copied, stale-named jar (app/libs/pocket-agent-0.1.0-m1-p0.jar) that
+// was .gitignore'd, so a clean clone could not build. Composite build: :app
+// now depends on it as a real module, substituted automatically by group:name.
+includeBuild("../../../pocket-agent")
