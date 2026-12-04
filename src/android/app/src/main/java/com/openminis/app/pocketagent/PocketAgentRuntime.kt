@@ -3,7 +3,10 @@ package com.openminis.app.pocketagent
 import android.content.Context
 import android.webkit.WebView
 import com.openminis.app.logging.AppLogger
-import com.openminis.app.network.WebViewNetworkProxy
+import com.openminis.app.network.NetworkHub
+import com.openminis.app.network.NetworkRoute
+import com.openminis.app.network.NetworkScope
+import com.openminis.app.network.NetworkSettings
 import com.openminis.app.tools.ToolExecutionResult
 import java.io.File
 import java.time.LocalDate
@@ -222,7 +225,7 @@ object PocketAgentRuntime {
         val contractText: String?,
         val surfaceText: String?,
         val ledger: AuditLedger,
-        val proxyActive: () -> Boolean = { WebViewNetworkProxy.hasActiveOverride() },
+        val proxyActive: () -> Boolean = { isProxyActive(NetworkHub.settings.value) },
         val loadStations: suspend (JsonObject) -> List<Station> = { contract ->
             TrainStationDirectory.resolveFromContract(contract)
         },
@@ -235,6 +238,17 @@ object PocketAgentRuntime {
         /** Test seam replacing [AndroidStationPairBrowser]; production leaves it null. */
         val stationPairBrowser: StationPairBrowser? = null,
     )
+
+    /**
+     * [P1-5] True when the browser scope's effective route leaves the direct
+     * path. While the network hub is up the app points every WebView at the
+     * loopback entry (Tailscale on => all tags use it), so "an override
+     * exists" says nothing about where 12306 traffic egresses; the resolved
+     * route does. Direct (including through the loopback entry) is allowed,
+     * Tailscale/proxy routes are refused.
+     */
+    internal fun isProxyActive(settings: NetworkSettings): Boolean =
+        settings.effectiveRoute(NetworkScope.BROWSER) !is NetworkRoute.Direct
 
     /**
      * Runs one `pocket_capability` query. The caller supplies the model's raw

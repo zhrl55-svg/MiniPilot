@@ -75,6 +75,28 @@ class NetworkSettingsTest {
     }
 
     @Test
+    fun effectiveRouteResolvesFollowDefaultToTheDefaultRoute() {
+        // [P1-5] The pocket capability gate must judge where traffic actually
+        // goes, not whether a WebView override exists: with Tailscale on the
+        // override is always active even for scopes that still egress direct.
+        assertEquals(NetworkRoute.Direct, NetworkSettings().effectiveRoute(NetworkScope.BROWSER))
+        assertEquals(
+            NetworkRoute.Tailscale,
+            NetworkSettings(defaultRoute = "tailscale", scopes = mapOf("shell" to "direct"))
+                .effectiveRoute(NetworkScope.BROWSER),
+        )
+        assertEquals(
+            NetworkRoute.Direct,
+            NetworkSettings(defaultRoute = "tailscale", scopes = mapOf("shell" to "direct"))
+                .effectiveRoute(NetworkScope.SHELL),
+        )
+        assertEquals(
+            NetworkRoute.Proxy("A1"),
+            NetworkSettings(scopes = mapOf("browser" to "proxy:A1")).effectiveRoute(NetworkScope.BROWSER),
+        )
+    }
+
+    @Test
     fun needsEntryOnlyWhenSomethingIsRouted() {
         assertTrue(NetworkSettings(tailscaleEnabled = true).needsEntry)
         assertTrue(NetworkSettings(defaultRoute = "tailscale").needsEntry)

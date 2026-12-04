@@ -126,6 +126,18 @@ data class NetworkSettings(
 ) {
     fun route(scope: NetworkScope): NetworkRoute = NetworkRoute.parse(scopes[scope.tag] ?: "default")
 
+    /**
+     * [P1-5] Where [scope] really goes: `FollowDefault` resolves through
+     * [defaultRoute]. Use this (not [route]) when deciding whether traffic
+     * egresses direct — a scope that follows a direct default is direct even
+     * while the local entry is up.
+     */
+    fun effectiveRoute(scope: NetworkScope): NetworkRoute =
+        when (val r = route(scope)) {
+            NetworkRoute.FollowDefault -> NetworkRoute.parse(defaultRoute)
+            else -> r
+        }
+
     fun providerRoute(instanceId: String): NetworkRoute = NetworkRoute.parse(providerRoutes[instanceId] ?: "default")
 
     /** Policy tag -> raw route, as the Go core and [NetworkRuntime] read it. */

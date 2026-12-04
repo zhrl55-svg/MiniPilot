@@ -1,6 +1,7 @@
 package com.openminis.app.pocketagent
 
 import java.io.File
+import com.openminis.app.network.NetworkSettings
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
@@ -11,6 +12,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -60,6 +62,31 @@ class PocketAgentRuntimeGovernanceTest {
     }
 
     private fun ledger(name: String): AuditLedger = AuditLedger(File(tmp.root, name))
+
+    @Test
+    fun `proxy gate opens only when the browser route leaves direct`() {
+        // [P1-5] The app always points WebViews at the local entry while the
+        // network hub is up (Tailscale on => every tag uses the entry), so
+        // "an override exists" is not a proxy signal. The gate must read the
+        // effective browser route: direct egress (even through the loopback
+        // entry) is allowed; Tailscale/proxy routes are refused.
+        assertFalse(PocketAgentRuntime.isProxyActive(NetworkSettings()))
+        assertFalse(
+            PocketAgentRuntime.isProxyActive(
+                NetworkSettings(
+                    tailscaleEnabled = true,
+                    defaultRoute = "direct",
+                    scopes = mapOf("browser" to "default"),
+                ),
+            ),
+        )
+        assertTrue(PocketAgentRuntime.isProxyActive(NetworkSettings(defaultRoute = "tailscale")))
+        assertTrue(
+            PocketAgentRuntime.isProxyActive(
+                NetworkSettings(scopes = mapOf("browser" to "proxy:A1")),
+            ),
+        )
+    }
 
     @Test
     fun `surface gate rejection writes one denied decision without touching stations`() = runTest {
