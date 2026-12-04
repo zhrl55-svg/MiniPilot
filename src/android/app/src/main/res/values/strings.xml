@@ -2189,6 +2189,24 @@
 
     <!-- T288 — Logs / Config Changes screen i18n. -->
     <string name="logs_tab_config_changes">Config Changes</string>
+    <!-- [P1-4 capability audit] Logs → Capability Audit tab. -->
+    <string name="logs_tab_capability_audit">Capability Audit</string>
+    <string name="capability_audit_today">Queries today: %1$d</string>
+    <string name="capability_audit_success">Successful: %1$d</string>
+    <string name="capability_audit_failures">Unsuccessful: %1$d</string>
+    <string name="capability_audit_chain_ok">Audit chain verified</string>
+    <string name="capability_audit_chain_broken">Audit chain broken at record %1$d</string>
+    <string name="capability_audit_chain_broken_unknown">Audit chain broken</string>
+    <string name="capability_audit_export">Export HTML</string>
+    <string name="capability_audit_export_chooser">Export capability audit</string>
+    <string name="capability_audit_empty">No capability activity today.</string>
+    <string name="capability_audit_export_failed">Export failed: %1$s</string>
+    <string name="capability_audit_not_loaded">audit data not loaded</string>
+    <string name="capability_audit_kind_decision">Decision</string>
+    <string name="capability_audit_kind_trace">Trace</string>
+    <string name="capability_audit_result_ok">OK</string>
+    <string name="capability_audit_result_failed">Failed</string>
+    <string name="capability_audit_result_unknown">Unknown</string>
     <string name="logs_config_used_count">%1$d / %2$d used</string>
     <string name="logs_config_clear_all">Clear All</string>
     <string name="logs_config_empty">No config changes recorded yet.</string>

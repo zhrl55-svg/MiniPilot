@@ -682,6 +682,14 @@ object PocketAgentRuntime {
 
     // ---------------------------------------------------------------- audit
 
+    /**
+     * [P1-4 capability audit] Read-only access to the process-wide ledger so
+     * the Logs → Capability Audit tab can query/verify/export it. This is a
+     * thin accessor over [ledgerFor]; governance execution and the ledger
+     * path are unchanged.
+     */
+    fun auditLedger(context: Context): AuditLedger = ledgerFor(context)
+
     private fun ledgerFor(context: Context): AuditLedger {
         val path = File(context.filesDir, LEDGER_RELATIVE_PATH).absolutePath
         val cached = ledger

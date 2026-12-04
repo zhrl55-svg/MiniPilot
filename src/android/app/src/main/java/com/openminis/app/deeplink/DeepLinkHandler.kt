@@ -232,9 +232,10 @@ object DeepLinkHandler {
             "logs" -> {
                 // Optional ?tab=… selects the segmented control on the
                 // Logs screen. Currently recognized: "logs" (default),
-                // "config-audit". Pushed onto DeepLinkCoordinator so the
-                // screen can read it on appear and clear. Mirrors iOS
-                // DeepLinkRouter.handleSettings logs handling.
+                // "config-audit", "capability-audit". Pushed onto
+                // DeepLinkCoordinator so the screen can read it on appear
+                // and clear. Mirrors iOS DeepLinkRouter.handleSettings
+                // logs handling.
                 DeepLinkCoordinator.setPendingLogsTab(uri.getQueryParameter("tab"))
                 DeepLinkAction.OpenSettingsScreen(Routes.LOGS)
             }

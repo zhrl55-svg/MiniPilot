@@ -1748,6 +1748,24 @@
     <string name="model_picker_non_text_warning_use_anyway">仍要使用</string>
     <string name="model_picker_non_text_warning_choose_other">選擇其他模型</string>
     <string name="logs_tab_config_changes">設定變更</string>
+    <!-- [P1-4 capability audit] 記錄 → 能力審計。 -->
+    <string name="logs_tab_capability_audit">能力審計</string>
+    <string name="capability_audit_today">今天替你查了 %1$d 次</string>
+    <string name="capability_audit_success">成功 %1$d 次</string>
+    <string name="capability_audit_failures">未成功 %1$d 次</string>
+    <string name="capability_audit_chain_ok">審計鏈校驗通過</string>
+    <string name="capability_audit_chain_broken">審計鏈在第 %1$d 條斷裂</string>
+    <string name="capability_audit_chain_broken_unknown">審計鏈斷裂</string>
+    <string name="capability_audit_export">導出 HTML</string>
+    <string name="capability_audit_export_chooser">導出能力審計</string>
+    <string name="capability_audit_empty">今天沒有能力活動。</string>
+    <string name="capability_audit_export_failed">導出失敗：%1$s</string>
+    <string name="capability_audit_not_loaded">審計資料尚未載入</string>
+    <string name="capability_audit_kind_decision">決策</string>
+    <string name="capability_audit_kind_trace">軌跡</string>
+    <string name="capability_audit_result_ok">成功</string>
+    <string name="capability_audit_result_failed">失敗</string>
+    <string name="capability_audit_result_unknown">未知</string>
     <string name="logs_config_used_count">%1$d / %2$d 已使用</string>
     <string name="logs_config_clear_all">清除全部</string>
     <string name="logs_config_empty">尚無設定變更記錄。</string>

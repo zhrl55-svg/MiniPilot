@@ -2017,6 +2017,24 @@
     <string name="model_picker_non_text_warning_use_anyway">仍要使用</string>
     <string name="model_picker_non_text_warning_choose_other">更换其他模型</string>
     <string name="logs_tab_config_changes">配置变更</string>
+    <!-- [P1-4 capability audit] 日志 → 能力审计。 -->
+    <string name="logs_tab_capability_audit">能力审计</string>
+    <string name="capability_audit_today">今天替你查了 %1$d 次</string>
+    <string name="capability_audit_success">成功 %1$d 次</string>
+    <string name="capability_audit_failures">未成功 %1$d 次</string>
+    <string name="capability_audit_chain_ok">审计链校验通过</string>
+    <string name="capability_audit_chain_broken">审计链在第 %1$d 条断裂</string>
+    <string name="capability_audit_chain_broken_unknown">审计链断裂</string>
+    <string name="capability_audit_export">导出 HTML</string>
+    <string name="capability_audit_export_chooser">导出能力审计</string>
+    <string name="capability_audit_empty">今天没有能力活动。</string>
+    <string name="capability_audit_export_failed">导出失败：%1$s</string>
+    <string name="capability_audit_not_loaded">审计数据尚未加载</string>
+    <string name="capability_audit_kind_decision">决策</string>
+    <string name="capability_audit_kind_trace">轨迹</string>
+    <string name="capability_audit_result_ok">成功</string>
+    <string name="capability_audit_result_failed">失败</string>
+    <string name="capability_audit_result_unknown">未知</string>
     <string name="logs_config_used_count">%1$d / %2$d 已使用</string>
     <string name="logs_config_clear_all">清除全部</string>
     <string name="logs_config_empty">暂无配置变更记录。</string>

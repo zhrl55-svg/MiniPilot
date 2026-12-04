@@ -90,9 +90,10 @@ fun LogManagementScreen(
     var loggingEnabled by remember { mutableStateOf(AppLogger.isEnabled(context)) }
     var loggingVerbose by remember { mutableStateOf(AppLogger.isVerbose(context)) }
 
-    // T-config: Logs / Config Changes segmented control. Default to
-    // "logs"; a `?tab=config-audit` deep-link query lands users straight
-    // on the audit list. Mirrors iOS LogManagementView.
+    // T-config: Logs / Config Changes / Capability Audit segmented control.
+    // Default to "logs"; a `?tab=config-audit` or `?tab=capability-audit`
+    // deep-link query lands users straight on that list. Mirrors iOS
+    // LogManagementView.
     val initialTab = remember {
         com.openminis.app.deeplink.DeepLinkCoordinator.consumePendingLogsTab() ?: "logs"
     }
@@ -143,18 +144,27 @@ fun LogManagementScreen(
             SegmentedButton(
                 selected = tab == "logs",
                 onClick = { tab = "logs" },
-                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
             ) { Text(stringResource(R.string.log_title)) }
             SegmentedButton(
                 selected = tab == "config-audit",
                 onClick = { tab = "config-audit" },
-                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
             ) { Text(stringResource(R.string.logs_tab_config_changes)) }
+            // [P1-4 capability audit] Today's governed queries + hash chain.
+            SegmentedButton(
+                selected = tab == "capability-audit",
+                onClick = { tab = "capability-audit" },
+                shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+            ) { Text(stringResource(R.string.logs_tab_capability_audit)) }
         }
 
         if (tab == "config-audit") {
             // Audit body. Owns its own scrolling.
             ConfigAuditScreen(modifier = Modifier.fillMaxSize(), onOpenEntry = onConfigAuditEntryClick)
+        } else if (tab == "capability-audit") {
+            // [P1-4 capability audit] Also owns its own scrolling.
+            CapabilityAuditScreen(modifier = Modifier.fillMaxSize())
         } else {
             // Logs body — original layout. The LazyColumn picks up
             // viewport height since the scaffold gave us a Column slot.
