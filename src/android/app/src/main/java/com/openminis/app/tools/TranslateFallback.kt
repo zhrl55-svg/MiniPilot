@@ -21,14 +21,30 @@ object TranslateFallback {
     private const val TAG = "TranslateFallback"
     private const val MAX_CANDIDATES = 10
 
+    /**
+     * Translation runs on one aggregator only: Magpie. It is the provider the
+     * app already talks to and the one whose upstreams the user keeps on.
+     * Entries from other instances stay at the TAIL of the chain, so a full
+     * Magpie outage degrades to another provider instead of hard-failing.
+     */
+    private const val PREFERRED_PROVIDER = "Magpie"
+
     suspend fun translate(context: Context, text: String, target: String): String {
         val app = context.applicationContext as? MinisApp
             ?: error("MinisApp 未初始化")
         val repo = app.providerRepository
-        val candidates = repo.allVisibleEntries()
-            // One entry per model id: the same model can be listed under
-            // several provider instances, and burning candidate slots on
-            // duplicates of a dead upstream wastes the whole chain.
+        // One entry per model id: the same model can be listed under several
+        // provider instances, and burning candidate slots on duplicates of a
+        // dead upstream wastes the whole chain.
+        val all = repo.allVisibleEntries().distinctBy { it.baseModel.id }
+        val preferred = all.filter { entry ->
+            repo.instance(entry.providerInstanceId)?.label
+                ?.equals(PREFERRED_PROVIDER, ignoreCase = true) == true
+        }
+        // At most MAX-2 from Magpie, so two slots always stay free for the
+        // tail: if Magpie's whole top is upstreams that are switched off, the
+        // chain must still reach a provider that is not.
+        val candidates = (preferred.take(MAX_CANDIDATES - 2) + all)
             .distinctBy { it.baseModel.id }
             .take(MAX_CANDIDATES)
         if (candidates.isEmpty()) error("没有可用的模型")
