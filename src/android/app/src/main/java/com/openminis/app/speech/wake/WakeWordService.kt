@@ -2339,7 +2339,9 @@ class WakeWordService : Service() {
                 } + "模式了"
                 target == com.openminis.app.data.model.ChatMode.CHAT -> "好，进入闲聊"
                 target == com.openminis.app.data.model.ChatMode.TRANSLATE -> {
-                    translateTarget = com.openminis.app.tools.TranslateLanguage.DEFAULT
+                    // [T-translate-text-path] 目标语言挪到进程级单例，文本路径
+                    // 读同一份；进入翻译模式时回到自动方向。
+                    com.openminis.app.data.TranslateTargetStore.reset()
                     // [T-voice-translate-dir] Default is bidirectional, so the
                     // prompt must say so instead of naming one target language.
                     "好，进入翻译模式。说中文译成英文，说英文译成中文"
@@ -2572,9 +2574,10 @@ class WakeWordService : Service() {
 
     // ---------------------------------------------------------- translation mode
 
-    /** Target language of the current translation session; English by default. */
-    @Volatile
-    private var translateTarget = com.openminis.app.tools.TranslateLanguage.DEFAULT
+    // [T-translate-text-path] 目标语言的唯一真相已挪到进程级
+    // com.openminis.app.data.TranslateTargetStore：聊天页文本路径与语音
+    // 路径必须看到同一个值（语音说「翻成日语」后打字也译成日语）。这里不再
+    // 保留私有副本，否则两份状态会各说各话。
 
     /**
      * Handle one utterance while the session is in translation mode.
@@ -2594,12 +2597,15 @@ class WakeWordService : Service() {
         }
         // [T-voice-translate-dir] AUTO 模式下每句重新判断方向：中文→英文、
         // 英文→中文；显式「翻成日语」等仍固定目标语言。
-        val resolvedTarget = if (translateTarget == com.openminis.app.tools.TranslateLanguage.AUTO) {
+        // [T-translate-text-path] 目标语言从进程级单例读，与聊天页文本路径
+        // 共用；在本轮开头读一次，本轮内不被后面的口令切换影响。
+        val targetMode = com.openminis.app.data.TranslateTargetStore.current()
+        val resolvedTarget = if (targetMode == com.openminis.app.tools.TranslateLanguage.AUTO) {
             com.openminis.app.tools.TranslateLanguage.autoTargetFor(text)
         } else {
-            translateTarget
+            targetMode
         }
-        AppLogger.info(TAG, "翻译模式识别：$text target=$resolvedTarget mode=$translateTarget")
+        AppLogger.info(TAG, "翻译模式识别：$text target=$resolvedTarget mode=$targetMode")
         VoiceWakeState.trace(this, "翻译模式识别：$text")
         appendTranslateTurn(
             sessionId,
@@ -2614,13 +2620,13 @@ class WakeWordService : Service() {
         removeVad()
         publish(
             VoiceWakePhase.THINKING,
-            "翻译中 → ${com.openminis.app.tools.TranslateLanguage.display(translateTarget)}",
+            "翻译中 → ${com.openminis.app.tools.TranslateLanguage.display(targetMode)}",
         )
 
         // 「翻成英语」/「translate to ja」只在翻译模式内生效：确定性解析，
         // 不进模型、不烧 token。
         com.openminis.app.tools.TranslateLanguage.parseTarget(text)?.let { lang ->
-            translateTarget = lang
+            com.openminis.app.data.TranslateTargetStore.set(lang)
             AppLogger.info(TAG, "翻译目标语言：$lang")
             VoiceWakeState.trace(this, "翻译目标语言：$lang")
             speakCloud("已切换目标语言：${com.openminis.app.tools.TranslateLanguage.display(lang)}")
@@ -2697,7 +2703,10 @@ class WakeWordService : Service() {
             AppLogger.info(TAG, "翻译会话写入跳过：会话 $sessionId 尚未落库")
             return
         }
-        val parts = """[{"type":"text","value":${
+        // [T-translate-text-path] `displayOnly` 让这两条气泡留在聊天列表里，
+        // 但重新加载 / 重试 / 压缩时不会进 agentHistory（ChatHistoryRebuild
+        // 跳过该标记）。文本路径写同一个标记，两条路行为一致。
+        val parts = """[{"type":"text","displayOnly":true,"value":${
             com.openminis.app.tools.TranslateLanguage.partsValue(text)
         }}]"""
         val row = runCatching {

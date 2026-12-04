@@ -659,6 +659,9 @@ class ChatViewModel(
         // Removed once the retry-state regression is rooted out.
         private const val TAG_STREAM = "ChatVMStream"
 
+        /** [T-translate-text-path] 翻译模式文本路径的日志标签。 */
+        private const val TAG_TRANSLATE = "ChatVMTranslate"
+
         /**
          * Placeholder title a session carries until LLM title generation names
          * it. A SENTINEL, not a display string: `generateTitle`'s skip guard
@@ -3435,6 +3438,12 @@ class ChatViewModel(
     fun setChatMode(mode: ChatMode) {
         if (_chatMode.value == mode) return
         _chatMode.value = mode
+        // [T-translate-text-path] 进入翻译模式时目标语言回到自动方向，与
+        // 语音口令进入翻译模式的行为一致。语音路径写的是同一个进程级
+        // 单例，所以语音里切换的目标语言对输入框文本立刻生效。
+        if (mode == ChatMode.TRANSLATE) {
+            com.openminis.app.data.TranslateTargetStore.reset()
+        }
         val sid = realSessionId
         if (sid.isNotEmpty()) {
             ChatModeStore.remember(sid, mode)
@@ -9708,7 +9717,125 @@ class ChatViewModel(
         // [T-android-stop-sibling-subagent] New work in this session lifts the
         // stop: delegations from here on may drive the turn again.
         com.openminis.app.agent.jobs.AgentJobRegistry.clearDelegationMute(activeSessionId)
+        // [T-translate-text-path] 翻译模式下，聊天页的文本发送（打字、粘贴、
+        // 按住说话的识别结果都走这里）不再进 agent 流程：直接翻译、写两条
+        // display-only 气泡并朗读译文，和语音路径行为一致。带附件的发送不
+        // 截走（附件不参与翻译），仍按原流程处理。
+        if (_chatMode.value == ChatMode.TRANSLATE &&
+            _attachments.value.isEmpty() &&
+            text.isNotBlank()
+        ) {
+            submitTranslateText(text)
+            return
+        }
         sendMessage(text, skipContextCheck = false, headless = false)
+    }
+
+    /**
+     * [T-translate-text-path] 翻译模式的文本路径。
+     *
+     * 与语音路径（WakeWordService.handleTranslateUtterance）共用翻译端点
+     * 与兜底、目标语言状态和朗读通道，差异只有两处：
+     *  - 正文永远当内容翻译，不做 [com.openminis.app.tools.TranslateLanguage
+     *    .parseTarget] 口令解析（打字内容不能被当成「翻成日语」吃掉）；
+     *  - 不占用 [_isStreaming]，失败时输入框保持可用，可立刻发下一条。
+     *
+     * 两条气泡只写消息表并镜像到当前窗口，绝不进 agentHistory，所以模型
+     * 上下文看不到译文。
+     */
+    private fun submitTranslateText(rawText: String) {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            // Same barrier as sendMessage: never write into the transcript
+            // while loadSession is still replacing agentHistory/_messages.
+            if (!sessionLoaded.value && !com.openminis.app.crash.CrashFrequencyDetector.isSafeMode()) {
+                sessionLoaded.first { it }
+            }
+            val translateSession = ensureSession()
+            // 粘贴的大段文本在输入框里是 [Pasted#N] 占位符；翻译要的是真正
+            // 的正文。展开为单遍替换，展开后的内容不会被再次扫描。
+            val (body, consumedIds) =
+                com.openminis.app.ui.chat.expandPastePlaceholders(trimmed, _pastedTexts.value)
+            if (consumedIds.isNotEmpty()) {
+                _pastedTexts.value = _pastedTexts.value.filterNot { it.id in consumedIds }
+            }
+            val caption = consumedIds.fold(trimmed) { acc, id ->
+                acc.replace(com.openminis.app.ui.chat.PastedText.placeholderFor(id), "")
+            }.trim().ifEmpty { trimmed }
+            val targetMode = com.openminis.app.data.TranslateTargetStore.current()
+            val plan = com.openminis.app.tools.TranslateTextTurn.plan(caption, targetMode)
+            AppLogger.info(
+                TAG_TRANSLATE,
+                "翻译模式（文本）：$caption target=${plan.target} mode=$targetMode",
+            )
+            appendTranslateRow(translateSession, "user", plan.userText)
+
+            val translated = withContext(Dispatchers.IO) {
+                runCatching {
+                    com.openminis.app.tools.TranslateEndpoint.translate(body, plan.target)
+                }
+            }
+            var spoken = translated.getOrNull()
+            if (spoken.isNullOrBlank()) {
+                // 与语音路径相同的 429 兜底：免 key 端点限流后走 App 自己的
+                // 云端模型，不另造 HTTP 客户端、不绕过 TranslateEndpoint。
+                AppLogger.info(
+                    TAG_TRANSLATE,
+                    "翻译端点不可用：${translated.exceptionOrNull()?.message ?: "未知错误"}，尝试云端 LLM 兜底",
+                )
+                val fallback = withContext(Dispatchers.IO) {
+                    runCatching {
+                        com.openminis.app.tools.TranslateFallback.translate(context, body, plan.target)
+                    }
+                }
+                spoken = fallback.getOrNull()
+                if (spoken.isNullOrBlank()) {
+                    AppLogger.info(
+                        TAG_TRANSLATE,
+                        "翻译兜底也失败：${fallback.exceptionOrNull()?.message}",
+                    )
+                    // 可听见的失败提示；不写助手气泡，不占 _isStreaming。
+                    speakTranslateText("翻译服务暂时不可用，请稍后再说")
+                    return@launch
+                }
+            }
+            AppLogger.info(TAG_TRANSLATE, "译文 target=${plan.target} chars=${spoken.length}")
+            val assistantText = plan.assistantText(spoken)
+            appendTranslateRow(translateSession, "assistant", assistantText)
+            speakTranslateText(spoken)
+        }
+    }
+
+    /** 持久化一条 translation 气泡并镜像到当前打开窗口（display-only）。 */
+    private suspend fun appendTranslateRow(sessionId: String, role: String, text: String) {
+        // [T-translate-text-path] `displayOnly` keeps the row in the chat list
+        // but out of agentHistory after any reload (ChatHistoryRebuild skips
+        // it). Same flag the voice path writes.
+        val parts = """[{"type":"text","displayOnly":true,"value":${
+            com.openminis.app.tools.TranslateLanguage.partsValue(text)
+        }}]"""
+        val row = runCatching { chatRepository.appendMessage(sessionId, role, parts) }
+            .onFailure { AppLogger.info(TAG_TRANSLATE, "翻译行写入失败：${it.message}") }
+            .getOrNull() ?: return
+        appendExternalDisplayMessage(row.id, role, text)
+    }
+
+    /**
+     * 朗读译文。翻译模式是为口头交流服务的：无视「自动朗读回复」
+     * （readReplies）开关，只要没静音就出声；静音与麦克风占用门控仍然生效。
+     * 复用聊天页回复朗读器，云端/系统音色与普通回复一致。
+     */
+    private fun speakTranslateText(text: String) {
+        if (text.isBlank()) return
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            runCatching {
+                ensureReplyReader().speak(
+                    text,
+                    com.openminis.app.speech.SpeakPolicy(honorReadReplies = false, interrupt = true),
+                )
+            }.onFailure { AppLogger.info(TAG_TRANSLATE, "翻译朗读失败：${it.message}") }
+        }
     }
 
     /**
@@ -20632,6 +20759,13 @@ internal object ChatHistoryRebuild {
                 val array = org.json.JSONArray(partsJson)
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
+                    // [T-translate-text-path] Translation bubbles are
+                    // DISPLAY-ONLY: they stay in the chat list but must never
+                    // reach the model on a later reload, retry or compaction.
+                    // The flag is written next to the text part by the
+                    // translation paths (voice and chat text) and ignored by
+                    // every other producer, so existing rows are unaffected.
+                    if (obj.optBoolean("displayOnly", false)) continue
                     when (obj.optString("type")) {
                         "text" -> {
                             val value = obj.optString("value", "")
