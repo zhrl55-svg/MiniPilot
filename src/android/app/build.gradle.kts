@@ -332,7 +332,14 @@ tasks.named("preBuild") { dependsOn(copyBashismRules) }
 val pocketContractsDir = rootProject.file("../../../pocket-agent/contracts")
 val stagePocketContracts by tasks.registering(Copy::class) {
     from(pocketContractsDir) {
-        include("cn.12306.json", ".execution-surface.json")
+        // [2026-12-05 MiniPilot] The set of contracts shipped in the APK was
+        // hard-coded to cn.12306, so a contract that got registered into the
+        // execution surface afterwards (e.g. cn.douban.top250) never reached
+        // the device: registered but unusable. Ship the whole contract library
+        // instead; the execution-surface gate still decides what may actually
+        // run, so extra contracts stay inert.
+        include("*.json", ".execution-surface.json")
+        exclude("*.bak.*", "*.tmp.*")
     }
     into(layout.buildDirectory.dir("generated/pocketAgentAssets/contracts"))
 }
