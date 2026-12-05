@@ -227,3 +227,9 @@ minis-inbox/alerts.jsonl
 # Minis 派活单正文（运行期产物，不随仓库入库）
 minis-inbox/dispatch-*.md
 minis-inbox/dispatch-*.txt
+
+# --- 2026-12-05 新增：派发材料与临时产物不计入工作树 ---
+# 任务单是派发材料（随信箱走），不是仓库内容；提交它们会让调度器判 dirty_worktree
+minis-inbox/task-*.md
+# 传输/临时产物
+tmp/
