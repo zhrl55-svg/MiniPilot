@@ -66,7 +66,7 @@ class PocketCapabilityToolTest {
     @Test
     fun `description lists every advertised capability with its params`() {
         val description = PocketCapabilityTool.definition().description
-        assertEquals(15, PocketCapabilitySelector.ADVERTISED.size)
+        assertEquals(16, PocketCapabilitySelector.ADVERTISED.size)
         PocketCapabilitySelector.ADVERTISED.forEach { advertised ->
             assertTrue(
                 "description must advertise ${advertised.contractId}/${advertised.capability}",

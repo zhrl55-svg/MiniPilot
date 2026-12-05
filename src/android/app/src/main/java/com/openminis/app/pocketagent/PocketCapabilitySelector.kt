@@ -166,6 +166,12 @@ internal object PocketCapabilitySelector {
             "Polymarket 预测市场（按成交量）",
             "无",
         ),
+        Advertised(
+            "intl.x.timeline",
+            "list_timeline",
+            "X 首页时间线（登录态，凭据不离开 WebView）",
+            "无；先在 App 内置浏览器登录 x.com",
+        ),
     )
 
     /** 12306's own slots; only present for the legacy/12306 call shape. */
