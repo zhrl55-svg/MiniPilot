@@ -1,6 +1,7 @@
 {
   "file:D:/minis-src/tmp": "D:/minis-src/tmp/*",
   "shell:\"$ab\"": "\"$ab\" *",
+  "shell:(windows": "(windows *",
   "shell:adb devices": "adb devices *",
   "shell:adb devices;": "adb devices; *",
   "shell:adb forward": "adb forward *",
@@ -26,6 +27,7 @@
   "shell:mkdir": "mkdir *",
   "shell:netstat": "netstat *",
   "shell:powershell": "powershell *",
+  "shell:printf": "printf *",
   "shell:pwd": "pwd *",
   "shell:pwd;": "pwd; *",
   "shell:python": "python *",
@@ -36,6 +38,7 @@
   "shell:tail": "tail *",
   "shell:taskkill": "taskkill *",
   "shell:tasklist": "tasklist *",
+  "shell:type": "type *",
   "shell:uname": "uname *",
   "shell:wc": "wc *",
   "shell:where": "where *",
