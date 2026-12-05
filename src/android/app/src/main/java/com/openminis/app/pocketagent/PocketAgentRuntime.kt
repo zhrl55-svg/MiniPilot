@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -42,6 +43,7 @@ import pocketagent.auth.Grant
 import pocketagent.auth.GrantSet
 import pocketagent.auth.PrivacyFilter
 import pocketagent.auth.RedlineList
+import pocketagent.core.contract.ContractValidator
 import pocketagent.core.contract.ExecutionSurfaceEntry
 import pocketagent.core.contract.ExecutionSurfaceRegistry
 import pocketagent.core.contract.SurfaceDecision
@@ -114,24 +116,15 @@ internal fun interface StationPairBrowser {
 object PocketAgentRuntime {
 
     private const val TAG = "PocketAgentRuntime"
-    private const val CONTRACT_ASSET = "contracts/cn.12306.json"
     private const val SURFACE_ASSET = "contracts/.execution-surface.json"
     private const val LEDGER_RELATIVE_PATH = "pocket-agent/audit/ledger.jsonl"
     private const val DEFAULT_SESSION_ID = "local"
 
-    /** Execution-site tuple registered for `cn.12306/query_tickets` (design §5.2). */
-    private const val EXECUTION_SITE = "kyfw.12306.cn"
+    /** Asset path for a contract id; the id grammar is checked before use. */
+    private const val CONTRACT_ASSET_TEMPLATE = "contracts/%s.json"
 
-    private const val DEFAULT_MAX_RESULTS = 8
-    private const val MAX_RESULTS = 20
     private const val MAX_STATIONS_PER_SIDE = 3
-    private const val MAX_SALE_DAYS = 15L
 
-    private val SHANGHAI: ZoneId = ZoneId.of("Asia/Shanghai")
-
-    /** Departure window as the model sends it: `HH:mm-HH:mm`, inclusive. */
-    private val TIME_WINDOW: Regex =
-        Regex("""^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$""")
     private val mutex = Mutex()
 
     /** One ledger per process (design §5.1); the path is process-stable. */
@@ -165,20 +158,47 @@ object PocketAgentRuntime {
         registry: ExecutionSurfaceRegistry,
         contract: JsonObject,
         contractJsonCanonical: String,
+        /**
+         * When set, only this capability is checked (the generic path). Null
+         * keeps the historical behaviour: every capability the contract
+         * declares must be allowlisted.
+         */
+        capabilityName: String? = null,
+        /**
+         * Execution site to check against. The runtime passes the site the
+         * execution surface registered for (contract, capability); null falls
+         * back to the contract's first domain.
+         */
+        site: String? = null,
     ): SurfaceDecision {
         val contractId = contract.string("contract_id")
             ?: return deny("E_CAPABILITY_CONTEXT", "契约缺少 contract_id")
         val contractStatus = contract.string("status")
             ?: return deny("E_CAPABILITY_CONTEXT", "契约缺少 status")
-        val site = (contract["domains"] as? JsonArray)
+        val domains = (contract["domains"] as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-            ?.firstOrNull { it.isNotBlank() }
-            ?: return deny("E_CAPABILITY_CONTEXT", "契约缺少 domains")
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+        if (domains.isEmpty()) return deny("E_CAPABILITY_CONTEXT", "契约缺少 domains")
+        val resolvedSite = site?.takeIf { it.isNotBlank() }
+            ?: domains.first()
+        if (domains.none { it.equals(resolvedSite, ignoreCase = true) }) {
+            return deny("E_CAPABILITY_CONTEXT", "执行站点 $resolvedSite 不属于契约声明的 domains")
+        }
         val capabilities = (contract["capabilities"] as? JsonArray)
             ?.mapNotNull { it as? JsonObject }
             .orEmpty()
         if (capabilities.isEmpty()) {
             return deny("E_CAPABILITY_CONTEXT", "契约缺少 capabilities")
+        }
+        val selected = if (capabilityName == null) {
+            capabilities
+        } else {
+            val match = capabilities.filter { it.string("name") == capabilityName }
+            if (match.isEmpty()) {
+                return deny("E_CAPABILITY_UNKNOWN", "契约未声明能力 $capabilityName")
+            }
+            match
         }
 
         val evidenceHash = (contract["evidence"] as? JsonObject)?.string("hash")
@@ -189,8 +209,8 @@ object PocketAgentRuntime {
             (review["items"] as? JsonArray)?.isNotEmpty() == true
         val contractHash = PocketContractCanonicalizer.sha256(contractJsonCanonical)
 
-        for (capability in capabilities) {
-            val capabilityName = capability.string("name")
+        for (capability in selected) {
+            val name = capability.string("name")
                 ?: return deny("E_CAPABILITY_CONTEXT", "能力缺少 name")
             val actionType = capability.string("action_type")
                 ?: return deny("E_CAPABILITY_CONTEXT", "能力缺少 action_type")
@@ -202,8 +222,8 @@ object PocketAgentRuntime {
 
             val decision = registry.check(
                 contractId = contractId,
-                site = site,
-                capability = capabilityName,
+                site = resolvedSite,
+                capability = name,
                 authLevel = authLevel,
                 contractStatus = contractStatus,
                 actionType = actionType,
@@ -226,6 +246,11 @@ object PocketAgentRuntime {
      * gates run before any station-table access without creating WebViews.
      */
     internal class RuntimeEnvironment(
+        /**
+         * Legacy single-contract seam (cn.12306). Tests that predate the
+         * generic path inject it; [contractTexts] defaults to serving it for
+         * [PocketCapabilitySelector.TRAIN_CONTRACT_ID] only.
+         */
         val contractText: String?,
         val surfaceText: String?,
         val ledger: AuditLedger,
@@ -241,6 +266,16 @@ object PocketAgentRuntime {
         val appContext: Context? = null,
         /** Test seam replacing [AndroidStationPairBrowser]; production leaves it null. */
         val stationPairBrowser: StationPairBrowser? = null,
+        /**
+         * Contract text by contract id. Production reads
+         * `assets/contracts/<id>.json`; a null result is a refusal, never a
+         * fallback to another contract.
+         */
+        val contractTexts: (String) -> String? = { id ->
+            if (id == PocketCapabilitySelector.TRAIN_CONTRACT_ID) contractText else null
+        },
+        /** Test seam replacing [OkHttpFetcher] for http-engine capabilities. */
+        val httpFetcher: HttpFetcher? = null,
     )
 
     /**
@@ -255,10 +290,9 @@ object PocketAgentRuntime {
         settings.effectiveRoute(NetworkScope.BROWSER) !is NetworkRoute.Direct
 
     /**
-     * Runs one `pocket_capability` query. The caller supplies the model's raw
-     * arguments JSON (`from`/`to` required, `date`/`max_results`/
-     * `only_available`/`time_range` optional) and the chat session id for the
-     * audit trail.
+     * Runs one `pocket_capability` call. The caller supplies the model's raw
+     * arguments JSON (`contract_id` + `capability` + `params`, or the legacy
+     * 12306 `from`/`to` shape) and the chat session id for the audit trail.
      */
     suspend fun execute(
         context: Context,
@@ -266,10 +300,12 @@ object PocketAgentRuntime {
         sessionId: String?,
     ): ToolExecutionResult = runGoverned(argsJson, sessionId) {
         RuntimeEnvironment(
-            contractText = readAsset(context, CONTRACT_ASSET),
+            contractText = null,
             surfaceText = readAsset(context, SURFACE_ASSET),
             ledger = ledgerFor(context),
             appContext = context.applicationContext,
+            contractTexts = { id -> readAsset(context, CONTRACT_ASSET_TEMPLATE.format(id)) },
+            httpFetcher = OkHttpFetcher(),
         )
     }
 
@@ -286,7 +322,8 @@ object PocketAgentRuntime {
         environmentProvider: () -> RuntimeEnvironment,
     ): ToolExecutionResult {
         val toolTitle = bestEffortToolTitle(argsJson)
-        if (!mutex.tryLock()) return failure("E_DEVICE_BUSY", toolTitle)
+        val requestedContractId = bestEffortContractId(argsJson)
+        if (!mutex.tryLock()) return failure("E_DEVICE_BUSY", toolTitle, requestedContractId)
         try {
             return withContext(Dispatchers.IO) {
                 try {
@@ -300,7 +337,7 @@ object PocketAgentRuntime {
                         TAG,
                         "unexpected runtime failure: ${error.javaClass.simpleName}: ${error.message}",
                     )
-                    failure("E_UNEXPECTED", toolTitle)
+                    failure("E_UNEXPECTED", toolTitle, requestedContractId)
                 }
             }
         } finally {
@@ -308,51 +345,84 @@ object PocketAgentRuntime {
         }
     }
 
+    /**
+     * One governed execution of one capability.
+     *
+     * The pipeline order is unchanged from the 12306-only runtime:
+     *
+     *   parameter parse → contract load/canonicalize → capability select →
+     *   param validation → surface precheck → Authorizer → proxy gate →
+     *   (12306 only) station table → DECISION audit → execution →
+     *   TRACE audit → ASSERTION audit → format
+     *
+     * What changed is that every step is now driven by `contract_id` /
+     * `capability` instead of a compiled-in constant, and the engine is the
+     * one the capability declares. Nothing falls back: an unknown contract, an
+     * unknown capability, an unregistered tuple or an unusable engine is a
+     * refusal, never "run 12306 instead".
+     */
     private suspend fun executeGoverned(
         argsJson: String,
         sessionId: String?,
         toolTitle: String,
         environment: RuntimeEnvironment,
     ): ToolExecutionResult {
-        // 1. Parameter parse/validation.
-        val args = parseArgs(argsJson) ?: return failure("E_CAPABILITY_PARAMS", toolTitle)
+        // 1. Parameter parse/validation (this is also where contract_id and
+        //    capability are resolved; no contract is ever inferred beyond the
+        //    legacy from/to → cn.12306 dispatch).
+        val args = PocketCapabilitySelector.parse(argsJson)
+            ?: return failure("E_CAPABILITY_PARAMS", toolTitle, null)
+        val requestedContractId = args.contractId
 
         // 2. Contract load + canonical JSON (the hash the surface registered).
-        val contractText = environment.contractText
-            ?: return failure("E_CONTRACT_INVALID", toolTitle)
+        val contractText = environment.contractTexts(requestedContractId)
+            ?: return failure("E_CAPABILITY_UNREGISTERED", toolTitle, requestedContractId)
         val contract = runCatching { Json.parseToJsonElement(contractText).jsonObject }.getOrNull()
-            ?: return failure("E_CONTRACT_INVALID", toolTitle)
+            ?: return failure("E_CONTRACT_INVALID", toolTitle, requestedContractId)
         val canonicalContract = PocketContractCanonicalizer.canonicalJson(contract)
         val contractId = contract.string("contract_id")
-            ?: return failure("E_CONTRACT_INVALID", toolTitle)
-        val capability = primaryCapability(contract)
-            ?: return failure("E_CONTRACT_INVALID", toolTitle)
+            ?: return failure("E_CONTRACT_INVALID", toolTitle, requestedContractId)
+        if (contractId != requestedContractId) {
+            // The asset name and the contract's own id must agree, otherwise a
+            // renamed file could smuggle a different contract past the gate.
+            AppLogger.warning(TAG, "contract asset $requestedContractId declares $contractId")
+            return failure("E_CAPABILITY_CONTEXT", toolTitle, requestedContractId)
+        }
+        val capability = PocketCapabilitySelector.selectCapability(contract, args.capabilityName)
+            ?: return failure("E_CAPABILITY_UNKNOWN", toolTitle, contractId)
         val capabilityName = capability.string("name")
-            ?: return failure("E_CONTRACT_INVALID", toolTitle)
-        val paramsDigest = PrivacyFilter.digest(
-            PocketContractCanonicalizer.canonicalJson(
-                buildJsonObject {
-                    put("from", args.from)
-                    put("to", args.to)
-                    put("date", args.date)
-                    put("max_results", args.maxResults)
-                    put("only_available", args.onlyAvailable)
-                    args.timeRange?.let { put("time_range", it) }
-                },
-            ),
-        )
+            ?: return failure("E_CONTRACT_INVALID", toolTitle, contractId)
+        val isTrain = contractId == PocketCapabilitySelector.TRAIN_CONTRACT_ID &&
+            capabilityName == PocketCapabilitySelector.TRAIN_CAPABILITY
+        if (!isTrain) {
+            val reason = PocketCapabilitySelector.validateParams(capability, args.params)
+            if (reason != null) {
+                AppLogger.info(TAG, "$contractId/$capabilityName params rejected: $reason")
+                return failure("E_CAPABILITY_PARAMS", toolTitle, contractId, reason)
+            }
+        }
+        val paramsDigest = paramsDigest(args, isTrain)
         val evidenceRef = (contract["evidence"] as? JsonObject)?.string("hash")
 
         val ledger = environment.ledger
 
         // 3. Execution-surface precheck. A rejection is audited as a DECISION
         //    and performs zero network calls and zero execution.
-        val registry = loadSurfaceRegistry(environment.surfaceText)
-        val surface = registry?.let { precheck(it, contract, canonicalContract) }
-            ?: deny("E_CAPABILITY_UNREGISTERED", "执行面登记不可读")
-        if (!surface.allowed) {
-            val code = surface.code ?: "E_CAPABILITY_UNREGISTERED"
-            AppLogger.warning(TAG, "surface gate rejected $contractId/$capabilityName: $code ${surface.reason.orEmpty()}")
+        val surface = loadSurface(environment.surfaceText)
+            ?: return failure("E_CAPABILITY_UNREGISTERED", toolTitle, contractId)
+        val executionSurface = surface.registry
+        val registeredSite = surface.siteFor(contractId, capabilityName)
+        val decision = if (registeredSite == null) {
+            deny("E_CAPABILITY_UNREGISTERED", "$contractId/$capabilityName 未登记到执行面")
+        } else {
+            precheck(executionSurface, contract, canonicalContract, capabilityName, registeredSite)
+        }
+        if (!decision.allowed) {
+            val code = decision.code ?: "E_CAPABILITY_UNREGISTERED"
+            AppLogger.warning(
+                TAG,
+                "surface gate rejected $contractId/$capabilityName: $code ${decision.reason.orEmpty()}",
+            )
             val auditFailure = appendAudit(
                 ledger,
                 auditDraft(
@@ -368,44 +438,81 @@ object PocketAgentRuntime {
                     evidenceRef = evidenceRef,
                 ),
             )
-            return failure(code, toolTitle, auditFailure?.let { PocketCapabilityErrors.human("E_AUDIT_WRITE_FAILED") })
+            return failure(
+                code,
+                toolTitle,
+                contractId,
+                auditFailure?.let { PocketCapabilityErrorText.human("E_AUDIT_WRITE_FAILED", contractId) },
+            )
         }
-        // The precheck only allows a call when the registry loaded.
-        val executionSurface = registry
-            ?: return failure("E_CAPABILITY_UNREGISTERED", toolTitle)
 
         // 4. Authorization. A refusal is a governance failure: no station
         //    fetch, no audit execution record, no execution.
         val authorization = authorize(contractId, capabilityName, contract, paramsDigest)
         if (!authorization.allow || authorization.requiresConfirm) {
             AppLogger.warning(TAG, "authorization refused: ${authorization.reasonCode}")
-            return failure(authorization.reasonCode, toolTitle)
+            return failure(authorization.reasonCode, toolTitle, contractId)
         }
 
-        // 5. Proxy gate: 12306 traffic must stay on the direct path.
+        // 5. Proxy gate: capability traffic must stay on the direct path.
         if (environment.proxyActive()) {
             AppLogger.warning(TAG, "browser proxy is active; refusing to execute")
-            return failure("E_PROXY_ACTIVE", toolTitle)
+            return failure("E_PROXY_ACTIVE", toolTitle, contractId)
         }
 
-        // 6. Station table (contract-declared URL, after authorization only).
-        val stations = try {
-            environment.loadStations(contract)
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (error: Exception) {
-            AppLogger.warning(TAG, "station directory failed: ${error.javaClass.simpleName}: ${error.message}")
-            return failure("E_STATION_DIRECTORY", toolTitle)
-        }
-        val origins = TrainStationDirectory.resolve(stations, args.from).take(MAX_STATIONS_PER_SIDE)
-        val destinations = TrainStationDirectory.resolve(stations, args.to).take(MAX_STATIONS_PER_SIDE)
-        if (origins.isEmpty() || destinations.isEmpty()) {
-            AppLogger.info(
-                TAG,
-                "station resolution empty: from=${args.from} (${origins.size}), " +
-                    "to=${args.to} (${destinations.size})",
+        // 6. Build the executions. 12306 expands stations into pairs (max
+        //    3×3); every other capability is a single run.
+        val plans: List<ExecutionPlan> = if (isTrain) {
+            val train = args.train ?: return failure("E_CAPABILITY_PARAMS", toolTitle, contractId)
+            val stations = try {
+                environment.loadStations(contract)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Exception) {
+                AppLogger.warning(TAG, "station directory failed: ${error.javaClass.simpleName}: ${error.message}")
+                return failure("E_STATION_DIRECTORY", toolTitle, contractId)
+            }
+            val origins = TrainStationDirectory.resolve(stations, train.from).take(MAX_STATIONS_PER_SIDE)
+            val destinations = TrainStationDirectory.resolve(stations, train.to).take(MAX_STATIONS_PER_SIDE)
+            if (origins.isEmpty() || destinations.isEmpty()) {
+                AppLogger.info(
+                    TAG,
+                    "station resolution empty: from=${train.from} (${origins.size}), " +
+                        "to=${train.to} (${destinations.size})",
+                )
+                return failure("E_CAPABILITY_PARAMS", toolTitle, contractId)
+            }
+            origins.flatMap { origin ->
+                destinations.map { destination -> StationPair(origin, destination) }
+            }.map { pair ->
+                ExecutionPlan("${pair.from.name}→${pair.to.name}") {
+                    runStationPair(
+                        pair = pair,
+                        canonicalContract = canonicalContract,
+                        capability = capability,
+                        capabilityName = capabilityName,
+                        site = registeredSite.orEmpty(),
+                        train = train,
+                        registry = executionSurface,
+                        environment = environment,
+                    )
+                }
+            }
+        } else {
+            listOf(
+                ExecutionPlan("") {
+                    runCapability(
+                        contract = contract,
+                        canonicalContract = canonicalContract,
+                        capability = capability,
+                        capabilityName = capabilityName,
+                        site = registeredSite.orEmpty(),
+                        params = args.params,
+                        registry = executionSurface,
+                        environment = environment,
+                    )
+                },
             )
-            return failure("E_CAPABILITY_PARAMS", toolTitle)
         }
 
         // 7. DECISION audit: failure stops the run before any execution.
@@ -427,38 +534,34 @@ object PocketAgentRuntime {
             ),
         )
         if (decisionFailure != null) {
-            AppLogger.warning(TAG, "decision audit failed: ${decisionFailure.javaClass.simpleName}: ${decisionFailure.message}")
-            return failure("E_AUDIT_WRITE_FAILED", toolTitle)
+            AppLogger.warning(
+                TAG,
+                "decision audit failed: ${decisionFailure.javaClass.simpleName}: ${decisionFailure.message}",
+            )
+            return failure("E_AUDIT_WRITE_FAILED", toolTitle, contractId)
         }
 
-        // 8. Station-pair loop: at most 3 origins × 3 destinations (design §7.1).
-        val pairs = origins.flatMap { origin ->
-            destinations.map { destination -> StationPair(origin, destination) }
-        }
+        // 8. Execution loop: one TRACE per executed run.
         val rows = mutableListOf<TicketRow>()
+        val items = mutableListOf<JsonElement>()
         val queried = mutableListOf<String>()
-        var failedPairs = 0
-        var pairError: String? = null
+        var failedRuns = 0
+        var runError: String? = null
         val assertionFailures = mutableListOf<String>()
         val unstableNotes = mutableListOf<String>()
-        for (pair in pairs) {
-            val outcome = runStationPair(
-                pair = pair,
-                canonicalContract = canonicalContract,
-                capability = capability,
-                capabilityName = capabilityName,
-                args = args,
-                registry = executionSurface,
-                environment = environment,
-            )
+        for (plan in plans) {
+            val outcome = plan.run()
             if (!outcome.executed) {
                 // No executor is available on this host (for example a JVM
                 // test without an Android context). No network and no
                 // execution happened, so no TRACE is written.
-                return failure(outcome.code ?: "E_CAPABILITY_EXECUTOR_UNAVAILABLE", toolTitle)
+                return failure(
+                    outcome.code ?: "E_CAPABILITY_EXECUTOR_UNAVAILABLE",
+                    toolTitle,
+                    contractId,
+                )
             }
 
-            val pairRows = outcome.rows
             val traceFailure = appendAudit(
                 ledger,
                 auditDraft(
@@ -470,17 +573,30 @@ object PocketAgentRuntime {
                     approvalRef = "auth:${authorization.level.name}:${authorization.reasonCode}",
                     result = outcome.traceResult,
                     beforeHash = "trace:before",
-                    afterHash = rowsDigest(pairRows.orEmpty(), outcome.code),
+                    afterHash = outcomeDigest(outcome),
                     evidenceRef = evidenceRef,
                     scope = authorization.scope,
                     taskId = authorization.taskId,
                 ),
             )
             if (traceFailure != null) {
-                AppLogger.warning(TAG, "trace audit failed: ${traceFailure.javaClass.simpleName}: ${traceFailure.message}")
-                // The pair already ran; include its data in the failure result.
-                if (pairRows != null) rows += pairRows
-                return traceAuditFailure(args, rows, toolTitle)
+                AppLogger.warning(
+                    TAG,
+                    "trace audit failed: ${traceFailure.javaClass.simpleName}: ${traceFailure.message}",
+                )
+                // The run already happened; include its data in the failure result.
+                outcome.rows?.let { rows.addAll(it) }
+                outcome.items?.let { items.addAll(it) }
+                return traceAuditFailure(
+                    args = args,
+                    contract = contract,
+                    capability = capability,
+                    rows = rows,
+                    items = items,
+                    isTrain = isTrain,
+                    toolTitle = toolTitle,
+                    contractId = contractId,
+                )
             }
 
             // [T-036] The contract's assertions are part of the result. Before
@@ -508,13 +624,14 @@ object PocketAgentRuntime {
                 if (assertionAuditFailure != null) {
                     AppLogger.warning(
                         TAG,
-                        "assertion audit failed: ${assertionAuditFailure.javaClass.simpleName}: ${assertionAuditFailure.message}",
+                        "assertion audit failed: ${assertionAuditFailure.javaClass.simpleName}: " +
+                            assertionAuditFailure.message,
                     )
-                    return failure("E_AUDIT_WRITE_FAILED", toolTitle)
+                    return failure("E_AUDIT_WRITE_FAILED", toolTitle, contractId)
                 }
             }
             if (outcome.assertionFailures.isNotEmpty()) {
-                assertionFailures += "${pair.from.name}→${pair.to.name}: " +
+                assertionFailures += (if (plan.label.isEmpty()) "" else "${plan.label}: ") +
                     outcome.assertionFailures.joinToString("；") { "${it.kind} ${it.detail}" }
             }
             if (!outcome.settled) {
@@ -522,80 +639,140 @@ object PocketAgentRuntime {
                     outcome.samples.joinToString("→").ifEmpty { "—" } + "）"
             }
 
-            if (pairRows != null) {
-                rows += pairRows
-                queried += "${pair.from.name}→${pair.to.name}"
+            val runItems = outcome.items
+            if (runItems != null) {
+                items.addAll(runItems)
+                outcome.rows?.let { rows.addAll(it) }
+                if (plan.label.isNotEmpty()) queried += plan.label
             } else {
-                failedPairs++
-                pairError = outcome.code
+                failedRuns++
+                runError = outcome.code
             }
         }
         // [T-036] Assertion failures are never downgraded to "no rows": the
         // data exists but does not satisfy the contract, so the tool refuses
         // and names the assertion, the expectation and the actual value. This
-        // check runs before the all-pairs-failed check so a broken selector
+        // check runs before the all-runs-failed check so a broken selector
         // reports the field instead of a generic parse error.
         if (assertionFailures.isNotEmpty()) {
-            return failure("E_ASSERTION_FAILED", toolTitle, assertionFailures.joinToString("\n"))
+            return failure("E_ASSERTION_FAILED", toolTitle, contractId, assertionFailures.joinToString("\n"))
         }
 
-        // All failed → failure. Any successful pair (even with zero rows) is a
+        // All failed → failure. Any successful run (even with zero rows) is a
         // valid query: an empty result is success, not a governance failure.
-        if (failedPairs == pairs.size) {
-            return failure(pairError ?: "E_RESULT_PARSE", toolTitle)
+        if (failedRuns == plans.size) {
+            return failure(runError ?: "E_RESULT_PARSE", toolTitle, contractId)
         }
 
         // 9. Format. An empty filtered list is still a valid, successful query.
-        val filtered = if (args.onlyAvailable) rows.filter(::hasAvailability) else rows
-        // A departure window can only be honoured when every kept row carries
-        // the contract's start_time. Missing it is a shape change, not "no
-        // trains matched", so refuse instead of silently returning nothing.
-        if (args.timeRange != null && filtered.any { it.startTime.isBlank() }) {
-            return failure(
-                "E_RESULT_PARSE",
-                toolTitle,
-                "结果缺少发车时刻，无法按 ${args.timeRange} 筛选。",
-            )
-        }
-        val formatted = PocketCapabilityResultFormatter.format(
-            rows = filtered,
-            from = args.from,
-            to = args.to,
-            date = args.date,
-            maxResults = args.maxResults,
-            timeRange = args.timeRange,
-            reportedRows = rows.size,
-        )
-        val stationNote = if (queried.size < pairs.size) {
-            "\n实际查询站对：${queried.distinct().joinToString("、")}"
-        } else {
-            ""
-        }
         val unstableNote = if (unstableNotes.isEmpty()) {
             ""
         } else {
             "\n" + unstableNotes.distinct().joinToString("\n")
         }
-        return formatted.copy(
-            output = formatted.output + stationNote + unstableNote,
-            toolTitle = toolTitle,
-        )
+        return if (isTrain) {
+            val train = args.train ?: return failure("E_CAPABILITY_PARAMS", toolTitle, contractId)
+            val filtered = if (args.onlyAvailable) rows.filter(::hasAvailability) else rows
+            // A departure window can only be honoured when every kept row carries
+            // the contract's start_time. Missing it is a shape change, not "no
+            // trains matched", so refuse instead of silently returning nothing.
+            if (args.timeRange != null && filtered.any { it.startTime.isBlank() }) {
+                return failure(
+                    "E_RESULT_PARSE",
+                    toolTitle,
+                    contractId,
+                    "结果缺少发车时刻，无法按 ${args.timeRange} 筛选。",
+                )
+            }
+            val formatted = PocketCapabilityResultFormatter.format(
+                rows = filtered,
+                from = train.from,
+                to = train.to,
+                date = train.date,
+                maxResults = args.maxResults,
+                timeRange = args.timeRange,
+                reportedRows = rows.size,
+            )
+            val stationNote = if (queried.size < plans.size) {
+                "\n实际查询站对：${queried.distinct().joinToString("、")}"
+            } else {
+                ""
+            }
+            formatted.copy(
+                output = formatted.output + stationNote + unstableNote,
+                toolTitle = toolTitle,
+            )
+        } else {
+            val formatted = PocketCapabilityGenericFormatter.format(
+                contract = contract,
+                capability = capability,
+                items = JsonArray(items),
+                maxResults = args.maxResults,
+            )
+            formatted.copy(
+                output = formatted.output + unstableNote,
+                toolTitle = toolTitle,
+            )
+        }
     }
 
-    // ------------------------------------------------- station-pair runner
+    /**
+     * Privacy-preserving digest of the call parameters. The 12306 shape is
+     * unchanged (existing audits keep their digests); every other capability
+     * digests its contract id, capability and declared params.
+     */
+    private fun paramsDigest(
+        args: PocketCapabilitySelector.ParsedArgs,
+        isTrain: Boolean,
+    ): String = PrivacyFilter.digest(
+        PocketContractCanonicalizer.canonicalJson(
+            if (isTrain) {
+                val train = args.train
+                buildJsonObject {
+                    put("from", train?.from.orEmpty())
+                    put("to", train?.to.orEmpty())
+                    put("date", train?.date.orEmpty())
+                    put("max_results", args.maxResults)
+                    put("only_available", args.onlyAvailable)
+                    args.timeRange?.let { put("time_range", it) }
+                }
+            } else {
+                buildJsonObject {
+                    put("contract_id", args.contractId)
+                    put("capability", args.capabilityName.orEmpty())
+                    put("params", args.params)
+                    put("max_results", args.maxResults)
+                }
+            },
+        ),
+    )
+
+    // ------------------------------------------------------------- runners
 
     private data class StationPair(val from: Station, val to: Station)
 
-    /** `executed=false` means no BrowserRun happened (nothing to audit). */
-    private data class PairOutcome(
+    /** One labelled execution the governed loop runs and audits. */
+    private class ExecutionPlan(
+        val label: String,
+        val run: suspend () -> ExecutionOutcome,
+    )
+
+    /**
+     * `executed=false` means nothing ran (no executor on this host), so there
+     * is nothing to audit. `items == null` with `executed=true` means the run
+     * happened but its result is unusable (E_RESULT_PARSE and friends).
+     */
+    private data class ExecutionOutcome(
         val executed: Boolean,
+        val items: JsonArray? = null,
+        /** 12306 only: the parsed ticket rows behind [items]. */
         val rows: List<TicketRow>? = null,
         val code: String? = null,
         /**
          * TRACE `result`: `ok` / `failed` / `unknown` / `assertion_failed`
          * (design §5.8 + T-036).
          */
-        val traceResult: String = if (rows != null) "ok" else "failed",
+        val traceResult: String = if (items != null) "ok" else "failed",
         /** [T-036] Whether the page stopped changing before extraction. */
         val settled: Boolean = true,
         /** Row counts sampled while waiting; shown when settled=false. */
@@ -606,33 +783,62 @@ object PocketAgentRuntime {
         val assertionCount: Int = 0,
         /** [T-036] Failed assertions, empty when all passed. */
         val assertionFailures: List<ContractAssertionFailure> = emptyList(),
+        /** Rows matching `result_matches_param`, when the engine reported it. */
+        val matchCount: Int? = null,
+        /** Whether this run belongs to the 12306 ticket capability. */
+        val train: Boolean = false,
     )
 
+    /** Engine kinds this host can execute. */
+    private enum class EngineKind { WEBVIEW, HTTP }
+
+    private data class SelectedEngine(val kind: EngineKind, val engine: JsonObject)
+
     /**
-     * Task 6 execution seam: one station pair gets its own WebView pair and
-     * BrowserRun (never shared across pairs), runs the contract capability
-     * through `PocketToolFacade.executeCapability`, and parses the
-     * `BrowserRunResult` envelope into [TicketRow]s.
-     *
-     * The returned [PairOutcome] does not write TRACE itself: the loop in
-     * [executeGoverned] owns the single TRACE record per executed pair.
-     * There is no direct-HTTP fallback; when no browser executor exists the
-     * outcome is `executed=false` and the run fails closed.
+     * Resolves the engine the capability declares, in declaration order, and
+     * refuses everything else. There is no cross-engine fallback: a capability
+     * that declares a webview engine never silently runs over HTTP (12306's
+     * encrypted query endpoint is exactly that trap), and an engine marked
+     * `_do_not_use` / `response_opaque` is refused even when selected.
+     */
+    private fun selectEngine(contract: JsonObject, capability: JsonObject): SelectedEngine? {
+        val engines = contract["engines"] as? JsonObject ?: return null
+        val declared = (capability["engines"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            .orEmpty()
+        val names = declared.ifEmpty { engines.keys.toList() }
+        for (name in names) {
+            val engine = engines[name] as? JsonObject ?: return null
+            val type = engine.string("type")
+            if (type == null || type == "webview") return SelectedEngine(EngineKind.WEBVIEW, engine)
+            if (type == "http" && PocketCapabilityHttpEngine.isUsable(engine)) {
+                return SelectedEngine(EngineKind.HTTP, engine)
+            }
+            return null
+        }
+        return null
+    }
+
+    /**
+     * One 12306 station pair: its own WebView pair and BrowserRun (never
+     * shared across pairs), executed through `PocketToolFacade`.
      */
     private suspend fun runStationPair(
         pair: StationPair,
         canonicalContract: String,
         capability: JsonObject,
         capabilityName: String,
-        args: QueryArgs,
+        site: String,
+        train: PocketCapabilitySelector.TrainArgs,
         registry: ExecutionSurfaceRegistry,
         environment: RuntimeEnvironment,
-    ): PairOutcome {
+    ): ExecutionOutcome {
         val browser = environment.stationPairBrowser
             ?: environment.appContext?.let { AndroidStationPairBrowser(it, registry) }
-            ?: return PairOutcome(
+            ?: return ExecutionOutcome(
                 executed = false,
                 code = "E_CAPABILITY_EXECUTOR_UNAVAILABLE",
+                train = true,
             )
 
         // Contract capability params (§5.2 step 7): station names/codes + date.
@@ -641,74 +847,171 @@ object PocketAgentRuntime {
             put("from_code", pair.from.code)
             put("to_name", pair.to.name)
             put("to_code", pair.to.code)
-            put("date", args.date)
+            put("date", train.date)
         }
         if (environment.stationPairBrowser == null) {
             AppLogger.info(TAG, "station pair ${pair.from.name}→${pair.to.name}: starting BrowserRun")
         }
-        return pairOutcome(
-            browser.run(canonicalContract, capabilityName, EXECUTION_SITE, params),
-            pair,
-            capability,
-            params,
+        return executionOutcome(
+            browser.run(canonicalContract, capabilityName, site, params),
+            label = "${pair.from.name}→${pair.to.name}",
+            capability = capability,
+            params = params,
+            train = true,
         )
     }
 
-    private fun pairOutcome(
+    /**
+     * One run of any other capability: webview through
+     * `PocketToolFacade.executeCapability`, or the contract's own http engine.
+     */
+    private suspend fun runCapability(
+        contract: JsonObject,
+        canonicalContract: String,
+        capability: JsonObject,
+        capabilityName: String,
+        site: String,
+        params: JsonObject,
+        registry: ExecutionSurfaceRegistry,
+        environment: RuntimeEnvironment,
+    ): ExecutionOutcome {
+        val selected = selectEngine(contract, capability)
+            ?: return ExecutionOutcome(
+                executed = false,
+                code = "E_CAPABILITY_EXECUTOR_UNAVAILABLE",
+            )
+        return when (selected.kind) {
+            EngineKind.WEBVIEW -> {
+                val browser = environment.stationPairBrowser
+                    ?: environment.appContext?.let { AndroidStationPairBrowser(it, registry) }
+                    ?: return ExecutionOutcome(
+                        executed = false,
+                        code = "E_CAPABILITY_EXECUTOR_UNAVAILABLE",
+                    )
+                executionOutcome(
+                    browser.run(canonicalContract, capabilityName, site, params),
+                    label = capabilityName,
+                    capability = capability,
+                    params = params,
+                    train = false,
+                )
+            }
+
+            EngineKind.HTTP -> {
+                val fetcher = environment.httpFetcher
+                    ?: return ExecutionOutcome(
+                        executed = false,
+                        code = "E_CAPABILITY_EXECUTOR_UNAVAILABLE",
+                    )
+                // The http path does not go through PocketToolFacade, so the
+                // facade's contract validation is repeated here: an invalid
+                // contract must not reach the network.
+                val validation = ContractValidator.validate(canonicalContract)
+                if (!validation.ok) {
+                    AppLogger.warning(
+                        TAG,
+                        "contract validation failed: " +
+                            validation.errors.joinToString("; ") { "${it.path}:${it.code}" },
+                    )
+                    return ExecutionOutcome(
+                        executed = true,
+                        code = "E_CONTRACT_INVALID",
+                        traceResult = "failed",
+                    )
+                }
+                when (val outcome = PocketCapabilityHttpEngine.run(selected.engine, params, fetcher)) {
+                    is PocketCapabilityHttpEngine.Outcome.Completed ->
+                        envelopeOutcome(
+                            outcome.resultJson,
+                            label = capabilityName,
+                            capability = capability,
+                            params = params,
+                            train = false,
+                        )
+
+                    is PocketCapabilityHttpEngine.Outcome.Failed -> {
+                        AppLogger.warning(TAG, "$capabilityName http run failed: ${outcome.code} ${outcome.reason}")
+                        ExecutionOutcome(
+                            executed = true,
+                            code = outcome.code,
+                            traceResult = "failed",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun executionOutcome(
         execution: PairExecution,
-        pair: StationPair,
+        label: String,
         capability: JsonObject,
         params: JsonObject,
-    ): PairOutcome =
+        train: Boolean,
+    ): ExecutionOutcome =
         when (execution) {
-            is PairExecution.Completed -> pairOutcome(execution.resultJson, pair, capability, params)
+            is PairExecution.Completed ->
+                envelopeOutcome(execution.resultJson, label, capability, params, train)
 
             is PairExecution.Refused -> {
                 AppLogger.warning(
                     TAG,
-                    "station pair ${pair.from.name}→${pair.to.name} refused: " +
-                        "${execution.error.code} ${execution.error.message}",
+                    "$label refused: ${execution.error.code} ${execution.error.message}",
                 )
-                PairOutcome(executed = true, code = execution.error.code, traceResult = "failed")
+                ExecutionOutcome(
+                    executed = true,
+                    code = execution.error.code,
+                    traceResult = "failed",
+                    train = train,
+                )
             }
 
             PairExecution.TimedOut -> {
-                AppLogger.warning(TAG, "station pair ${pair.from.name}→${pair.to.name}: callback timeout")
-                PairOutcome(executed = true, code = "E_TIMEOUT", traceResult = "unknown")
+                AppLogger.warning(TAG, "$label: callback timeout")
+                ExecutionOutcome(
+                    executed = true,
+                    code = "E_TIMEOUT",
+                    traceResult = "unknown",
+                    train = train,
+                )
             }
         }
 
-    private fun pairOutcome(
+    private fun envelopeOutcome(
         resultJson: String,
-        pair: StationPair,
+        label: String,
         capability: JsonObject,
         params: JsonObject,
-    ): PairOutcome {
+        train: Boolean,
+    ): ExecutionOutcome {
         val envelope = runCatching { Json.parseToJsonElement(resultJson).jsonObject }.getOrNull()
-            ?: return parseFailure(pair, "envelope is not a JSON object", resultJson)
+            ?: return parseFailure(label, "envelope is not a JSON object", resultJson, train)
         val status = RunStatus.entries.firstOrNull { it.wire == envelope.string("status") }
-            ?: return parseFailure(pair, "status missing or unknown", resultJson)
+            ?: return parseFailure(label, "status missing or unknown", resultJson, train)
 
         return when (status) {
             RunStatus.OK -> {
                 val value = envelope["value"] as? JsonObject
                 val items = itemsOf(envelope)
-                    ?: return parseFailure(pair, "result.value.itemsAll missing or malformed", resultJson)
+                    ?: return parseFailure(label, "result.value.itemsAll missing or malformed", resultJson, train)
                 // Assertions run before the parse verdict: a broken train_no
                 // selector extracts nulls, which drops every row. Reporting
                 // E_RESULT_PARSE first would hide which field broke, so the
                 // assertion detail must win whenever one failed.
-                val rows = parseTicketRows(items)
+                val rows = if (train) parseTicketRows(items) else null
                 val settled = (value?.get("settled") as? JsonPrimitive)?.booleanOrNull ?: true
                 val samples = (value?.get("samples") as? JsonArray)
                     ?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }
                     .orEmpty()
                 val rowsSeen = (value?.get("rowsSeen") as? JsonPrimitive)?.intOrNull ?: items.size
+                val matchCount = (value?.get("matchCount") as? JsonPrimitive)?.intOrNull
                 val assertions = capability["assertions"] as? JsonArray
-                val assertionFailures = ContractResultAssertions.evaluate(assertions, items, params)
-                if (rows == null && assertionFailures.isEmpty()) {
-                    return parseFailure(pair, "result.value.itemsAll malformed", resultJson)
+                val assertionFailures =
+                    PocketCapabilityAssertions.evaluate(assertions, items, params, matchCount)
+                if (train && rows == null && assertionFailures.isEmpty()) {
+                    return parseFailure(label, "result.value.itemsAll malformed", resultJson, train)
                 }
+                val usable = !train || rows != null
                 val traceResult = when {
                     assertionFailures.isNotEmpty() -> "assertion_failed"
                     !settled -> "unknown"
@@ -716,44 +1019,56 @@ object PocketAgentRuntime {
                 }
                 AppLogger.info(
                     TAG,
-                    "station pair ${pair.from.name}→${pair.to.name}: ${rows?.size ?: 0} row(s) " +
-                        "(settled=$settled rowsSeen=$rowsSeen samples=${samples.joinToString("→")}, " +
-                        "assertions=${assertions?.size ?: 0} failed=${assertionFailures.size})",
+                    "$label: ${items.size} row(s) (settled=$settled rowsSeen=$rowsSeen " +
+                        "samples=${samples.joinToString("→")}, assertions=${assertions?.size ?: 0} " +
+                        "failed=${assertionFailures.size})",
                 )
-                PairOutcome(
+                ExecutionOutcome(
                     executed = true,
+                    items = if (usable) items else null,
                     rows = rows,
-                    code = if (rows == null) "E_RESULT_PARSE" else null,
+                    code = if (usable) null else "E_RESULT_PARSE",
                     traceResult = traceResult,
                     settled = settled,
                     samples = samples,
                     rowsSeen = rowsSeen,
                     assertionCount = assertions?.size ?: 0,
                     assertionFailures = assertionFailures,
+                    matchCount = matchCount,
+                    train = train,
                 )
             }
 
             RunStatus.UNKNOWN -> {
                 val code = browserFailureCode(envelope)
-                AppLogger.warning(TAG, "station pair ${pair.from.name}→${pair.to.name}: unknown result ($code)")
-                PairOutcome(executed = true, code = code, traceResult = "unknown")
+                AppLogger.warning(TAG, "$label: unknown result ($code)")
+                ExecutionOutcome(executed = true, code = code, traceResult = "unknown", train = train)
             }
 
             RunStatus.FAILED -> {
                 val code = browserFailureCode(envelope)
-                AppLogger.warning(TAG, "station pair ${pair.from.name}→${pair.to.name}: failed ($code)")
-                PairOutcome(executed = true, code = code, traceResult = "failed")
+                AppLogger.warning(TAG, "$label: failed ($code)")
+                ExecutionOutcome(executed = true, code = code, traceResult = "failed", train = train)
             }
         }
     }
 
-    private fun parseFailure(pair: StationPair, reason: String, resultJson: String): PairOutcome {
+    private fun parseFailure(
+        label: String,
+        reason: String,
+        resultJson: String,
+        train: Boolean,
+    ): ExecutionOutcome {
         AppLogger.warning(
             TAG,
-            "station pair ${pair.from.name}→${pair.to.name}: result parse failed " +
-                "($reason): ${resultJson.take(300)}",
+            "$label: result parse failed ($reason): ${resultJson.take(300)}",
         )
-        return PairOutcome(executed = true, code = "E_RESULT_PARSE", traceResult = "failed")
+        return ExecutionOutcome(
+            executed = true,
+            code = "E_RESULT_PARSE",
+            traceResult = "failed",
+            train = train,
+        )
     }
 
     /**
@@ -910,33 +1225,37 @@ object PocketAgentRuntime {
         taskId = taskId,
     )
 
-    /** Deterministic, canonical digest of one pair's result (design §5.8). */
-    private fun rowsDigest(rows: List<TicketRow>, code: String?): String {
+    /** Deterministic, canonical digest of one run's result (design §5.8). */
+    private fun outcomeDigest(outcome: ExecutionOutcome): String {
         val document = buildJsonObject {
-            put("rows", buildJsonArray {
-                rows.forEach { row ->
-                    add(buildJsonObject {
-                        put("train_no", row.trainNo)
-                        put("start_time", row.startTime)
-                        put("arrive_time", row.arriveTime)
-                        put("duration", row.duration)
-                        put("seats", buildJsonObject {
-                            row.seats.forEach { (name, seat) ->
-                                put(name, buildJsonObject {
-                                    put("price", seat.price)
-                                    put("left", seat.left)
-                                })
-                            }
+            if (outcome.train) {
+                put("rows", buildJsonArray {
+                    outcome.rows.orEmpty().forEach { row ->
+                        add(buildJsonObject {
+                            put("train_no", row.trainNo)
+                            put("start_time", row.startTime)
+                            put("arrive_time", row.arriveTime)
+                            put("duration", row.duration)
+                            put("seats", buildJsonObject {
+                                row.seats.forEach { (name, seat) ->
+                                    put(name, buildJsonObject {
+                                        put("price", seat.price)
+                                        put("left", seat.left)
+                                    })
+                                }
+                            })
                         })
-                    })
-                }
-            })
-            code?.let { put("error", it) }
+                    }
+                })
+            } else {
+                put("items", outcome.items ?: JsonArray(emptyList()))
+            }
+            outcome.code?.let { put("error", it) }
         }
         return PocketContractCanonicalizer.sha256(PocketContractCanonicalizer.canonicalJson(document))
     }
 
-    /** Deterministic digest of one pair's assertion outcome (T-036). */
+    /** Deterministic digest of one run's assertion outcome (T-036). */
     private fun assertionDigest(failures: List<ContractAssertionFailure>): String {
         val document = buildJsonArray {
             failures.forEach { failure ->
@@ -950,28 +1269,40 @@ object PocketAgentRuntime {
     }
 
     private fun traceAuditFailure(
-        args: QueryArgs,
+        args: PocketCapabilitySelector.ParsedArgs,
+        contract: JsonObject,
+        capability: JsonObject,
         rows: List<TicketRow>,
+        items: List<JsonElement>,
+        isTrain: Boolean,
         toolTitle: String,
+        contractId: String,
     ): ToolExecutionResult {
-        val completed = if (rows.isEmpty()) {
-            ""
-        } else {
-            // This is the audit-failure path; formatting is best-effort and
-            // must not replace the audit message with an exception.
-            runCatching {
-                "\n" + PocketCapabilityResultFormatter.format(
+        // This is the audit-failure path; formatting is best-effort and must
+        // not replace the audit message with an exception.
+        val completed = runCatching {
+            val text = if (isTrain) {
+                val train = args.train
+                PocketCapabilityResultFormatter.format(
                     rows = rows,
-                    from = args.from,
-                    to = args.to,
-                    date = args.date,
+                    from = train?.from.orEmpty(),
+                    to = train?.to.orEmpty(),
+                    date = train?.date.orEmpty(),
                     maxResults = args.maxResults,
                     timeRange = args.timeRange,
                 ).output
-            }.getOrDefault("")
-        }
+            } else {
+                PocketCapabilityGenericFormatter.format(
+                    contract = contract,
+                    capability = capability,
+                    items = JsonArray(items),
+                    maxResults = args.maxResults,
+                ).output
+            }
+            if (rows.isEmpty() && items.isEmpty()) "" else "\n" + text
+        }.getOrDefault("")
         return ToolExecutionResult(
-            PocketCapabilityErrors.human("E_AUDIT_WRITE_FAILED") +
+            PocketCapabilityErrorText.human("E_AUDIT_WRITE_FAILED", contractId) +
                 "\n查询已完成但审计写入失败。" + completed,
             success = false,
             toolTitle = toolTitle,
@@ -980,12 +1311,26 @@ object PocketAgentRuntime {
 
     // ------------------------------------------------------------- surfaces
 
+    /** The registry plus the raw entries, so the registered site can be found. */
+    private class Surface(
+        val registry: ExecutionSurfaceRegistry,
+        val entries: List<ExecutionSurfaceEntry>,
+    ) {
+        /**
+         * The site the execution surface registered for this tuple, or null
+         * when the capability is not registered at all. The runtime uses the
+         * registered site (never a guessed one) for the gate and the executor.
+         */
+        fun siteFor(contractId: String, capability: String): String? =
+            entries.firstOrNull { it.contractId == contractId && it.capability == capability }?.site
+    }
+
     /**
      * Parses `contracts/.execution-surface.json` with the public
      * [ExecutionSurfaceEntry] constructor. Returns null when the text is
      * unavailable or any entry is invalid, so callers fail closed.
      */
-    private fun loadSurfaceRegistry(text: String?): ExecutionSurfaceRegistry? {
+    private fun loadSurface(text: String?): Surface? {
         if (text == null) return null
         return try {
             val root = Json.parseToJsonElement(text).jsonObject
@@ -1006,7 +1351,7 @@ object PocketAgentRuntime {
                     contractHash = obj.string("contract_hash"),
                 )
             }
-            ExecutionSurfaceRegistry(initialEntries = entries)
+            Surface(ExecutionSurfaceRegistry(initialEntries = entries), entries)
         } catch (error: Exception) {
             AppLogger.warning(TAG, "execution-surface invalid: ${error.javaClass.simpleName}: ${error.message}")
             null
@@ -1020,61 +1365,20 @@ object PocketAgentRuntime {
         null
     }
 
-    // ---------------------------------------------------------- parameters
-
-    private data class QueryArgs(
-        val from: String,
-        val to: String,
-        val date: String,
-        val maxResults: Int,
-        val onlyAvailable: Boolean,
-        val timeRange: String?,
-        val toolTitle: String,
-    )
-
-    private fun parseArgs(argsJson: String, today: LocalDate = LocalDate.now(SHANGHAI)): QueryArgs? {
-        val root = runCatching { Json.parseToJsonElement(argsJson).jsonObject }.getOrNull()
-            ?: return null
-        val from = root.string("from")?.trim().orEmpty()
-        val to = root.string("to")?.trim().orEmpty()
-        if (from.isEmpty() || to.isEmpty()) return null
-
-        val rawDate = root.string("date")?.trim().orEmpty()
-        val date = if (rawDate.isEmpty()) {
-            today
-        } else {
-            runCatching { LocalDate.parse(rawDate) }.getOrNull() ?: return null
-        }
-        if (date.isBefore(today) || date.isAfter(today.plusDays(MAX_SALE_DAYS))) return null
-
-        val maxResults = (root.int("max_results") ?: DEFAULT_MAX_RESULTS).coerceIn(1, MAX_RESULTS)
-        val onlyAvailable = root.boolean("only_available") ?: false
-        val timeRange = root.string("time_range")?.trim()?.takeIf { it.isNotEmpty() }
-        // Validate here so a malformed window is a parameter error the user can
-        // fix, not an E_UNEXPECTED from deep inside the formatter.
-        if (timeRange != null && !isValidTimeWindow(timeRange)) return null
-        return QueryArgs(
-            from = from,
-            to = to,
-            date = date.toString(),
-            maxResults = maxResults,
-            onlyAvailable = onlyAvailable,
-            timeRange = timeRange,
-            toolTitle = root.string("tool_title").orEmpty(),
-        )
-    }
-
-    /** True when [window] is `HH:mm-HH:mm` with start not after end. */
-    private fun isValidTimeWindow(window: String): Boolean {
-        val match = TIME_WINDOW.matchEntire(window) ?: return false
-        val from = match.groupValues[1].toInt() * 60 + match.groupValues[2].toInt()
-        val to = match.groupValues[3].toInt() * 60 + match.groupValues[4].toInt()
-        return from <= to
-    }
-
     private fun bestEffortToolTitle(argsJson: String): String = runCatching {
         (Json.parseToJsonElement(argsJson) as? JsonObject)?.string("tool_title").orEmpty()
     }.getOrDefault("")
+
+    /** Only used to pick the error wording before the arguments are parsed. */
+    private fun bestEffortContractId(argsJson: String): String? = runCatching {
+        val root = Json.parseToJsonElement(argsJson) as? JsonObject
+        val explicit = root?.string("contract_id")?.trim()?.takeIf { it.isNotEmpty() }
+        explicit ?: if (root?.string("from") != null || root?.string("to") != null) {
+            PocketCapabilitySelector.TRAIN_CONTRACT_ID
+        } else {
+            null
+        }
+    }.getOrNull()
 
     /** `only_available`: at least one seat class is still on sale. */
     private fun hasAvailability(row: TicketRow): Boolean = row.seats.values.any { seat ->
@@ -1087,14 +1391,6 @@ object PocketAgentRuntime {
 
     // ------------------------------------------------------------- helpers
 
-    private fun primaryCapability(contract: JsonObject): JsonObject? {
-        val capabilities = (contract["capabilities"] as? JsonArray)
-            ?.mapNotNull { it as? JsonObject }
-            .orEmpty()
-        return capabilities.firstOrNull { it.string("action_type") in setOf("read", "query") }
-            ?: capabilities.firstOrNull()
-    }
-
     private fun declaredAuthLevel(capability: JsonObject?): AuthLevel =
         capability?.string("auth_level")
             ?.let { raw -> AuthLevel.entries.firstOrNull { it.name == raw } }
@@ -1105,9 +1401,10 @@ object PocketAgentRuntime {
     private fun failure(
         code: String,
         toolTitle: String,
+        contractId: String?,
         extra: String? = null,
     ): ToolExecutionResult {
-        val message = PocketCapabilityErrors.human(code)
+        val message = PocketCapabilityErrorText.human(code, contractId)
         val output = if (extra.isNullOrBlank()) message else message + "\n" + extra
         return ToolExecutionResult(output, success = false, toolTitle = toolTitle)
     }
@@ -1231,4 +1528,4 @@ private const val BROWSER_TAG = "PocketAgentRuntime"
 private const val LOCAL_TOOL_TOKEN = "pocket-capability-in-process"
 
 /** Extra wait after BrowserRun's own overall budget before we give up. */
-private const val CALLBACK_GRACE_MS = 5_000L
+private const val CALLBACK_GRACE_MS = 5_000L

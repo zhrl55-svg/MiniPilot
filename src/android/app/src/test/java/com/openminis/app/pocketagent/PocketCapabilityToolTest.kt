@@ -13,44 +13,75 @@ import org.robolectric.RuntimeEnvironment
 /**
  * [P1-1/P1-2 pocket_capability] The tool entry point.
  *
- * Two things must hold after the old direct-HTTP tool was deleted:
- *  - the schema the model sees is the `pocket_capability` one and advertises a
- *    real departure-time filter backed by the contract's start_time column;
+ * Three things must hold after the generic runtime landed:
+ *  - the schema the model sees advertises `contract_id` / `capability` /
+ *    `params`, keeps 12306's legacy top-level slots, and requires only
+ *    `tool_title`;
+ *  - every advertised capability is backed by the selector's own table, so
+ *    the description cannot drift from what the runtime accepts;
  *  - `execute` is a thin delegation into the governed runtime, so the only
- *    wording a caller can get back is the error table's. The retired tool
- *    answered missing stations with its own sentence, so the assertion below
- *    fails if any old path is still reachable.
+ *    wording a caller can get back is the error table's.
  */
 @RunWith(RobolectricTestRunner::class)
 class PocketCapabilityToolTest {
 
     @Test
-    fun `definition exposes time_range as a supported departure filter`() {
+    fun `definition advertises generic capability slots and keeps legacy train slots`() {
         val definition = PocketCapabilityTool.definition()
 
         assertEquals("pocket_capability", definition.name)
         assertEquals(
-            listOf("tool_title", "from", "to", "date", "max_results", "only_available", "time_range"),
+            listOf(
+                "tool_title", "contract_id", "capability", "params",
+                "from", "to", "date", "max_results", "only_available", "time_range",
+            ),
             definition.propertyOrdering,
         )
         assertEquals(
-            setOf("tool_title", "from", "to", "date", "max_results", "only_available", "time_range"),
+            setOf(
+                "tool_title", "contract_id", "capability", "params",
+                "from", "to", "date", "max_results", "only_available", "time_range",
+            ),
             definition.parameters.keys,
         )
+        assertEquals(listOf("tool_title"), definition.required)
+        assertEquals("string", definition.parameters.getValue("contract_id").type)
+        assertEquals("string", definition.parameters.getValue("capability").type)
+        assertEquals("object", definition.parameters.getValue("params").type)
+
         val timeRange = definition.parameters.getValue("time_range")
         assertEquals("string", timeRange.type)
-        assertTrue(timeRange.description, timeRange.description.contains("start_time falls"))
-        assertEquals(listOf("tool_title", "from", "to"), definition.required)
+        assertTrue(timeRange.description, timeRange.description.contains("start_time"))
         assertTrue(definition.description.contains("Read-only"))
         assertTrue(
             "must tell the model not to browse to verify: ${definition.description}",
-            definition.description.contains("do not re-query the ticket page"),
+            definition.description.contains("Do not re-query a capability's page with browser_use"),
         )
         assertTrue(
             "must advertise the new time fields: ${definition.description}",
             definition.description.contains("departure/arrival times and duration"),
         )
     }
+
+    @Test
+    fun `description lists every advertised capability with its params`() {
+        val description = PocketCapabilityTool.definition().description
+        assertEquals(11, PocketCapabilitySelector.ADVERTISED.size)
+        PocketCapabilitySelector.ADVERTISED.forEach { advertised ->
+            assertTrue(
+                "description must advertise ${advertised.contractId}/${advertised.capability}",
+                description.contains("${advertised.contractId}/${advertised.capability}"),
+            )
+            assertTrue(
+                "description must explain params for ${advertised.contractId}",
+                description.contains(advertised.params),
+            )
+        }
+        assertTrue(description.contains(advertisedTrain().contractId))
+    }
+
+    private fun advertisedTrain() = PocketCapabilitySelector.ADVERTISED
+        .first { it.contractId == PocketCapabilitySelector.TRAIN_CONTRACT_ID }
 
     @Test
     fun `legacy alias is dispatch only and differs from the advertised name`() {
@@ -71,7 +102,7 @@ class PocketCapabilityToolTest {
         )
 
         assertFalse(result.success)
-        assertEquals(PocketCapabilityErrors.human("E_CAPABILITY_PARAMS"), result.output)
+        assertEquals(PocketCapabilityErrorText.human("E_CAPABILITY_PARAMS", null), result.output)
         assertEquals("查车票", result.toolTitle)
     }
 }
