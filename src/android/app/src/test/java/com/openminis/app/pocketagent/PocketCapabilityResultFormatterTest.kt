@@ -3,12 +3,13 @@ package com.openminis.app.pocketagent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 /**
  * [P1-1/P1-2 pocket_capability] Output rules from design §5.6 plus review
- * rulings #3/#4: an empty result is a valid successful query, and `time_range`
- * is accepted but explicitly reported as not applied.
+ * ruling #3: an empty result is a valid successful query. Departure windows
+ * filter the rows and the remaining rows are ordered by departure time.
  */
 class PocketCapabilityResultFormatterTest {
 
@@ -57,16 +58,108 @@ class PocketCapabilityResultFormatterTest {
     }
 
     @Test
-    fun `supplied time range is reported as not applied`() {
-        val rows = listOf(TicketRow("G1", linkedMapOf("二等座" to SeatPrice("123", "有"))))
+    fun `departure arrival and duration are printed for each train`() {
+        val rows = listOf(
+            TicketRow(
+                trainNo = "G1",
+                seats = linkedMapOf("二等座" to SeatPrice("123", "有")),
+                startTime = "06:19",
+                arriveTime = "12:16",
+                duration = "05:57",
+            ),
+        )
 
-        val result = format(rows, timeRange = "08:00-10:00")
+        val result = format(rows)
+
+        assertTrue(result.output, result.output.contains("G1  06:19→12:16（5时57分）"))
+    }
+
+    @Test
+    fun `a departure window keeps only trains inside it and sorts them by departure`() {
+        val rows = listOf(
+            TicketRow(
+                trainNo = "G9",
+                seats = linkedMapOf(),
+                startTime = "13:30",
+            ),
+            TicketRow(
+                trainNo = "G2",
+                seats = linkedMapOf(),
+                startTime = "08:05",
+            ),
+            TicketRow(
+                trainNo = "G1",
+                seats = linkedMapOf(),
+                startTime = "06:19",
+            ),
+        )
+
+        val result = format(rows, timeRange = "06:00-12:00")
 
         assertTrue(result.success)
-        assertTrue(
-            "output must say the window was not filtered on: ${result.output}",
-            result.output.contains("未按 08:00-10:00 筛选"),
+        assertTrue(result.output, result.output.contains("G1  06:19"))
+        assertTrue(result.output, result.output.contains("G2  08:05"))
+        assertFalse(result.output, result.output.contains("G9"))
+        val trainOrder = Regex("""(?m)^\d+\. (\S+)""").findAll(result.output).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("G1", "G2"), trainOrder)
+    }
+
+    @Test
+    fun `without a window trains are still listed by departure time`() {
+        val rows = listOf(
+            TicketRow("G9", linkedMapOf(), startTime = "13:30"),
+            TicketRow("G1", linkedMapOf(), startTime = "06:19"),
+            TicketRow("G5", linkedMapOf(), startTime = "09:05"),
         )
+
+        val result = format(rows)
+
+        val trainOrder = Regex("""(?m)^\d+\. (\S+)""").findAll(result.output).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("G1", "G5", "G9"), trainOrder)
+    }
+
+    @Test
+    fun `a row without a departure time is labelled and sorted last`() {
+        val rows = listOf(
+            TicketRow("G1", linkedMapOf(), startTime = ""),
+            TicketRow("G2", linkedMapOf(), startTime = "07:00"),
+        )
+
+        val result = format(rows)
+
+        val trainOrder = Regex("""(?m)^\d+\. (\S+)""").findAll(result.output).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("G2", "G1"), trainOrder)
+        assertTrue(result.output, result.output.contains("G1  时刻未知"))
+    }
+
+    @Test
+    fun `a departure window with no matching train is still a successful empty result`() {
+        val rows = listOf(
+            TicketRow(
+                trainNo = "G9",
+                seats = linkedMapOf(),
+                startTime = "13:30",
+            ),
+        )
+
+        val result = format(rows, timeRange = "06:00-12:00")
+
+        assertTrue(result.success)
+        assertTrue(result.output, result.output.contains("没有查到符合条件的车次"))
+    }
+
+    @Test
+    fun `rows without a departure time cannot satisfy a departure window`() {
+        val rows = listOf(
+            TicketRow("G1", linkedMapOf("二等座" to SeatPrice("123", "有"))),
+        )
+
+        try {
+            format(rows, timeRange = "06:00-12:00")
+            fail("a time window must not be silently applied to rows without a departure time")
+        } catch (error: IllegalArgumentException) {
+            assertTrue(error.message.orEmpty(), error.message!!.contains("start_time"))
+        }
     }
 
     @Test

@@ -128,6 +128,10 @@ object PocketAgentRuntime {
     private const val MAX_SALE_DAYS = 15L
 
     private val SHANGHAI: ZoneId = ZoneId.of("Asia/Shanghai")
+
+    /** Departure window as the model sends it: `HH:mm-HH:mm`, inclusive. */
+    private val TIME_WINDOW: Regex =
+        Regex("""^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$""")
     private val mutex = Mutex()
 
     /** One ledger per process (design §5.1); the path is process-stable. */
@@ -543,6 +547,16 @@ object PocketAgentRuntime {
 
         // 9. Format. An empty filtered list is still a valid, successful query.
         val filtered = if (args.onlyAvailable) rows.filter(::hasAvailability) else rows
+        // A departure window can only be honoured when every kept row carries
+        // the contract's start_time. Missing it is a shape change, not "no
+        // trains matched", so refuse instead of silently returning nothing.
+        if (args.timeRange != null && filtered.any { it.startTime.isBlank() }) {
+            return failure(
+                "E_RESULT_PARSE",
+                toolTitle,
+                "结果缺少发车时刻，无法按 ${args.timeRange} 筛选。",
+            )
+        }
         val formatted = PocketCapabilityResultFormatter.format(
             rows = filtered,
             from = args.from,
@@ -768,7 +782,13 @@ object PocketAgentRuntime {
                     left = seat.string("left")?.trim().orEmpty(),
                 )
             }
-            TicketRow(trainNo, seats)
+            TicketRow(
+                trainNo = trainNo,
+                seats = seats,
+                startTime = item.string("start_time")?.trim().orEmpty(),
+                arriveTime = item.string("arrive_time")?.trim().orEmpty(),
+                duration = item.string("duration")?.trim().orEmpty(),
+            )
         }
         // A non-empty page that yields no usable row is a shape change, not
         // an empty result: fail closed instead of reporting "no trains".
@@ -897,6 +917,9 @@ object PocketAgentRuntime {
                 rows.forEach { row ->
                     add(buildJsonObject {
                         put("train_no", row.trainNo)
+                        put("start_time", row.startTime)
+                        put("arrive_time", row.arriveTime)
+                        put("duration", row.duration)
                         put("seats", buildJsonObject {
                             row.seats.forEach { (name, seat) ->
                                 put(name, buildJsonObject {
@@ -934,14 +957,18 @@ object PocketAgentRuntime {
         val completed = if (rows.isEmpty()) {
             ""
         } else {
-            "\n" + PocketCapabilityResultFormatter.format(
-                rows = rows,
-                from = args.from,
-                to = args.to,
-                date = args.date,
-                maxResults = args.maxResults,
-                timeRange = args.timeRange,
-            ).output
+            // This is the audit-failure path; formatting is best-effort and
+            // must not replace the audit message with an exception.
+            runCatching {
+                "\n" + PocketCapabilityResultFormatter.format(
+                    rows = rows,
+                    from = args.from,
+                    to = args.to,
+                    date = args.date,
+                    maxResults = args.maxResults,
+                    timeRange = args.timeRange,
+                ).output
+            }.getOrDefault("")
         }
         return ToolExecutionResult(
             PocketCapabilityErrors.human("E_AUDIT_WRITE_FAILED") +
@@ -1023,6 +1050,9 @@ object PocketAgentRuntime {
         val maxResults = (root.int("max_results") ?: DEFAULT_MAX_RESULTS).coerceIn(1, MAX_RESULTS)
         val onlyAvailable = root.boolean("only_available") ?: false
         val timeRange = root.string("time_range")?.trim()?.takeIf { it.isNotEmpty() }
+        // Validate here so a malformed window is a parameter error the user can
+        // fix, not an E_UNEXPECTED from deep inside the formatter.
+        if (timeRange != null && !isValidTimeWindow(timeRange)) return null
         return QueryArgs(
             from = from,
             to = to,
@@ -1032,6 +1062,14 @@ object PocketAgentRuntime {
             timeRange = timeRange,
             toolTitle = root.string("tool_title").orEmpty(),
         )
+    }
+
+    /** True when [window] is `HH:mm-HH:mm` with start not after end. */
+    private fun isValidTimeWindow(window: String): Boolean {
+        val match = TIME_WINDOW.matchEntire(window) ?: return false
+        val from = match.groupValues[1].toInt() * 60 + match.groupValues[2].toInt()
+        val to = match.groupValues[3].toInt() * 60 + match.groupValues[4].toInt()
+        return from <= to
     }
 
     private fun bestEffortToolTitle(argsJson: String): String = runCatching {

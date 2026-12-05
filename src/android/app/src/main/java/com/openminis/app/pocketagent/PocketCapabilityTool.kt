@@ -35,9 +35,8 @@ object PocketCapabilityTool {
             "Stations must be Chinese station or city names (e.g. 北京南, 上海虹桥). " +
             "Returns remaining seats per class. Read-only: it does not book or hold tickets. " +
             "This is the authoritative answer for the whole journey list; do not re-query the " +
-            "ticket page with browser_use to verify it. The contract exposes no departure/arrival " +
-            "times — if the user asks for a time window, say the data does not carry times instead " +
-            "of browsing.",
+            "ticket page with browser_use to verify it. Each result includes departure/arrival " +
+            "times and duration; time_range filters by departure time.",
         parameters = mapOf(
             "tool_title" to AgentToolParam("string", "A concise 5-10 word summary of what this tool call does, shown to the user. Use the same language as the user."),
             "from" to AgentToolParam("string", "Departure station or city, e.g. \"北京南\" or \"北京\"."),
@@ -47,8 +46,8 @@ object PocketCapabilityTool {
             "only_available" to AgentToolParam("boolean", "When true, keep only trains that still have at least one seat class on sale."),
             "time_range" to AgentToolParam(
                 "string",
-                "Departure-time window like \"12:00-18:00\". NOTE: the current contract has no " +
-                    "departure-time column, so this is echoed back as unsupported rather than filtering.",
+                "Departure-time window like \"12:00-18:00\". Only trains whose start_time falls " +
+                    "inside the inclusive window are returned, ordered by departure time.",
             ),
         ),
         required = listOf("tool_title", "from", "to"),

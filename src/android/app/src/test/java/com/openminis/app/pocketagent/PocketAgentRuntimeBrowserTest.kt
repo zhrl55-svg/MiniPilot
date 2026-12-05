@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -119,9 +120,21 @@ class PocketAgentRuntimeBrowserTest {
         },
     )
 
-    private fun trainItem(trainNo: String, seat: String, price: String, left: String): JsonObject =
-        buildJsonObject {
+    private fun trainItem(
+        trainNo: String,
+        seat: String,
+        price: String,
+        left: String,
+        startTime: String = "01:23",
+        arriveTime: String = "07:08",
+        duration: String = "05:45",
+    ): JsonObject = buildJsonObject {
             put("train_no", trainNo)
+            put("from_station", "北京南")
+            put("to_station", "上海虹桥")
+            put("start_time", startTime)
+            put("arrive_time", arriveTime)
+            put("duration", duration)
             put(
                 "seats",
                 buildJsonObject {
@@ -174,7 +187,12 @@ class PocketAgentRuntimeBrowserTest {
         assertEquals(AuditKind.DECISION, records[0].auditKind)
         val assertion = records.single { it.auditKind == AuditKind.ASSERTION }
         assertEquals("ok", assertion.result)
-        assertEquals("assertions:4", assertion.approvalRef)
+        // Track the contract instead of pinning a count that changes whenever
+        // the contract gains an assertion (v0.4.0 added schedule fields).
+        val assertionCount = Json.parseToJsonElement(contractText()).jsonObject
+            .getValue("capabilities").jsonArray[0].jsonObject
+            .getValue("assertions").jsonArray.size
+        assertEquals("assertions:$assertionCount", assertion.approvalRef)
         assertTrue(assertion.afterHash, assertion.afterHash.matches(Regex("[0-9a-f]{64}")))
         val trace = traceOf(ledger)
         assertEquals("ok", trace.result)
@@ -210,6 +228,73 @@ class PocketAgentRuntimeBrowserTest {
         assertEquals("assertion_failed", trace.result)
         val assertion = ledger.readAll().single { it.auditKind == AuditKind.ASSERTION }
         assertEquals("failed", assertion.result)
+    }
+
+    @Test
+    fun `the browser envelope times reach the formatted result`() = runTest {
+        val browser = FakeBrowser(
+            PairExecution.Completed(
+                itemsEnvelope(
+                    trainItem(
+                        "G123", "二等座", "553", "有",
+                        startTime = "06:19", arriveTime = "12:16", duration = "05:57",
+                    ),
+                ),
+            ),
+        )
+        val ledger = AuditLedger(File(tmp.root, "times.jsonl"))
+
+        val result = PocketAgentRuntime.execute(
+            """{"from":"北京南","to":"上海虹桥","date":"$today","max_results":5,"time_range":"06:00-12:00"}""",
+            "session-times",
+            environment(ledger, browser),
+        )
+
+        assertTrue(result.output, result.success)
+        assertTrue(result.output, result.output.contains("已按发车时段 06:00-12:00 筛选"))
+        assertTrue(result.output, result.output.contains("G123  06:19→12:16（5时57分）"))
+    }
+
+    @Test
+    fun `a malformed time range is rejected before any browser run`() = runTest {
+        val browser = FakeBrowser(
+            PairExecution.Completed(itemsEnvelope(trainItem("G123", "二等座", "553", "有"))),
+        )
+        val ledger = AuditLedger(File(tmp.root, "bad-window.jsonl"))
+
+        val result = PocketAgentRuntime.execute(
+            """{"from":"北京南","to":"上海虹桥","date":"$today","time_range":"12:00-06:00"}""",
+            "session-bad-window",
+            environment(ledger, browser),
+        )
+
+        assertFalse(result.success)
+        assertTrue(result.output, result.output.contains("参数不完整"))
+        assertEquals("a malformed window must not reach the browser", 0, browser.calls)
+    }
+
+    @Test
+    fun `a departure window fails closed when rows carry no start_time`() = runTest {
+        // The contract's assertions only inspect $[0], so the first train has a
+        // time and a later row is the one missing it.
+        val browser = FakeBrowser(
+            PairExecution.Completed(
+                itemsEnvelope(
+                    trainItem("G123", "二等座", "553", "有", startTime = "06:19"),
+                    trainItem("G456", "二等座", "553", "有", startTime = ""),
+                ),
+            ),
+        )
+        val ledger = AuditLedger(File(tmp.root, "no-start-time.jsonl"))
+
+        val result = PocketAgentRuntime.execute(
+            """{"from":"北京南","to":"上海虹桥","date":"$today","time_range":"06:00-12:00"}""",
+            "session-no-start-time",
+            environment(ledger, browser),
+        )
+
+        assertFalse(result.success)
+        assertTrue(result.output, result.output.contains("结果缺少发车时刻"))
     }
 
     @Test
