@@ -506,6 +506,7 @@ dependencies {
     // 且被 .gitignore 排除，clean clone 建不出来。现在改为复合构建（settings.gradle.kts
     // 的 includeBuild("../../../pocket-agent")），按 group:name 自动替换为真实模块依赖。
     implementation("pocketagent:pocket-agent")
+    implementation("pocketagent:android-adapter")
 
     // rclone, via its official gomobile binding, for backup destinations
     // (SMB / WebDAV / SFTP / S3 / FTP). Build it with
