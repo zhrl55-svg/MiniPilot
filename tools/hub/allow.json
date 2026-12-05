@@ -13,6 +13,7 @@
   "shell:adb shell ls": "adb shell ls *",
   "shell:cat": "cat *",
   "shell:cd": "cd *",
+  "shell:claude": "claude *",
   "shell:cmd.exe": "cmd.exe *",
   "shell:echo": "echo *",
   "shell:env": "env *",
@@ -25,6 +26,8 @@
   "shell:mkdir": "mkdir *",
   "shell:netstat": "netstat *",
   "shell:powershell": "powershell *",
+  "shell:pwd": "pwd *",
+  "shell:pwd;": "pwd; *",
   "shell:python": "python *",
   "shell:rg": "rg *",
   "shell:schtasks": "schtasks *",
@@ -33,5 +36,9 @@
   "shell:tail": "tail *",
   "shell:taskkill": "taskkill *",
   "shell:tasklist": "tasklist *",
-  "shell:which": "which *"
+  "shell:uname": "uname *",
+  "shell:wc": "wc *",
+  "shell:where": "where *",
+  "shell:which": "which *",
+  "shell:wmic": "wmic *"
 }
