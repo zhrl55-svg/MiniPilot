@@ -64,6 +64,14 @@ object LocalCapabilityCatalog {
         agentToolNameAliases[capabilityId] ?: capabilityId
 
     /**
+     * [T-034/N1] The single name that appears in model-visible tool lists,
+     * external logs and audit evidence. Historical capability ids remain for
+     * deterministic routing and slot extraction only; they are never emitted
+     * as an entry-point name.
+     */
+    fun publicToolNameFor(capabilityId: String): String = agentToolNameFor(capabilityId)
+
+    /**
      * The system-prompt section. Kept byte-stable for a given build (no dates,
      * no runtime values) so prefix caching still works.
      */

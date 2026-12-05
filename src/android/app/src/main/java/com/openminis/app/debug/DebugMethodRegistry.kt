@@ -44,6 +44,8 @@ object DebugMethodRegistry {
                 addAll(DEBUG_ONLY_METHODS)
                 // [T-android-debug-prefs-rpc] SharedPreferences read/write RPCs.
                 addAll(PrefsDebugMethods.specs)
+                // [T-034/N2] Governed pocket audit read-only RPC.
+                addAll(PocketAuditDebugMethods.specs)
             }
         }
     }

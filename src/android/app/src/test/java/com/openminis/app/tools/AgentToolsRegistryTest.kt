@@ -1,5 +1,6 @@
 package com.openminis.app.tools
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,5 +19,21 @@ class AgentToolsRegistryTest {
 
         assertTrue("pocket_capability must be registered; saw $names", "pocket_capability" in names)
         assertFalse("train_12306 must not be registered; saw $names", "train_12306" in names)
+    }
+
+    @Test
+    fun `model visible names never contain two synonyms for one capability`() {
+        val names = AgentTools.makeAgentTools().map { it.name }.toSet()
+        val aliases = com.openminis.app.assistant.routing.LocalCapabilityCatalog.agentToolNameAliases
+
+        for ((legacy, canonical) in aliases) {
+            assertFalse("legacy alias $legacy must not be model-visible", legacy in names)
+            assertTrue("canonical alias target $canonical must be model-visible", canonical in names)
+        }
+        assertEquals(
+            "model-visible names must not contain duplicate synonyms",
+            names.size,
+            names.map { com.openminis.app.assistant.routing.LocalCapabilityCatalog.publicToolNameFor(it) }.toSet().size,
+        )
     }
 }

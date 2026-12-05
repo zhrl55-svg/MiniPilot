@@ -11948,12 +11948,15 @@ class ChatViewModel(
 
         AppLogger.info(
             TAG,
-            "[T-assistant-routes] handled locally: ${local.capability}/${local.action} " +
+            "[T-assistant-routes] handled locally: " +
+                "${com.openminis.app.assistant.routing.LocalCapabilityCatalog.publicToolNameFor(local.capability)}/${local.action} " +
                 "success=${execution.success} len=${execution.output.length}",
         )
         fastPath.trace(
             context,
-            "handled: ${local.capability}/${local.action} success=${execution.success} " +
+            "handled: " +
+                "${com.openminis.app.assistant.routing.LocalCapabilityCatalog.publicToolNameFor(local.capability)}/${local.action} " +
+                "success=${execution.success} " +
                 "len=${execution.output.length} elapsed=${elapsed}ms",
         )
         // 经过确认的写操作完成后简短播报结果（语音场景闭环）。
