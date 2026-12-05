@@ -1160,7 +1160,22 @@ private class AndroidStationPairBrowser(
                 val targetView = WebView(appContext)
                 driver = driverView
                 target = targetView
-                val run = AndroidBrowserRun(driverView, targetView, options)
+                val run = AndroidBrowserRun(
+                    driverView,
+                    targetView,
+                    options,
+                    targetDelegate = object : pocketagent.engines.webview.android.TargetWebViewDelegate {
+                        override fun onReceivedHttpAuthRequest(
+                            view: android.webkit.WebView?,
+                            handler: android.webkit.HttpAuthHandler,
+                            host: String?,
+                            realm: String?,
+                        ) {
+                            if (com.openminis.app.network.WebViewNetworkProxy.answerAuth(handler, host, realm, view?.url)) return
+                            handler.cancel()
+                        }
+                    },
+                )
                 browserRun = run
                 val facade = PocketToolFacade(
                     runner = run.runner,
