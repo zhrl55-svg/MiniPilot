@@ -33,7 +33,11 @@ object PocketCapabilityTool {
         name = NAME,
         description = "Query China Railway 12306 seat availability for one journey and date. " +
             "Stations must be Chinese station or city names (e.g. 北京南, 上海虹桥). " +
-            "Returns remaining seats per class. Read-only: it does not book or hold tickets.",
+            "Returns remaining seats per class. Read-only: it does not book or hold tickets. " +
+            "This is the authoritative answer for the whole journey list; do not re-query the " +
+            "ticket page with browser_use to verify it. The contract exposes no departure/arrival " +
+            "times — if the user asks for a time window, say the data does not carry times instead " +
+            "of browsing.",
         parameters = mapOf(
             "tool_title" to AgentToolParam("string", "A concise 5-10 word summary of what this tool call does, shown to the user. Use the same language as the user."),
             "from" to AgentToolParam("string", "Departure station or city, e.g. \"北京南\" or \"北京\"."),
@@ -41,10 +45,15 @@ object PocketCapabilityTool {
             "date" to AgentToolParam("string", "Travel date in YYYY-MM-DD. Defaults to today (Asia/Shanghai)."),
             "max_results" to AgentToolParam("integer", "Maximum trains to list (default 8, max 20)."),
             "only_available" to AgentToolParam("boolean", "When true, keep only trains that still have at least one seat class on sale."),
+            "time_range" to AgentToolParam(
+                "string",
+                "Departure-time window like \"12:00-18:00\". NOTE: the current contract has no " +
+                    "departure-time column, so this is echoed back as unsupported rather than filtering.",
+            ),
         ),
         required = listOf("tool_title", "from", "to"),
         propertyOrdering = listOf(
-            "tool_title", "from", "to", "date", "max_results", "only_available",
+            "tool_title", "from", "to", "date", "max_results", "only_available", "time_range",
         ),
     )
 

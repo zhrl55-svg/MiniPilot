@@ -44,6 +44,8 @@ object PocketCapabilityResultFormatter {
         date: String,
         maxResults: Int,
         timeRange: String?,
+        /** Rows the site returned before `only_available` filtering. */
+        reportedRows: Int = rows.size,
     ): ToolExecutionResult {
         val trains = merge(rows)
         val limit = maxResults.coerceIn(1, MAX_RESULTS)
@@ -51,7 +53,14 @@ object PocketCapabilityResultFormatter {
             append("12306 余票：").append(from).append(" → ").append(to)
                 .append("，").append(date).append('\n')
             append("查询时间：").append(queryTime())
-                .append("；共 ").append(rows.size).append(" 条（车次×席别）\n")
+                .append("；12306 本次返回 ").append(reportedRows).append(" 行，合并为 ")
+                .append(trains.size).append(" 趟；")
+            if (trains.size > limit) {
+                append("已截断：仅展开前 ").append(limit).append(" 趟，共 ")
+                    .append(trains.size).append(" 趟\n")
+            } else {
+                append("未截断（上限 ").append(limit).append("）\n")
+            }
             val window = timeRange?.trim().orEmpty()
             if (window.isNotEmpty()) {
                 append("注意：当前契约不提供发车时间列，未按 ")
@@ -75,12 +84,9 @@ object PocketCapabilityResultFormatter {
                     }
                     append('\n')
                 }
-                if (trains.size > limit) {
-                    append("\n其余 ").append(trains.size - limit).append(" 趟未展开。\n")
-                }
             }
 
-            append("\n来源：中国铁路 12306 网站；余票会实时变化，请以购票页为准。")
+            append("\n数据快照：见上查询时间；余票实时变化。")
         }
 
         val spoken = if (trains.isEmpty()) {

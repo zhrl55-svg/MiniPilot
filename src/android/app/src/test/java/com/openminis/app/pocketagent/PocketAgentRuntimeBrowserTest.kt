@@ -113,6 +113,9 @@ class PocketAgentRuntimeBrowserTest {
         RunStatus.OK,
         buildJsonObject {
             put("itemsAll", buildJsonArray { items.forEach { add(it) } })
+            put("settled", true)
+            put("samples", buildJsonArray { add(JsonPrimitive(items.size)) })
+            put("rowsSeen", items.size)
         },
     )
 
@@ -167,8 +170,12 @@ class PocketAgentRuntimeBrowserTest {
         assertTrue(validation.errors.joinToString { "${it.path}:${it.code}" }, validation.ok)
 
         val records = ledger.readAll()
-        assertEquals(2, records.size)
+        assertEquals(3, records.size)
         assertEquals(AuditKind.DECISION, records[0].auditKind)
+        val assertion = records.single { it.auditKind == AuditKind.ASSERTION }
+        assertEquals("ok", assertion.result)
+        assertEquals("assertions:4", assertion.approvalRef)
+        assertTrue(assertion.afterHash, assertion.afterHash.matches(Regex("[0-9a-f]{64}")))
         val trace = traceOf(ledger)
         assertEquals("ok", trace.result)
         assertEquals("trace:before", trace.beforeHash)
@@ -177,21 +184,107 @@ class PocketAgentRuntimeBrowserTest {
     }
 
     @Test
-    fun `an empty itemsAll is a successful query with an ok trace`() = runTest {
+    fun `an empty itemsAll fails the contract result_count assertion`() = runTest {
         val browser = FakeBrowser(
             PairExecution.Completed(
-                envelope(RunStatus.OK, buildJsonObject { put("itemsAll", buildJsonArray { }) }),
+                envelope(
+                    RunStatus.OK,
+                    buildJsonObject {
+                        put("itemsAll", buildJsonArray { })
+                        put("settled", true)
+                    },
+                ),
             ),
         )
         val ledger = AuditLedger(File(tmp.root, "empty.jsonl"))
 
         val result = PocketAgentRuntime.execute(args, "session-empty", environment(ledger, browser))
 
-        assertTrue(result.output, result.success)
-        assertTrue(result.output, result.output.contains("没有查到符合条件的车次"))
+        // cn.12306 declares result_count min=1, matching the Python runner:
+        // an empty extraction is a contract failure, not "no trains".
+        assertFalse(result.output, result.success)
+        assertTrue(result.output, result.output.contains(PocketCapabilityErrors.human("E_ASSERTION_FAILED")))
+        assertTrue(result.output, result.output.contains("result_count"))
+        assertTrue(result.output, result.output.contains("行数 0"))
         val trace = traceOf(ledger)
-        assertEquals("ok", trace.result)
-        assertTrue(trace.afterHash, trace.afterHash.matches(Regex("[0-9a-f]{64}")))
+        assertEquals("assertion_failed", trace.result)
+        val assertion = ledger.readAll().single { it.auditKind == AuditKind.ASSERTION }
+        assertEquals("failed", assertion.result)
+    }
+
+    @Test
+    fun `an unsettled page keeps its rows but warns and traces unknown`() = runTest {
+        val browser = FakeBrowser(
+            PairExecution.Completed(
+                envelope(
+                    RunStatus.OK,
+                    buildJsonObject {
+                        put("itemsAll", buildJsonArray { add(trainItem("G123", "二等座", "553", "有")) })
+                        put("settled", false)
+                        put("samples", buildJsonArray {
+                            add(JsonPrimitive(1)); add(JsonPrimitive(1)); add(JsonPrimitive(1))
+                        })
+                        put("rowsSeen", 1)
+                    },
+                ),
+            ),
+        )
+        val ledger = AuditLedger(File(tmp.root, "unsettled.jsonl"))
+
+        val result = PocketAgentRuntime.execute(args, "session-unsettled", environment(ledger, browser))
+
+        assertTrue(result.output, result.success)
+        assertTrue(result.output, result.output.contains("G123"))
+        assertTrue("must not silently look complete: ${result.output}", result.output.contains("页面未稳定"))
+        assertTrue(result.output, result.output.contains("已取 1 行"))
+        assertTrue(result.output, result.output.contains("采样：1→1→1"))
+        val trace = traceOf(ledger)
+        assertEquals("unknown", trace.result)
+    }
+
+    @Test
+    fun `a broken train number fails the assertion and names the field`() = runTest {
+        // Same shape as the real regression: the extraction still returns a
+        // value, but it is not a train number. A broken selector must not pass.
+        val browser = FakeBrowser(
+            PairExecution.Completed(itemsEnvelope(trainItem("12:49", "二等座", "553", "有"))),
+        )
+        val ledger = AuditLedger(File(tmp.root, "assertion.jsonl"))
+
+        val result = PocketAgentRuntime.execute(args, "session-assertion", environment(ledger, browser))
+
+        assertFalse(result.output, result.success)
+        assertTrue(result.output, result.output.contains(PocketCapabilityErrors.human("E_ASSERTION_FAILED")))
+        assertTrue("must name the assertion: ${result.output}", result.output.contains("field_matches"))
+        assertTrue("must name the path: ${result.output}", result.output.contains("$[0].train_no"))
+        assertTrue("must show the actual value: ${result.output}", result.output.contains("12:49"))
+        val trace = traceOf(ledger)
+        assertEquals("assertion_failed", trace.result)
+        val assertion = ledger.readAll().single { it.auditKind == AuditKind.ASSERTION }
+        assertEquals("failed", assertion.result)
+    }
+
+    @Test
+    fun `an empty extracted train number reports the assertion, not a parse error`() = runTest {
+        // This is what a broken train_no selector looks like: the row exists,
+        // but the field is empty. The failure must name the field instead of
+        // collapsing into the generic E_RESULT_PARSE wording.
+        val browser = FakeBrowser(
+            PairExecution.Completed(itemsEnvelope(trainItem("", "二等座", "553", "有"))),
+        )
+        val ledger = AuditLedger(File(tmp.root, "assertion-null.jsonl"))
+
+        val result = PocketAgentRuntime.execute(args, "session-assertion-null", environment(ledger, browser))
+
+        assertFalse(result.output, result.success)
+        assertTrue(result.output, result.output.contains(PocketCapabilityErrors.human("E_ASSERTION_FAILED")))
+        assertTrue("must name the failing assertion: ${result.output}", result.output.contains("field_present"))
+        assertTrue("must name the path: ${result.output}", result.output.contains("$[0].train_no"))
+        assertFalse(
+            "must not collapse into a parse error: ${result.output}",
+            result.output.contains(PocketCapabilityErrors.human("E_RESULT_PARSE")),
+        )
+        assertEquals("assertion_failed", traceOf(ledger).result)
     }
 
     @Test

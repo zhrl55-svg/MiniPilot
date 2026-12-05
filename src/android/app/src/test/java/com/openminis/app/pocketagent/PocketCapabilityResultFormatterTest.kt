@@ -91,8 +91,32 @@ class PocketCapabilityResultFormatterTest {
         assertTrue(result.success)
         assertTrue(result.output.contains("G1"))
         assertTrue(result.output.contains("G2"))
-        assertTrue("truncation must say how many were hidden: ${result.output}",
-            result.output.contains("其余 1 趟未展开"))
+        assertTrue("truncation must be visible in the header: ${result.output}",
+            result.output.contains("已截断：仅展开前 2 趟，共 3 趟"))
         assertFalse("the third train must not be printed", result.output.contains("G3"))
+    }
+
+    @Test
+    fun `header reports returned rows merged trains and completeness`() {
+        val rows = listOf(
+            TicketRow("G1", linkedMapOf("二等座" to SeatPrice("123", "有"))),
+            TicketRow("G1", linkedMapOf("一等座" to SeatPrice("196", "5"))),
+            TicketRow("D2", linkedMapOf("二等座" to SeatPrice("99", "无"))),
+        )
+
+        val result = format(rows)
+
+        assertTrue(result.output, result.output.contains("12306 本次返回 3 行，合并为 2 趟；未截断（上限 8）"))
+    }
+
+    @Test
+    fun `footer points at the snapshot instead of inviting a browser recheck`() {
+        val rows = listOf(TicketRow("G1", linkedMapOf("二等座" to SeatPrice("123", "有"))))
+
+        val result = format(rows)
+
+        assertTrue(result.output, result.output.contains("数据快照：见上查询时间；余票实时变化。"))
+        assertFalse("must not invite the model to open the ticket page: ${result.output}",
+            result.output.contains("请以购票页为准"))
     }
 }

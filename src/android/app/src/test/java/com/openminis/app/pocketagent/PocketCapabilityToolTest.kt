@@ -25,18 +25,27 @@ import org.robolectric.RuntimeEnvironment
 class PocketCapabilityToolTest {
 
     @Test
-    fun `definition is the pocket_capability schema without a time range`() {
+    fun `definition exposes time_range as an echoed unsupported window`() {
         val definition = PocketCapabilityTool.definition()
 
         assertEquals("pocket_capability", definition.name)
         assertEquals(
-            listOf("tool_title", "from", "to", "date", "max_results", "only_available"),
+            listOf("tool_title", "from", "to", "date", "max_results", "only_available", "time_range"),
             definition.propertyOrdering,
         )
-        assertEquals(setOf("tool_title", "from", "to", "date", "max_results", "only_available"), definition.parameters.keys)
-        assertFalse("time_range must not be promised", "time_range" in definition.parameters)
+        assertEquals(
+            setOf("tool_title", "from", "to", "date", "max_results", "only_available", "time_range"),
+            definition.parameters.keys,
+        )
+        val timeRange = definition.parameters.getValue("time_range")
+        assertEquals("string", timeRange.type)
+        assertTrue(timeRange.description, timeRange.description.contains("no departure-time column"))
         assertEquals(listOf("tool_title", "from", "to"), definition.required)
         assertTrue(definition.description.contains("Read-only"))
+        assertTrue(
+            "must tell the model not to browse to verify: ${definition.description}",
+            definition.description.contains("do not re-query the ticket page"),
+        )
     }
 
     @Test

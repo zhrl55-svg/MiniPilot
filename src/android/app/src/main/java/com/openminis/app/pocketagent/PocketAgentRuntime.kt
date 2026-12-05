@@ -435,10 +435,13 @@ object PocketAgentRuntime {
         val queried = mutableListOf<String>()
         var failedPairs = 0
         var pairError: String? = null
+        val assertionFailures = mutableListOf<String>()
+        val unstableNotes = mutableListOf<String>()
         for (pair in pairs) {
             val outcome = runStationPair(
                 pair = pair,
                 canonicalContract = canonicalContract,
+                capability = capability,
                 capabilityName = capabilityName,
                 args = args,
                 registry = executionSurface,
@@ -476,6 +479,45 @@ object PocketAgentRuntime {
                 return traceAuditFailure(args, rows, toolTitle)
             }
 
+            // [T-036] The contract's assertions are part of the result. Before
+            // this the Kotlin path never looked at them, so 14 rows and 35
+            // rows both traced as ok. A failed assertion is recorded as its
+            // own ASSERTION entry and stops the query below.
+            if (outcome.assertionCount > 0) {
+                val assertionAuditFailure = appendAudit(
+                    ledger,
+                    auditDraft(
+                        kind = AuditKind.ASSERTION,
+                        sessionId = sessionId,
+                        contractId = contractId,
+                        paramsDigest = paramsDigest,
+                        authLevel = authorization.level,
+                        approvalRef = "assertions:${outcome.assertionCount}",
+                        result = if (outcome.assertionFailures.isEmpty()) "ok" else "failed",
+                        beforeHash = "assertion:before",
+                        afterHash = assertionDigest(outcome.assertionFailures),
+                        evidenceRef = evidenceRef,
+                        scope = authorization.scope,
+                        taskId = authorization.taskId,
+                    ),
+                )
+                if (assertionAuditFailure != null) {
+                    AppLogger.warning(
+                        TAG,
+                        "assertion audit failed: ${assertionAuditFailure.javaClass.simpleName}: ${assertionAuditFailure.message}",
+                    )
+                    return failure("E_AUDIT_WRITE_FAILED", toolTitle)
+                }
+            }
+            if (outcome.assertionFailures.isNotEmpty()) {
+                assertionFailures += "${pair.from.name}→${pair.to.name}: " +
+                    outcome.assertionFailures.joinToString("；") { "${it.kind} ${it.detail}" }
+            }
+            if (!outcome.settled) {
+                unstableNotes += "⚠ 页面未稳定，结果可能不完整（已取 ${outcome.rowsSeen ?: 0} 行，采样：" +
+                    outcome.samples.joinToString("→").ifEmpty { "—" } + "）"
+            }
+
             if (pairRows != null) {
                 rows += pairRows
                 queried += "${pair.from.name}→${pair.to.name}"
@@ -484,6 +526,15 @@ object PocketAgentRuntime {
                 pairError = outcome.code
             }
         }
+        // [T-036] Assertion failures are never downgraded to "no rows": the
+        // data exists but does not satisfy the contract, so the tool refuses
+        // and names the assertion, the expectation and the actual value. This
+        // check runs before the all-pairs-failed check so a broken selector
+        // reports the field instead of a generic parse error.
+        if (assertionFailures.isNotEmpty()) {
+            return failure("E_ASSERTION_FAILED", toolTitle, assertionFailures.joinToString("\n"))
+        }
+
         // All failed → failure. Any successful pair (even with zero rows) is a
         // valid query: an empty result is success, not a governance failure.
         if (failedPairs == pairs.size) {
@@ -499,13 +550,22 @@ object PocketAgentRuntime {
             date = args.date,
             maxResults = args.maxResults,
             timeRange = args.timeRange,
+            reportedRows = rows.size,
         )
         val stationNote = if (queried.size < pairs.size) {
             "\n实际查询站对：${queried.distinct().joinToString("、")}"
         } else {
             ""
         }
-        return formatted.copy(output = formatted.output + stationNote, toolTitle = toolTitle)
+        val unstableNote = if (unstableNotes.isEmpty()) {
+            ""
+        } else {
+            "\n" + unstableNotes.distinct().joinToString("\n")
+        }
+        return formatted.copy(
+            output = formatted.output + stationNote + unstableNote,
+            toolTitle = toolTitle,
+        )
     }
 
     // ------------------------------------------------- station-pair runner
@@ -517,8 +577,21 @@ object PocketAgentRuntime {
         val executed: Boolean,
         val rows: List<TicketRow>? = null,
         val code: String? = null,
-        /** TRACE `result`: `ok` / `failed` / `unknown` (design §5.8). */
+        /**
+         * TRACE `result`: `ok` / `failed` / `unknown` / `assertion_failed`
+         * (design §5.8 + T-036).
+         */
         val traceResult: String = if (rows != null) "ok" else "failed",
+        /** [T-036] Whether the page stopped changing before extraction. */
+        val settled: Boolean = true,
+        /** Row counts sampled while waiting; shown when settled=false. */
+        val samples: List<Int> = emptyList(),
+        /** Row count the settle loop last observed. */
+        val rowsSeen: Int? = null,
+        /** Number of assertions the capability declared (0 = none). */
+        val assertionCount: Int = 0,
+        /** [T-036] Failed assertions, empty when all passed. */
+        val assertionFailures: List<ContractAssertionFailure> = emptyList(),
     )
 
     /**
@@ -535,6 +608,7 @@ object PocketAgentRuntime {
     private suspend fun runStationPair(
         pair: StationPair,
         canonicalContract: String,
+        capability: JsonObject,
         capabilityName: String,
         args: QueryArgs,
         registry: ExecutionSurfaceRegistry,
@@ -558,12 +632,22 @@ object PocketAgentRuntime {
         if (environment.stationPairBrowser == null) {
             AppLogger.info(TAG, "station pair ${pair.from.name}→${pair.to.name}: starting BrowserRun")
         }
-        return pairOutcome(browser.run(canonicalContract, capabilityName, EXECUTION_SITE, params), pair)
+        return pairOutcome(
+            browser.run(canonicalContract, capabilityName, EXECUTION_SITE, params),
+            pair,
+            capability,
+            params,
+        )
     }
 
-    private fun pairOutcome(execution: PairExecution, pair: StationPair): PairOutcome =
+    private fun pairOutcome(
+        execution: PairExecution,
+        pair: StationPair,
+        capability: JsonObject,
+        params: JsonObject,
+    ): PairOutcome =
         when (execution) {
-            is PairExecution.Completed -> pairOutcome(execution.resultJson, pair)
+            is PairExecution.Completed -> pairOutcome(execution.resultJson, pair, capability, params)
 
             is PairExecution.Refused -> {
                 AppLogger.warning(
@@ -580,7 +664,12 @@ object PocketAgentRuntime {
             }
         }
 
-    private fun pairOutcome(resultJson: String, pair: StationPair): PairOutcome {
+    private fun pairOutcome(
+        resultJson: String,
+        pair: StationPair,
+        capability: JsonObject,
+        params: JsonObject,
+    ): PairOutcome {
         val envelope = runCatching { Json.parseToJsonElement(resultJson).jsonObject }.getOrNull()
             ?: return parseFailure(pair, "envelope is not a JSON object", resultJson)
         val status = RunStatus.entries.firstOrNull { it.wire == envelope.string("status") }
@@ -588,10 +677,46 @@ object PocketAgentRuntime {
 
         return when (status) {
             RunStatus.OK -> {
-                val rows = parseTicketRows(envelope)
+                val value = envelope["value"] as? JsonObject
+                val items = itemsOf(envelope)
                     ?: return parseFailure(pair, "result.value.itemsAll missing or malformed", resultJson)
-                AppLogger.info(TAG, "station pair ${pair.from.name}→${pair.to.name}: ${rows.size} row(s)")
-                PairOutcome(executed = true, rows = rows, traceResult = "ok")
+                // Assertions run before the parse verdict: a broken train_no
+                // selector extracts nulls, which drops every row. Reporting
+                // E_RESULT_PARSE first would hide which field broke, so the
+                // assertion detail must win whenever one failed.
+                val rows = parseTicketRows(items)
+                val settled = (value?.get("settled") as? JsonPrimitive)?.booleanOrNull ?: true
+                val samples = (value?.get("samples") as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }
+                    .orEmpty()
+                val rowsSeen = (value?.get("rowsSeen") as? JsonPrimitive)?.intOrNull ?: items.size
+                val assertions = capability["assertions"] as? JsonArray
+                val assertionFailures = ContractResultAssertions.evaluate(assertions, items, params)
+                if (rows == null && assertionFailures.isEmpty()) {
+                    return parseFailure(pair, "result.value.itemsAll malformed", resultJson)
+                }
+                val traceResult = when {
+                    assertionFailures.isNotEmpty() -> "assertion_failed"
+                    !settled -> "unknown"
+                    else -> "ok"
+                }
+                AppLogger.info(
+                    TAG,
+                    "station pair ${pair.from.name}→${pair.to.name}: ${rows?.size ?: 0} row(s) " +
+                        "(settled=$settled rowsSeen=$rowsSeen samples=${samples.joinToString("→")}, " +
+                        "assertions=${assertions?.size ?: 0} failed=${assertionFailures.size})",
+                )
+                PairOutcome(
+                    executed = true,
+                    rows = rows,
+                    code = if (rows == null) "E_RESULT_PARSE" else null,
+                    traceResult = traceResult,
+                    settled = settled,
+                    samples = samples,
+                    rowsSeen = rowsSeen,
+                    assertionCount = assertions?.size ?: 0,
+                    assertionFailures = assertionFailures,
+                )
             }
 
             RunStatus.UNKNOWN -> {
@@ -620,14 +745,15 @@ object PocketAgentRuntime {
     /**
      * Reads `result.value.itemsAll` (or `items` when a future engine returns
      * the array under that name) from the `BrowserRunResult.toJson()`
-     * envelope. `null` means the shape is unusable (`E_RESULT_PARSE`); an
-     * empty array is a valid query with zero rows, not a failure.
+     * envelope. `null` means the shape is unusable (`E_RESULT_PARSE`).
      */
-    private fun parseTicketRows(envelope: JsonObject): List<TicketRow>? {
+    private fun itemsOf(envelope: JsonObject): JsonArray? {
         val value = envelope["value"] as? JsonObject ?: return null
-        val items = (value["itemsAll"] as? JsonArray)
+        return (value["itemsAll"] as? JsonArray)
             ?: (value["items"] as? JsonArray)
-            ?: return null
+    }
+
+    private fun parseTicketRows(items: JsonArray): List<TicketRow>? {
         val rows = items.mapNotNull { element ->
             val item = element as? JsonObject ?: return@mapNotNull null
             val trainNo = item.string("train_no")?.trim().orEmpty()
@@ -783,6 +909,19 @@ object PocketAgentRuntime {
                 }
             })
             code?.let { put("error", it) }
+        }
+        return PocketContractCanonicalizer.sha256(PocketContractCanonicalizer.canonicalJson(document))
+    }
+
+    /** Deterministic digest of one pair's assertion outcome (T-036). */
+    private fun assertionDigest(failures: List<ContractAssertionFailure>): String {
+        val document = buildJsonArray {
+            failures.forEach { failure ->
+                add(buildJsonObject {
+                    put("kind", failure.kind)
+                    put("detail", failure.detail)
+                })
+            }
         }
         return PocketContractCanonicalizer.sha256(PocketContractCanonicalizer.canonicalJson(document))
     }
