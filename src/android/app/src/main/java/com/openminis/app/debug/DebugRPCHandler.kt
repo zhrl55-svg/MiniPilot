@@ -277,6 +277,9 @@ class DebugRPCHandler(private val context: Context) {
                 }
                 com.openminis.app.ui.chat.share.ChatShareDebugRpc.render(params)
             }
+            // [T-034/N2] Read-only governed audit view for external verification.
+            "debug.pocket.audit" -> PocketAuditDebugMethods.dispatch(context, method, params)
+
             "debug.modelUse.exec" -> {
                 if (!BuildConfig.DEV_TOOLS) {
                     throw RPCException(-32601, "Method not found: $method. Call 'rpc.discover' to list available methods.")
