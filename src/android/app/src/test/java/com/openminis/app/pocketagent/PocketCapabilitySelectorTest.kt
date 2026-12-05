@@ -1,5 +1,6 @@
 package com.openminis.app.pocketagent
 
+import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.serialization.json.Json
@@ -216,5 +217,32 @@ class PocketCapabilitySelectorTest {
             assertTrue(it.contractId, PocketCapabilitySelector.isValidContractId(it.contractId))
             assertTrue(it.capability, PocketCapabilitySelector.isValidCapabilityName(it.capability))
         }
+    }
+
+    @Test
+    fun `advertised capabilities cover the whole execution surface`() {
+        // 回归：执行面已经有 cn.jd 双能力与两份 intl 契约，但模型可见清单
+        // 还停在 11 条——能力能执行却不会被发现。这里直接读真实执行面，
+        // 让任何新增 deliverable 都必须同步 ADVERTISED。
+        val dir = System.getProperty("pocket.contracts.dir")
+            ?: error("pocket.contracts.dir must be set by the Gradle test task")
+        val surface = Json.parseToJsonElement(File(dir, ".execution-surface.json").readText(Charsets.UTF_8)).jsonObject
+        val entries = surface["entries"] as? JsonArray
+            ?: error("execution surface has no entries array")
+        val deliverable = entries.mapNotNull { entry ->
+            val obj = entry as? JsonObject ?: return@mapNotNull null
+            val status = (obj["contract_status"] as? JsonPrimitive)?.content
+            if (status != "deliverable") return@mapNotNull null
+            val cid = (obj["contract_id"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+            val cap = (obj["capability"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+            "$cid/$cap"
+        }.toSet()
+        val advertised = PocketCapabilitySelector.ADVERTISED
+            .map { "${it.contractId}/${it.capability}" }.toSet()
+        assertEquals(
+            "missing from ADVERTISED: ${deliverable - advertised}",
+            emptySet<String>(),
+            deliverable - advertised,
+        )
     }
 }

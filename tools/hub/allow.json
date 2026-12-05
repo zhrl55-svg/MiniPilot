@@ -1,5 +1,6 @@
 {
   "file:D:/minis-src/tmp": "D:/minis-src/tmp/*",
+  "file:D:/pocket-agent/tmp": "D:/pocket-agent/tmp/*",
   "shell:\"$ab\"": "\"$ab\" *",
   "shell:(windows": "(windows *",
   "shell:adb devices": "adb devices *",

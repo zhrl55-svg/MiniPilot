@@ -142,6 +142,30 @@ internal object PocketCapabilitySelector {
             "双色球往期开奖",
             "无",
         ),
+        Advertised(
+            "cn.jd",
+            "search_goods",
+            "京东移动版商品搜索",
+            "params={\"keyword\":\"手机\"}（搜索词，必填）",
+        ),
+        Advertised(
+            "cn.jd",
+            "goods_detail",
+            "京东移动版商品详情（价格/店铺/承诺）",
+            "params={\"sku\":\"100325791293\"}（商品 SKU，必填）",
+        ),
+        Advertised(
+            "intl.github.trending",
+            "list_trending",
+            "GitHub 新晋高星仓库",
+            "params={\"since\":\"2026-11-05\"}（起始日期，必填）",
+        ),
+        Advertised(
+            "intl.polymarket.markets",
+            "list_markets",
+            "Polymarket 预测市场（按成交量）",
+            "无",
+        ),
     )
 
     /** 12306's own slots; only present for the legacy/12306 call shape. */
