@@ -18,8 +18,25 @@ import pocketagent.engines.webview.android.AndroidBrowserRun
  * (`isolated=true`), and measure host `browser_use` regressions & callbacks.
  */
 internal object BrowserRunProbeMethods {
-    private fun resolveTab(context: Context, params: JSONObject): Pair<Int, com.openminis.app.browser.BrowserTabPool.Tab> {
-        val app = context.applicationContext as? MinisApp
+    /**
+     * An unattached WebView reports a 0x0 viewport; viewport-driven pages then
+     * render only their first row. Lay it out at the screen's measured size so
+     * the probe sees the same layout an on-screen tab would.
+     */
+    private fun layoutOffscreenViewport(view: WebView) {
+        val metrics = view.resources.displayMetrics
+        val width = metrics.widthPixels.takeIf { it > 0 } ?: 1080
+        val height = metrics.heightPixels.takeIf { it > 0 } ?: 1920
+        view.settings.useWideViewPort = true
+        view.settings.loadWithOverviewMode = true
+        view.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY),
+        )
+        view.layout(0, 0, width, height)
+    }
+
+    private fun resolveTab(context: Context, params: JSONObject): Pair<Int, com.openminis.app.browser.BrowserTabPool.Tab> {        val app = context.applicationContext as? MinisApp
             ?: throw RPCException(-32000, "MinisApp not initialized")
         val pool = app.sharedBrowserTabPool
         val tabs = pool.tabs.value
@@ -107,7 +124,7 @@ internal object BrowserRunProbeMethods {
         val before = tab.manager.hostPageFinishedCount.get()
 
         val driver = WebView(context.applicationContext)
-        val dedicatedTarget = if (isolated) WebView(context.applicationContext) else null
+        val dedicatedTarget = if (isolated) WebView(context.applicationContext).also { layoutOffscreenViewport(it) } else null
         val targetWebView = dedicatedTarget ?: hostWebView
         var browserRun: AndroidBrowserRun? = null
         val resultJsonString: String

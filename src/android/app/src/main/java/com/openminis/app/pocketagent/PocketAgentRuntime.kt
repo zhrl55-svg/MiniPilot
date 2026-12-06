@@ -448,7 +448,11 @@ object PocketAgentRuntime {
 
         // 4. Authorization. A refusal is a governance failure: no station
         //    fetch, no audit execution record, no execution.
+        // Authorizer 决定能不能执行；审计等级忠实于契约声明。这里只覆盖
+        // 审计展示用的 level，allow/requiresConfirm 仍来自授权层。
+        val declaredLevel = declaredAuthLevel(capability)
         val authorization = authorize(contractId, capabilityName, contract, paramsDigest)
+            .copy(level = declaredLevel)
         if (!authorization.allow || authorization.requiresConfirm) {
             AppLogger.warning(TAG, "authorization refused: ${authorization.reasonCode}")
             return failure(authorization.reasonCode, toolTitle, contractId)
@@ -1453,8 +1457,8 @@ private class AndroidStationPairBrowser(
         try {
             val refusal = withContext(Dispatchers.Main) {
                 val appContext = context.applicationContext ?: context
-                val driverView = WebView(appContext)
-                val targetView = WebView(appContext)
+                val driverView = WebView(appContext).also { layoutOffscreenViewport(it) }
+                val targetView = WebView(appContext).also { layoutOffscreenViewport(it) }
                 driver = driverView
                 target = targetView
                 val run = AndroidBrowserRun(
@@ -1520,6 +1524,26 @@ private class AndroidStationPairBrowser(
             }
         }
     }
+}
+
+/**
+ * A WebView that is never attached to a window reports a 0x0 viewport, so
+ * viewport-driven pages (X's virtualised timeline) only render the single
+ * first row. Giving the off-screen WebView the screen's measured size before
+ * loading makes the page lay out at a realistic CSS viewport and render every
+ * row that fits, exactly like an on-screen tab does.
+ */
+private fun layoutOffscreenViewport(view: WebView) {
+    val metrics = view.resources.displayMetrics
+    val width = metrics.widthPixels.takeIf { it > 0 } ?: 1080
+    val height = metrics.heightPixels.takeIf { it > 0 } ?: 1920
+    view.settings.useWideViewPort = true
+    view.settings.loadWithOverviewMode = true
+    view.measure(
+        android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+        android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY),
+    )
+    view.layout(0, 0, width, height)
 }
 
 private const val BROWSER_TAG = "PocketAgentRuntime"
