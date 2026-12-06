@@ -1,6 +1,7 @@
 {
   "file:D:/minis-src/tmp": "D:/minis-src/tmp/*",
   "file:D:/pocket-agent/tmp": "D:/pocket-agent/tmp/*",
+  "screen:capture": "screen capture",
   "shell:\"$ab\"": "\"$ab\" *",
   "shell:(windows": "(windows *",
   "shell:adb devices": "adb devices *",
@@ -16,6 +17,7 @@
   "shell:cat": "cat *",
   "shell:cd": "cd *",
   "shell:claude": "claude *",
+  "shell:cmd //c": "cmd //c *",
   "shell:cmd.exe": "cmd.exe *",
   "shell:echo": "echo *",
   "shell:env": "env *",
