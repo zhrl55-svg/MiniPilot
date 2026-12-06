@@ -1,4 +1,5 @@
 {
+  "file:C:/Users/zhrl5/scrcpy/scrcpy-win64-v3.1": "C:/Users/zhrl5/scrcpy/scrcpy-win64-v3.1/*",
   "file:D:/minis-src/tmp": "D:/minis-src/tmp/*",
   "file:D:/pocket-agent/tmp": "D:/pocket-agent/tmp/*",
   "screen:capture": "screen capture",
@@ -19,6 +20,7 @@
   "shell:claude": "claude *",
   "shell:cmd //c": "cmd //c *",
   "shell:cmd.exe": "cmd.exe *",
+  "shell:cp": "cp *",
   "shell:echo": "echo *",
   "shell:env": "env *",
   "shell:export": "export *",
