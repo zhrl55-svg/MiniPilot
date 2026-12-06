@@ -276,6 +276,12 @@ object PocketAgentRuntime {
         },
         /** Test seam replacing [OkHttpFetcher] for http-engine capabilities. */
         val httpFetcher: HttpFetcher? = null,
+        /**
+         * Seam replacing the TCP probe used to classify an empty result: when a
+         * capability returns no data and its host is unreachable, the failure
+         * is a network problem (usually a missing proxy), not contract drift.
+         */
+        val hostReachable: (String, Int) -> Boolean = { host, port -> probeTcpReachable(host, port) },
     )
 
     /**
@@ -653,6 +659,21 @@ object PocketAgentRuntime {
                 runError = outcome.code
             }
         }
+        // An empty result while the contract's own host is unreachable is a
+        // network failure, not contract drift: name it that way instead of
+        // pointing at the page's selectors. Only zero-data runs pay the probe.
+        if (items.isEmpty() && rows.isEmpty()) {
+            val target = contractHost(contract)
+            if (target != null && !environment.hostReachable(target.first, target.second)) {
+                AppLogger.warning(TAG, "$contractId: host ${target.first}:${target.second} unreachable")
+                return failure(
+                    "E_NETWORK_UNREACHABLE",
+                    toolTitle,
+                    contractId,
+                    "无法连接 ${target.first}:${target.second}",
+                )
+            }
+        }
         // [T-036] Assertion failures are never downgraded to "no rows": the
         // data exists but does not satisfy the contract, so the tool refuses
         // and names the assertion, the expectation and the actual value. This
@@ -805,6 +826,28 @@ object PocketAgentRuntime {
      * encrypted query endpoint is exactly that trap), and an engine marked
      * `_do_not_use` / `response_opaque` is refused even when selected.
      */
+    /**
+     * Host/port a contract's declared engines navigate to, used only to
+     * classify an empty result. `{{param}}` markers are replaced before
+     * parsing; a template that still fails to parse is ignored, never guessed.
+     */
+    private fun contractHost(contract: JsonObject): Pair<String, Int>? {
+        val engines = contract["engines"] as? JsonObject ?: return null
+        for (engine in engines.values) {
+            val template = (engine as? JsonObject)?.string("start_url_template") ?: continue
+            val concrete = template.replace(Regex("\\{\\{[^}]+}}"), "placeholder")
+            val uri = runCatching { java.net.URI(concrete) }.getOrNull() ?: continue
+            val host = uri.host ?: continue
+            val port = when {
+                uri.port > 0 -> uri.port
+                uri.scheme == "http" -> 80
+                else -> 443
+            }
+            return host to port
+        }
+        return null
+    }
+
     private fun selectEngine(contract: JsonObject, capability: JsonObject): SelectedEngine? {
         val engines = contract["engines"] as? JsonObject ?: return null
         val declared = (capability["engines"] as? JsonArray)
@@ -1547,6 +1590,23 @@ private fun layoutOffscreenViewport(view: WebView) {
 }
 
 private const val BROWSER_TAG = "PocketAgentRuntime"
+
+/** TCP connect budget for the empty-result reachability probe. */
+private const val HOST_PROBE_TIMEOUT_MS = 2_500
+
+/**
+ * True when [host]:[port] accepts a TCP connection. Used only to classify an
+ * empty capability result: an unreachable host means the user needs a proxy or
+ * network fix, not that the page's selectors drifted.
+ */
+private fun probeTcpReachable(host: String, port: Int): Boolean = try {
+    java.net.Socket().use { socket ->
+        socket.connect(java.net.InetSocketAddress(host, port), HOST_PROBE_TIMEOUT_MS)
+    }
+    true
+} catch (error: Exception) {
+    false
+}
 
 /** In-process loopback token; the tool facade never leaves this process. */
 private const val LOCAL_TOOL_TOKEN = "pocket-capability-in-process"

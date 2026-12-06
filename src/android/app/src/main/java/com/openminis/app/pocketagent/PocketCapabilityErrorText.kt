@@ -38,6 +38,7 @@ internal object PocketCapabilityErrorText {
         "E_BLOCKED" to "这次没查成：目标站点要求人工验证或拒绝了请求。",
         "E_RESULT_PARSE" to "这次没查成：返回的结果无法解析，请稍后重试。",
         "E_ASSERTION_FAILED" to "这次返回的结果没有通过契约校验，已停止使用这份数据。",
+        "E_NETWORK_UNREACHABLE" to "连不上目标站点，请检查网络；境外站点需要先开启代理后重试。",
         "E_UNEXPECTED" to "这次没查成：未知错误。",
     )
 

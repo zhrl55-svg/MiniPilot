@@ -45,6 +45,7 @@ class PocketCapabilityGenericRuntimeTest {
         contracts: Map<String, String>,
         browser: StationPairBrowser? = null,
         fetcher: HttpFetcher? = null,
+        hostReachable: ((String, Int) -> Boolean)? = null,
     ): PocketAgentRuntime.RuntimeEnvironment = PocketAgentRuntime.RuntimeEnvironment(
         contractText = null,
         surfaceText = surfaceText(),
@@ -53,6 +54,7 @@ class PocketCapabilityGenericRuntimeTest {
         stationPairBrowser = browser,
         httpFetcher = fetcher,
         contractTexts = { id -> contracts[id] },
+        hostReachable = hostReachable ?: { _, _ -> true },
     )
 
     private fun okEnvelope(vararg items: JsonObject): String = buildJsonObject {
@@ -215,5 +217,55 @@ class PocketCapabilityGenericRuntimeTest {
         assertEquals("kyfw.12306.cn", browser.lastSite)
         assertFalse(result.output.contains("cn.12306/query_tickets"))
         assertTrue(browser.lastParams!!.containsKey("from_name"))
+    }
+
+    @Test
+    fun `empty rows with an unreachable host report a network failure`() = runTest {
+        val browser = FakeBrowser(okEnvelope())
+        val ledger = AuditLedger(File(tmp.root, "net-down.jsonl"))
+        val result = PocketAgentRuntime.execute(
+            """{"tool_title":"豆瓣电影","contract_id":"cn.douban.top250"}""",
+            "session-net-down",
+            environment(
+                ledger,
+                mapOf("cn.douban.top250" to contractText("cn.douban.top250")),
+                browser,
+                hostReachable = { _, _ -> false },
+            ),
+        )
+
+        assertEquals(1, browser.calls)
+        assertFalse(result.success)
+        assertTrue(
+            result.output,
+            result.output.startsWith(
+                PocketCapabilityErrorText.human("E_NETWORK_UNREACHABLE", "cn.douban.top250"),
+            ),
+        )
+        assertTrue(result.output, result.output.contains("movie.douban.com"))
+    }
+
+    @Test
+    fun `empty rows with a reachable host stay an assertion failure`() = runTest {
+        val browser = FakeBrowser(okEnvelope())
+        val ledger = AuditLedger(File(tmp.root, "net-up.jsonl"))
+        val result = PocketAgentRuntime.execute(
+            """{"tool_title":"豆瓣电影","contract_id":"cn.douban.top250"}""",
+            "session-net-up",
+            environment(
+                ledger,
+                mapOf("cn.douban.top250" to contractText("cn.douban.top250")),
+                browser,
+                hostReachable = { _, _ -> true },
+            ),
+        )
+
+        assertFalse(result.success)
+        assertTrue(
+            result.output,
+            result.output.startsWith(
+                PocketCapabilityErrorText.human("E_ASSERTION_FAILED", "cn.douban.top250"),
+            ),
+        )
     }
 }
