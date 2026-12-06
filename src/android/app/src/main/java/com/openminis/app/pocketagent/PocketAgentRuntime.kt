@@ -661,17 +661,28 @@ object PocketAgentRuntime {
         }
         // An empty result while the contract's own host is unreachable is a
         // network failure, not contract drift: name it that way instead of
-        // pointing at the page's selectors. Only zero-data runs pay the probe.
+        // pointing at the page's selectors. Only zero-data runs pay the probe,
+        // and a probe that itself fails never changes the verdict.
         if (items.isEmpty() && rows.isEmpty()) {
-            val target = contractHost(contract)
-            if (target != null && !environment.hostReachable(target.first, target.second)) {
-                AppLogger.warning(TAG, "$contractId: host ${target.first}:${target.second} unreachable")
-                return failure(
-                    "E_NETWORK_UNREACHABLE",
-                    toolTitle,
-                    contractId,
-                    "无法连接 ${target.first}:${target.second}",
-                )
+            val target = runCatching { contractHost(contract) }.getOrNull()
+            if (target != null) {
+                val reachable = runCatching { environment.hostReachable(target.first, target.second) }
+                    .getOrElse { error ->
+                        AppLogger.warning(
+                            TAG,
+                            "host probe failed: ${error.javaClass.simpleName}: ${error.message}",
+                        )
+                        true
+                    }
+                if (!reachable) {
+                    AppLogger.warning(TAG, "$contractId: host ${target.first}:${target.second} unreachable")
+                    return failure(
+                        "E_NETWORK_UNREACHABLE",
+                        toolTitle,
+                        contractId,
+                        "无法连接 ${target.first}:${target.second}",
+                    )
+                }
             }
         }
         // [T-036] Assertion failures are never downgraded to "no rows": the
@@ -835,7 +846,7 @@ object PocketAgentRuntime {
         val engines = contract["engines"] as? JsonObject ?: return null
         for (engine in engines.values) {
             val template = (engine as? JsonObject)?.string("start_url_template") ?: continue
-            val concrete = template.replace(Regex("\\{\\{[^}]+}}"), "placeholder")
+            val concrete = template.replace(Regex("\\{\\{[^}]+\\}\\}"), "placeholder")
             val uri = runCatching { java.net.URI(concrete) }.getOrNull() ?: continue
             val host = uri.host ?: continue
             val port = when {
