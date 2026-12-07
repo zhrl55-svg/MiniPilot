@@ -239,6 +239,15 @@ class DebugRPCHandler(private val context: Context) {
                 }
                 handleA11yExec(params)
             }
+            // [T-android-a11y-order-flow] In-process order replay: keeps the
+            // accessibility binding alive (unlike `am instrument`) so RPK
+            // WebView content trees mount before the flow queries them.
+            "debug.a11yflow.exec" -> {
+                if (!BuildConfig.DEV_TOOLS) {
+                    throw RPCException(-32601, "Method not found: $method. Call 'rpc.discover' to list available methods.")
+                }
+                handleA11yFlowExec(params)
+            }
             // [T-android-settings-direct-write] Verified system-settings write/read
             // through SystemSettingsBridge (Shizuku first, direct WRITE_SECURE_SETTINGS
             // fallback). Lets harnesses prove the fallback works with Shizuku stopped.
@@ -1329,6 +1338,34 @@ class DebugRPCHandler(private val context: Context) {
             env = emptyMap(),
             cwd = "/",
             sessionId = null,
+        )
+        val result = handler.handle(request)
+        return JSONObject().apply {
+            put("exitCode", result.exitCode)
+            put("output", result.output)
+            put("argv", JSONArray(argvTail))
+        }
+    }
+
+    /**
+     * [T-android-a11y-order-flow] In-process fixed-contract order replay.
+     * `am instrument` restarts the target process and leaves the accessibility
+     * service Crashed, which stops RPK WebView trees from mounting; this path
+     * runs the same [com.openminis.app.a11yflow.A11yFlowOffloadHandler] without
+     * cycling the process. DEBUG-build only — gated in [dispatch].
+     */
+    private fun handleA11yFlowExec(params: JSONObject): JSONObject {
+        val arr = params.optJSONArray("args")
+            ?: throw RPCException(-32602, "args must be an array of strings")
+        val argvTail = List(arr.length()) { arr.optString(it) }
+        AppLogger.info("DebugRPC", "debug.a11yflow.exec argv=${argvTail.joinToString(" ")}")
+        val handler = com.openminis.app.a11yflow.A11yFlowOffloadHandler(context)
+        val request = com.openminis.app.sandbox.NativeOffloadRequest(
+            pid = -1,
+            argv = listOf("android-a11y-flow-cli") + argvTail,
+            env = emptyMap(),
+            cwd = "/",
+            sessionId = "a11yflow-rpc",
         )
         val result = handler.handle(request)
         return JSONObject().apply {

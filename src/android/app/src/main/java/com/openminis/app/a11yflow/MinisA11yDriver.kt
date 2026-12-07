@@ -80,28 +80,47 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
 
     override fun androidApiLevel(): Int = Build.VERSION.SDK_INT
 
-    /** 取当前活动窗口的 root 并刷新，避免 WebView 内容变化后读到旧树。 */
-    private fun activeRoot(service: MinisAccessibilityService): AccessibilityNodeInfo? {
-        val root = try {
+    /**
+     * 前台应用的所有窗口 root。快应用店铺页底部「去结算」是悬浮条
+     * （独立窗口），只取 active root 会把它漏掉；这里按活动窗口包名
+     * 合并同包窗口，保留主内容与悬浮条。
+     */
+    private fun foregroundRoots(service: MinisAccessibilityService): List<AccessibilityNodeInfo> {
+        val all = runCatching { service.windows.mapNotNull { it.root } }.getOrDefault(emptyList())
+        fun pkg(root: AccessibilityNodeInfo?): String? =
+            root?.packageName?.toString()?.takeIf { it.isNotBlank() }
+        fun unusable(value: String?): Boolean {
+            if (value.isNullOrBlank()) return true
+            return value == context.packageName ||
+                value == "com.android.systemui" ||
+                value.contains("launcher", ignoreCase = true)
+        }
+        val activeRoot = runCatching {
             service.windows.firstOrNull { it.isActive }?.root
-        } catch (_: Throwable) {
-            null
-        } ?: service.rootInActiveWindow
-        try { root?.refresh() } catch (_: Throwable) { }
-        return root
+        }.getOrNull()
+        val foreground = pkg(activeRoot)?.takeUnless(::unusable)
+            ?: pkg(runCatching { service.rootInActiveWindow }.getOrNull())?.takeUnless(::unusable)
+            ?: all.mapNotNull { pkg(it) }.firstOrNull { !unusable(it) }
+            ?: pkg(activeRoot)
+        val selected = if (foreground.isNullOrBlank()) {
+            all
+        } else {
+            all.filter { pkg(it) == foreground }
+        }.ifEmpty { all }
+        selected.forEach { root -> runCatching { root.refresh() } }
+        return selected.distinctBy { System.identityHashCode(it) }
     }
 
     override fun snapshot(): A11ySnapshot {
         val service = MinisAccessibilityService.getInstance()
             ?: error("accessibility service is not running")
-        val root = activeRoot(service)
-            ?: error("accessibility root window is unavailable")
-        val foreground = service.foregroundPackage().first
-            ?: root.packageName?.toString()
+        val roots = foregroundRoots(service)
+        if (roots.isEmpty()) error("accessibility root window is unavailable")
+        val foreground = roots.first().packageName?.toString()
         return A11yFlowTreeMapper.map(
-            root = NodeInfoHost(root),
+            root = CompositeHostNode(roots.map(::NodeInfoHost)),
             foregroundPackage = foreground,
-            window = root.windowId.takeIf { it >= 0 }?.toString(),
+            window = roots.first().windowId.takeIf { it >= 0 }?.toString(),
         )
     }
 
@@ -125,16 +144,16 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
     private fun writeText(target: A11yTarget?, text: String): A11yOutcome {
         val service = MinisAccessibilityService.getInstance()
             ?: return failure(A11yFailureReason.UNAVAILABLE)
-        val root = activeRoot(service)
-            ?: return failure(A11yFailureReason.DRIVER_ERROR)
+        val roots = foregroundRoots(service)
+        if (roots.isEmpty()) return failure(A11yFailureReason.DRIVER_ERROR)
         val node = if (target == null) {
-            when (val editables = editableNodes(root)) {
+            when (val editables = editableNodes(roots)) {
                 Editables.None -> return failure(A11yFailureReason.NOT_FOUND)
                 Editables.Many -> return failure(A11yFailureReason.AMBIGUOUS_TARGET)
                 is Editables.One -> editables.node
             }
         } else {
-            when (val match = find(root, target)) {
+            when (val match = find(roots, target)) {
                 is Match.Unique -> match.node
                 Match.None -> return failure(A11yFailureReason.NOT_FOUND)
                 is Match.Many -> return failure(A11yFailureReason.AMBIGUOUS_TARGET)
@@ -166,10 +185,10 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
     }
 
     /** 收集可编辑节点：优先 isEditable，兼容未标记的 EditText。 */
-    private fun editableNodes(root: AccessibilityNodeInfo): Editables {
+    private fun editableNodes(roots: List<AccessibilityNodeInfo>): Editables {
         val found = mutableListOf<AccessibilityNodeInfo>()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
+        queue.addAll(roots)
         while (queue.isNotEmpty()) {
             val node = queue.removeFirst()
             val cls = node.className?.toString().orEmpty()
@@ -189,9 +208,9 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         val service = MinisAccessibilityService.getInstance()
             ?: return failure(A11yFailureReason.UNAVAILABLE)
         val target = intent.target ?: return failure(A11yFailureReason.INVALID_INTENT)
-        val root = activeRoot(service)
-            ?: return failure(A11yFailureReason.DRIVER_ERROR)
-        val match = find(root, target)
+        val roots = foregroundRoots(service)
+        if (roots.isEmpty()) return failure(A11yFailureReason.DRIVER_ERROR)
+        val match = find(roots, target)
         val targetNode = when (match) {
             is Match.Unique -> match.node
             Match.None -> return failure(A11yFailureReason.NOT_FOUND)
@@ -310,10 +329,10 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         }
     }
 
-    private fun find(root: AccessibilityNodeInfo, target: A11yTarget): Match {
+    private fun find(roots: List<AccessibilityNodeInfo>, target: A11yTarget): Match {
         val found = mutableListOf<AccessibilityNodeInfo>()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
+        queue.addAll(roots)
         while (queue.isNotEmpty()) {
             val node = queue.removeFirst()
             val text = node.text?.toString().orEmpty()
@@ -360,6 +379,18 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         data class One(val node: AccessibilityNodeInfo) : Editables
         data object None : Editables
         data object Many : Editables
+    }
+
+    /** 把多个窗口 root 合并成一个虚拟根，保证悬浮条/子窗口节点不被丢掉。 */
+    private class CompositeHostNode(
+        override val children: List<HostA11yNode>,
+    ) : HostA11yNode {
+        override val text: String = ""
+        override val description: String = ""
+        override val resourceId: String = ""
+        override val bounds: String = "0,0,0,0"
+        override val clickable: Boolean = false
+        override val sensitive: Boolean? = false
     }
 
     private class NodeInfoHost(private val node: AccessibilityNodeInfo) : HostA11yNode {

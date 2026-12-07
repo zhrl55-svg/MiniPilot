@@ -60,6 +60,14 @@ class A11yFlowOffloadHandler(
     private val extractor: (A11ySnapshot, String, String) -> ExtractionResult =
         { snapshot, title, address -> QuickAppPageExtractor.extractOffers(snapshot, title, address) },
     private val clock: () -> Long = System::currentTimeMillis,
+    /**
+     * 执行面文本（`contracts/.execution-surface.json`）。默认从 assets 读取；
+     * 读取失败返回 null，治理门按失败关闭拒绝。测试可注入。
+     */
+    private val surfaceLoader: () -> String? = { null },
+    /** 治理判定；默认 [A11yFlowGovernance.evaluate]（未签/未登记一律拒绝）。 */
+    private val governance: (String, String, String, String?) -> A11yFlowGovernance.Verdict =
+        A11yFlowGovernance::evaluate,
 ) : NativeOffloadHandler {
 
     constructor(context: Context) : this(
@@ -79,6 +87,7 @@ class A11yFlowOffloadHandler(
         ledgerLines = {
             File(context.filesDir, LEDGER_RELATIVE_PATH).takeIf { it.isFile }?.readLines().orEmpty()
         },
+        surfaceLoader = { readSurfaceAsset(context) },
     )
 
     override fun handle(request: NativeOffloadRequest): NativeOffloadResult {
@@ -109,6 +118,12 @@ class A11yFlowOffloadHandler(
         val report = ContractValidator.validate(text)
         if (!report.ok) {
             return failure("E_FLOW_CONTRACT_INVALID", "contract validation failed", exit = 3)
+        }
+        // 治理门（B 阶段收紧）：未签署 / 非 deliverable / 未登记执行面一律拒绝，
+        // 判断在 pin、契约校验之后，任何页面动作之前；拒绝原因按维度可区分。
+        val verdict = governance(text, args.contract, args.capability, surfaceLoader())
+        if (!verdict.allowed) {
+            return governanceFailure(verdict, request.sessionId)
         }
         if (args.capability != CAPABILITY) {
             return handleOrderCapability(args, capSpec, root, version, sha, request)
@@ -245,19 +260,12 @@ class A11yFlowOffloadHandler(
         if (!declaredParams.containsAll(params.keys)) {
             return failure("E_FLOW_PARAM_INVALID", "unknown params", exit = 3)
         }
-        if (args.capability == "checkout_to_payment") {
+        if (args.capability == "checkout_to_confirm") {
             val maxYuan = params["max_amount"]?.toDoubleOrNull()
                 ?: return failure("E_FLOW_PARAM_INVALID", "max_amount must be numeric", exit = 3)
             if (maxYuan <= 0 || maxYuan > MAX_SINGLE_YUAN) {
                 return failure("E_FLOW_AMOUNT_EXCEEDED", "max_amount must be 0 < x <= 50", exit = 4)
             }
-            val remaining = DAILY_LIMIT_CENTS - dailySpentCents()
-            if (remaining <= 0) {
-                return orderTrace(runId, args.capability, spec, "E_FLOW_DAILY_LIMIT", 4,
-                    emptyList(), request.sessionId, failureJson("E_FLOW_DAILY_LIMIT", "daily limit reached", null))
-            }
-            val effective = minOf((maxYuan * 100).toLong(), remaining)
-            params["max_amount"] = "%.2f".format(effective / 100.0)
         }
         val engine = root["engines"]?.jsonObject?.get(spec.engineKey)?.jsonObject
             ?: return failure("E_FLOW_CONTRACT_INVALID", "engine ${spec.engineKey} missing", exit = 3)
@@ -328,31 +336,15 @@ class A11yFlowOffloadHandler(
                 data.put("cart_total_cents", cart)
                 OrderPageParser.minOrderGapCents(snapshot)?.let { data.put("min_order_gap_cents", it) }
             }
-            "checkout_to_payment" -> {
+            "checkout_to_confirm" -> {
                 val amount = OrderPageParser.checkoutAmountCents(snapshot)
                     ?: return orderTrace(runId, args.capability, spec, "E_FLOW_AMOUNT_UNREADABLE", 4,
                         events, request.sessionId,
-                        failureJson("E_FLOW_AMOUNT_UNREADABLE", "payment amount is unreadable", null))
+                        failureJson("E_FLOW_AMOUNT_UNREADABLE", "checkout amount is unreadable", null))
                 amountCents = amount
-                data.put("amount_cents", amount).put("payment_page", true)
-                val cancelPlan = parseCancelPlan(root)
-                    ?: return orderTrace(runId, args.capability, spec, "E_FLOW_CANCEL_FAILED", 4,
-                        events, request.sessionId,
-                        failureJson("E_FLOW_CANCEL_FAILED", "cancel flow is missing", null))
-                val cancelResult = A11yFlowRunner(
-                    driver = driver,
-                    scopeGuard = ScopeGuard(setOf(PACKAGE_NAME)),
-                    stepAuthorizer = authorizer::authorizeStep,
-                    stepObserver = { events += it },
-                ).run(PACKAGE_NAME, cancelPlan.withGestureFallbackForOrder(), emptyMap())
-                if (cancelResult is A11yFlowResult.Failed) {
-                    return orderTrace(runId, args.capability, spec, "E_FLOW_CANCEL_FAILED", 4,
-                        events, request.sessionId,
-                        failureJson("E_FLOW_CANCEL_FAILED", "cancel failed; human required", null))
-                }
-                data.put("cancelled", true)
+                data.put("product", params["product_title"])
+                data.put("amount_cents", amount).put("confirm_page", true)
             }
-            "cancel_unpaid_order" -> data.put("status", "cancelled")
         }
         data.put("evidence", JSONObject().put("snapshot_sha256", snapshotDigest(snapshot)))
         val transcript = JSONObject().put("ok", true).put("data", data).toString()
@@ -366,6 +358,43 @@ class A11yFlowOffloadHandler(
             )
         }
         return NativeOffloadResult(0, transcript)
+    }
+
+    /** 治理门拒绝：写一条 DECISION 审计并返回可区分的错误码，零页面动作。 */
+    private fun governanceFailure(
+        verdict: A11yFlowGovernance.Verdict,
+        sessionId: String?,
+    ): NativeOffloadResult {
+        val code = verdict.code ?: "E_FLOW_GOVERNANCE_DENIED"
+        val runId = "a11y-" + UUID.randomUUID().toString().take(8)
+        val draft = AuditDraft(
+            ts = clock(),
+            sessionId = sessionId ?: "a11y-flow",
+            contractId = CONTRACT_ID,
+            actionType = ActionType.READ,
+            paramsDigest = PrivacyFilter.digest(
+                listOf(CONTRACT_ID, code, verdict.message).joinToString("\u0001"),
+            ),
+            beforeHash = PrivacyFilter.digest("before:$runId"),
+            afterHash = PrivacyFilter.digest("after:$runId:$code"),
+            authLevel = AuthLevel.L0,
+            approvalRef = null,
+            result = code,
+            reversible = true,
+            auditKind = AuditKind.DECISION,
+            scope = "task",
+            taskId = runId,
+        )
+        val audited = runCatching { auditWriter(draft) }.isSuccess
+        if (!audited) {
+            return NativeOffloadResult(
+                5,
+                failureJson("E_AUDIT_WRITE_FAILED", "audit ledger could not be written", null),
+            )
+        }
+        val error = JSONObject().put("code", code).put("message", verdict.message)
+        verdict.detail?.let { error.put("governance", it) }
+        return NativeOffloadResult(3, JSONObject().put("ok", false).put("error", error).toString())
     }
 
     /** 订单能力的 TRACE 审计：记录真实动作类型/级别与结果（金额编码在 result 中）。 */
@@ -412,27 +441,6 @@ class A11yFlowOffloadHandler(
         return NativeOffloadResult(exit, output)
     }
 
-    private fun dailySpentCents(): Long {
-        val startOfDay = java.time.LocalDate.now()
-            .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val json = Json { ignoreUnknownKeys = true }
-        return ledgerLines().sumOf { line ->
-            runCatching {
-                val obj = json.parseToJsonElement(line).jsonObject
-                val ts = obj["ts"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                val kind = obj["audit_kind"]?.jsonPrimitive?.content
-                val contract = obj["contract_id"]?.jsonPrimitive?.content
-                val result = obj["result"]?.jsonPrimitive?.content.orEmpty()
-                if (ts >= startOfDay && kind == "TRACE" && contract == CONTRACT_ID &&
-                    result.startsWith("OK amount=")
-                ) {
-                    result.removePrefix("OK amount=").toLongOrNull() ?: 0L
-                } else {
-                    0L
-                }
-            }.getOrDefault(0L)
-        }
-    }
 
     private fun capabilityParams(
         root: kotlinx.serialization.json.JsonObject,
@@ -445,11 +453,6 @@ class A11yFlowOffloadHandler(
         return (cap["params"] as? kotlinx.serialization.json.JsonObject)?.keys ?: emptySet()
     }
 
-    private fun parseCancelPlan(root: kotlinx.serialization.json.JsonObject): A11yFlowPlan? {
-        val engine = root["engines"]?.jsonObject?.get("a11y_cancel")?.jsonObject ?: return null
-        return (A11yFlowPlanParser.parse(engine, capabilityParams(root, "cancel_unpaid_order"))
-            as? A11yFlowPlanParseResult.Ok)?.plan
-    }
 
     private fun stepsJson(events: List<FlowStepEvent>): JSONArray {
         val steps = JSONArray()
@@ -639,7 +642,8 @@ class A11yFlowOffloadHandler(
         const val CAPABILITY = "browse_offers"
         const val PACKAGE_NAME = "com.huawei.fastapp"
         const val CONTRACT_ASSET = "contracts/drafts/cn.meituan.waimai.quickapp.json"
-        const val CONTRACT_SHA256 = "a7169830351a3a2186fc1d5f4f1488d28f33eb161571b9ddbd146cd1c87f62a2"
+        const val SURFACE_ASSET = "contracts/.execution-surface.json"
+        const val CONTRACT_SHA256 = "7b37bd668fdfe250d211afafb58acf374e23e90c691c45479c4b2f37ccf92b8d"
         const val LEDGER_RELATIVE_PATH = "pocket-agent/audit/ledger.jsonl"
         private const val GRANT_TTL_MS = 5 * 60 * 1000L
         private const val MAX_SINGLE_YUAN = 50.0
@@ -652,20 +656,26 @@ class A11yFlowOffloadHandler(
                 "a11y_add_cart", ActionType.FILL, AuthLevel.L2,
                 setOf("keyword", "product_title"),
             ),
-            "checkout_to_payment" to CapSpec(
-                "a11y_checkout", ActionType.SUBMIT, AuthLevel.L2,
+            "checkout_to_confirm" to CapSpec(
+                "a11y_checkout_confirm", ActionType.FILL, AuthLevel.L2,
                 setOf("keyword", "product_title", "max_amount"), maxAmountCents = 5000L,
-            ),
-            "cancel_unpaid_order" to CapSpec(
-                "a11y_cancel", ActionType.SUBMIT, AuthLevel.L2, emptySet(),
             ),
         )
 
         val ORDER_POLICY = A11yFlowPolicy(
             allowedTapTexts = setOf(
-                "美团外卖", "请输入商家或商品名称", "搜索", "更多", "重新进入",
-                "去结算", "提交订单", "取消订单", "关闭",
+                "美团外卖", "请输入商家或商品名称", "搜索", "更多", "重新进入", "去结算",
             ),
         )
     }
 }
+
+/**
+ * 读取打包的执行面清单；任何失败返回 null，调用方按失败关闭拒绝。
+ * 放在类外是为了避免在次要构造器委托里引用实例作用域。
+ */
+private fun readSurfaceAsset(context: Context): String? = runCatching {
+    context.assets.open(A11yFlowOffloadHandler.SURFACE_ASSET)
+        .bufferedReader(Charsets.UTF_8)
+        .use { it.readText() }
+}.getOrNull()

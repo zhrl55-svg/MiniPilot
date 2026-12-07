@@ -33,6 +33,28 @@ class A11yFlowRealDeviceTest {
         return MinisAccessibilityService.getInstance()
     }
 
+    /**
+     * `am instrument` 启动会强杀 target 进程，正式包的无障碍服务随之被标 Crashed；
+     * 且重绑前已加载的 RPK 页面不会补挂 WebView 内容树。instrumentation 拥有 shell
+     * 权限，这里固化交接文档里的“启动后重绑”步骤，避免手工 adb settings。
+     */
+    private fun rebindAndWait(): MinisAccessibilityService? {
+        val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
+        fun shell(command: String) {
+            val pfd = ui.executeShellCommand(command)
+            runCatching { java.io.FileInputStream(pfd.fileDescriptor).use { it.readBytes() } }
+            runCatching { pfd.close() }
+        }
+        Thread.sleep(2_000)
+        shell("settings delete secure enabled_accessibility_services")
+        Thread.sleep(500)
+        shell(
+            "settings put secure enabled_accessibility_services " +
+                "com.openminis.app/com.openminis.app.accessibility.MinisAccessibilityService",
+        )
+        return waitForService()
+    }
+
     private fun request() = NativeOffloadRequest(
         pid = android.os.Process.myPid(),
         argv = listOf(
@@ -116,10 +138,10 @@ class A11yFlowRealDeviceTest {
         assertEquals(result.output, 0, result.exitCode)
     }
 
-    /** 通用入口：am instrument -e capability checkout_to_payment -e keyword cola -e product_title 500ml*3瓶 */
+    /** 通用入口：am instrument -e capability checkout_to_confirm -e keyword cola -e product_title 500ml*3瓶 */
     @Test
     fun runCapabilityWritesEvidence() {
-        assertNotNull(waitForService())
+        assertNotNull(rebindAndWait())
         OffloadPermissionManager.setLevel(
             A11yFlowOffloadHandler.TOOL_PERMISSION,
             OffloadPermissionManager.PermissionLevel.BYPASS,
@@ -137,10 +159,19 @@ class A11yFlowRealDeviceTest {
                     val actionNodes = snapshot.nodes
                         .filter { it.text == "提交订单" || it.text == "去结算" }
                         .joinToString(";") { "${it.text}@${it.bounds}" }
-                    "nodes=${snapshot.nodes.size} pkg=${snapshot.packageName} " +
+                    // 诊断窗口归属：店铺页可能是独立窗口，rootInActiveWindow 只拿到原生壳。
+                    val windows = try {
+                        MinisAccessibilityService.getInstance()?.windows?.map { w ->
+                            "type=${w.type}:id=${w.id}:active=${w.isActive}:focused=${w.isFocused}:" +
+                                "pkg=${runCatching { w.root?.packageName?.toString() }.getOrNull()}"
+                        }?.joinToString("|").orEmpty()
+                    } catch (t: Throwable) {
+                        "winerr=${t.javaClass.simpleName}"
+                    }
+                    "nodes=${snapshot.nodes.size} pkg=${snapshot.packageName} win=${snapshot.window} " +
                         "qujiesuan=${texts.contains("去结算")} " +
                         "store=${texts.contains("搜索店内商品")} " +
-                        "actions=[$actionNodes] " +
+                        "actions=[$actionNodes] windows=[$windows] " +
                         "tail=${texts.takeLast(6)}"
                 } catch (t: Throwable) {
                     "error=${t.javaClass.simpleName}:${t.message}"
@@ -156,7 +187,7 @@ class A11yFlowRealDeviceTest {
                     capability,
                     arg("keyword", "cola"),
                     arg("product_title", "500ml*3瓶"),
-                    if (capability == "checkout_to_payment" || capability == "cancel_unpaid_order") {
+                    if (capability == "checkout_to_confirm") {
                         arg("max_amount", "50")
                     } else {
                         null

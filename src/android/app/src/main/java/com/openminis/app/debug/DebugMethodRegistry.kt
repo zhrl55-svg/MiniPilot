@@ -105,6 +105,23 @@ object DebugMethodRegistry {
             ),
         ),
         MethodSpec(
+            name = "debug.a11yflow.exec",
+            description = "DEBUG-only: invoke the fixed-contract A11yFlowOffloadHandler (cn.meituan.waimai.quickapp) in-process with `run --contract <id> --capability <name> --param k=v --json`. Unlike `am instrument`, the app process (and its accessibility binding) survives, so real-device order replays can drive RPK WebView pages whose content tree only mounts after the service binds.",
+            params = listOf(
+                ParamSpec("args", "[string]", required = true, description = "argv past `android-a11y-flow-cli`, e.g. [\"run\", \"--contract\", \"cn.meituan.waimai.quickapp\", \"--capability\", \"add_to_cart\", \"--param\", \"keyword=cola\", \"--param\", \"product_title=500ml*3瓶\", \"--json\"]"),
+            ),
+            returns = "{exitCode, output, argv}",
+            example = ex(
+                "args" to JSONArray().apply {
+                    put("run"); put("--contract"); put("cn.meituan.waimai.quickapp")
+                    put("--capability"); put("add_to_cart")
+                    put("--param"); put("keyword=cola")
+                    put("--param"); put("product_title=500ml*3瓶")
+                    put("--json")
+                },
+            ),
+        ),
+        MethodSpec(
             name = "debug.systemSettings.write",
             description = "[T-android-settings-direct-write] DEBUG-only: write a system setting (global/secure/system) with readback verification. Tiers: Shizuku -> direct WRITE_SECURE_SETTINGS -> detached shell helper (for non-public Settings.System keys when Shizuku is stopped). Returns {ok, backend, namespace, key, expected, actual}; a blank/mismatched readback is reported as ok=false (never a silent success).",
             params = listOf(

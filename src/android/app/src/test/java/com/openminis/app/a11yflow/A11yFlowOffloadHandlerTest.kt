@@ -73,6 +73,11 @@ class A11yFlowOffloadHandlerTest {
         audit: (AuditDraft) -> Unit = {},
         evidence: (String, String) -> Unit = { _, _ -> },
         driver: FakeDriver = FakeDriver(home),
+        surface: String? = null,
+        // 关注流程本身的用例跳过治理判定；治理本身由 A11yFlowGovernanceTest
+        // 和下面的 governance-gate 用例覆盖，生产默认始终是真实评估器。
+        governance: (String, String, String, String?) -> A11yFlowGovernance.Verdict =
+            { _, _, _, _ -> A11yFlowGovernance.Verdict.allow() },
     ) = A11yFlowOffloadHandler(
         driver = driver,
         gate = { gate },
@@ -83,6 +88,8 @@ class A11yFlowOffloadHandlerTest {
         decision = decision,
         extractor = extractor,
         clock = { 1_000_000L },
+        surfaceLoader = { surface },
+        governance = governance,
     )
 
     private fun run(handler: A11yFlowOffloadHandler, vararg args: String) =
@@ -125,6 +132,69 @@ class A11yFlowOffloadHandlerTest {
         val wrongCapability = run(handler(driver = driver), "run", "--contract", A11yFlowOffloadHandler.CONTRACT_ID,
             "--capability", "submit_order", "--json")
         assertEquals("E_FLOW_CONTRACT_MISMATCH", JSONObject(wrongCapability.output).getJSONObject("error").getString("code"))
+        assertEquals(0, driver.acts)
+    }
+
+    @Test
+    fun `draft unsigned unregistered contract is rejected by the governance gate`() {
+        val audit = mutableListOf<AuditDraft>()
+        val driver = FakeDriver(home)
+        val surface = File(
+            System.getProperty("pocket.contracts.dir") ?: "D:/pocket-agent/contracts",
+            ".execution-surface.json",
+        ).readText(Charsets.UTF_8)
+
+        val result = run(
+            handler(
+                driver = driver,
+                audit = { audit += it },
+                surface = surface,
+                governance = A11yFlowGovernance::evaluate,
+            ),
+            "run",
+            "--contract", A11yFlowOffloadHandler.CONTRACT_ID,
+            "--capability", "add_to_cart",
+            "--param", "keyword=cola",
+            "--param", "product_title=500ml*3瓶",
+            "--json",
+        )
+
+        assertEquals(3, result.exitCode)
+        val error = JSONObject(result.output).getJSONObject("error")
+        assertEquals(A11yFlowGovernance.E_NOT_DELIVERABLE, error.getString("code"))
+        val governance = error.getJSONObject("governance")
+        assertFalse(governance.getBoolean("deliverable"))
+        assertFalse(governance.getBoolean("signed"))
+        assertFalse(governance.getBoolean("registered"))
+        assertEquals("E_CAPABILITY_UNREGISTERED", governance.getString("surface_code"))
+        assertEquals(0, driver.acts)
+        assertEquals(1, audit.size)
+        assertEquals(A11yFlowGovernance.E_NOT_DELIVERABLE, audit.single().result)
+        assertEquals(pocketagent.auth.AuditKind.DECISION, audit.single().auditKind)
+    }
+
+    @Test
+    fun `governance denial writes no evidence and does not touch the driver`() {
+        var evidence = 0
+        val driver = FakeDriver(home)
+        val result = run(
+            handler(
+                driver = driver,
+                evidence = { _, _ -> evidence++ },
+                governance = { _, _, _, _ ->
+                    A11yFlowGovernance.Verdict(
+                        allowed = false,
+                        code = "E_CAPABILITY_UNREGISTERED",
+                        message = "契约治理门拒绝：执行面拒绝",
+                    )
+                },
+            ),
+            *runArgs,
+        )
+
+        assertEquals(3, result.exitCode)
+        assertEquals("E_CAPABILITY_UNREGISTERED", JSONObject(result.output).getJSONObject("error").getString("code"))
+        assertEquals(0, evidence)
         assertEquals(0, driver.acts)
     }
 
