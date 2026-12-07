@@ -28,15 +28,17 @@ object A11yFlowTreeMapper {
     fun map(root: HostA11yNode?, foregroundPackage: String?, window: String?): A11ySnapshot {
         val nodes = mutableListOf<A11yNode>()
         fun walk(node: HostA11yNode, path: String) {
-            nodes += A11yNode(
-                id = path,
-                text = node.text,
-                description = node.description,
-                resourceId = node.resourceId,
-                bounds = node.bounds,
-                clickable = node.clickable,
-                sensitive = node.sensitive,
-            )
+            if (hasVisibleBounds(node.bounds)) {
+                nodes += A11yNode(
+                    id = path,
+                    text = node.text,
+                    description = node.description,
+                    resourceId = node.resourceId,
+                    bounds = node.bounds,
+                    clickable = node.clickable,
+                    sensitive = node.sensitive,
+                )
+            }
             node.children.forEachIndexed { index, child -> walk(child, "$path/$index") }
         }
         root?.let { walk(it, "0") }
@@ -82,4 +84,10 @@ object A11yFlowTreeMapper {
 
     private fun hasSemanticAnchor(node: A11yNode): Boolean =
         node.resourceId.isNotBlank() || node.text.isNotBlank() || node.description.isNotBlank()
+
+    /** 越界或零面积的节点不可见，不能作为等待/点击目标。 */
+    private fun hasVisibleBounds(value: String): Boolean {
+        val parts = value.split(',').map { it.trim().toIntOrNull() ?: return false }
+        return parts.size == 4 && parts[2] > parts[0] && parts[3] > parts[1]
+    }
 }

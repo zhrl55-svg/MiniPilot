@@ -111,4 +111,21 @@ class A11yFlowTreeMapperTest {
             allowGestureFallback = false,
         ) is A11yLocateResult.NotFound)
     }
+
+    @Test
+    fun `off-screen nodes with invalid bounds are not exposed`() {
+        val root = FakeNode(children = listOf(
+            FakeNode(text = "美团外卖", bounds = "373,2527,587,2454", clickable = false),
+            FakeNode(text = "美团外卖", bounds = "106,873,333,922", clickable = true),
+        ))
+
+        val snapshot = A11yFlowTreeMapper.map(root, "com.huawei.fastapp", "快应用中心")
+
+        assertEquals(1, snapshot.nodes.count { it.text == "美团外卖" })
+        assertTrue(A11yFlowTreeMapper.locate(
+            snapshot,
+            A11yTarget(text = "美团外卖"),
+            allowGestureFallback = false,
+        ) is A11yLocateResult.Found)
+    }
 }

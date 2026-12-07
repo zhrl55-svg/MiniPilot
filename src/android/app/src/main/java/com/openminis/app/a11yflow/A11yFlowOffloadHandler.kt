@@ -283,6 +283,7 @@ class A11yFlowOffloadHandler(
             contractVersion = version,
             actionType = spec.action,
             requiredLevel = spec.level,
+            acceptConfirmation = true,
             params = params,
             nowEpochMs = clock,
             authorizer = decision,
@@ -638,7 +639,7 @@ class A11yFlowOffloadHandler(
         const val CAPABILITY = "browse_offers"
         const val PACKAGE_NAME = "com.huawei.fastapp"
         const val CONTRACT_ASSET = "contracts/drafts/cn.meituan.waimai.quickapp.json"
-        const val CONTRACT_SHA256 = "ef3d134b4c6d050f880f22b36650941f7e4368428cd1583a0edbe3a251168d0a"
+        const val CONTRACT_SHA256 = "6161a8383f89276c5bcf8f47cc39bf792243ba99de21e9f9aad68a0381ae70d9"
         const val LEDGER_RELATIVE_PATH = "pocket-agent/audit/ledger.jsonl"
         private const val GRANT_TTL_MS = 5 * 60 * 1000L
         private const val MAX_SINGLE_YUAN = 50.0
@@ -648,15 +649,15 @@ class A11yFlowOffloadHandler(
         private val CAPABILITIES: Map<String, CapSpec> = mapOf(
             "browse_offers" to CapSpec("a11y", ActionType.READ, AuthLevel.L0, emptySet()),
             "add_to_cart" to CapSpec(
-                "a11y_add_cart", ActionType.FILL, AuthLevel.L3,
+                "a11y_add_cart", ActionType.FILL, AuthLevel.L2,
                 setOf("keyword", "product_title"),
             ),
             "checkout_to_payment" to CapSpec(
-                "a11y_checkout", ActionType.SUBMIT, AuthLevel.L3,
+                "a11y_checkout", ActionType.SUBMIT, AuthLevel.L2,
                 setOf("keyword", "product_title", "max_amount"), maxAmountCents = 5000L,
             ),
             "cancel_unpaid_order" to CapSpec(
-                "a11y_cancel", ActionType.SUBMIT, AuthLevel.L3, emptySet(),
+                "a11y_cancel", ActionType.SUBMIT, AuthLevel.L2, emptySet(),
             ),
         )
 

@@ -101,7 +101,22 @@ class A11yFlowDebugReceiver : BroadcastReceiver() {
                             .writeText(json.toString(), Charsets.UTF_8)
                     }
                     else -> {
-                        val result = A11yFlowOffloadHandler(app).handle(request())
+                        val capability = intent.getStringExtra("capability")
+                            ?: A11yFlowOffloadHandler.CAPABILITY
+                        val argv = mutableListOf(
+                            "android-a11y-flow-cli",
+                            "run",
+                            "--contract", A11yFlowOffloadHandler.CONTRACT_ID,
+                            "--capability", capability,
+                            "--json",
+                        )
+                        listOf("keyword", "product_title", "max_amount").forEach { key ->
+                            intent.getStringExtra(key)?.let {
+                                argv += "--param"
+                                argv += "$key=$it"
+                            }
+                        }
+                        val result = A11yFlowOffloadHandler(app).handle(request(argv))
                         File(dir, "debug-${System.currentTimeMillis()}.json")
                             .writeText(result.output, Charsets.UTF_8)
                     }
@@ -112,15 +127,9 @@ class A11yFlowDebugReceiver : BroadcastReceiver() {
         }.start()
     }
 
-    private fun request() = NativeOffloadRequest(
+    private fun request(argv: List<String>) = NativeOffloadRequest(
         pid = android.os.Process.myPid(),
-        argv = listOf(
-            "android-a11y-flow-cli",
-            "run",
-            "--contract", A11yFlowOffloadHandler.CONTRACT_ID,
-            "--capability", A11yFlowOffloadHandler.CAPABILITY,
-            "--json",
-        ),
+        argv = argv,
         env = emptyMap(),
         cwd = "/",
         sessionId = "b2-debug-receiver",
