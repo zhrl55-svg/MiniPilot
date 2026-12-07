@@ -123,7 +123,7 @@ class A11yFlowOffloadHandler(
         // 判断在 pin、契约校验之后，任何页面动作之前；拒绝原因按维度可区分。
         val verdict = governance(text, args.contract, args.capability, surfaceLoader())
         if (!verdict.allowed) {
-            return governanceFailure(verdict, request.sessionId)
+            return governanceFailure(verdict, request.sessionId, sha)
         }
         if (args.capability != CAPABILITY) {
             return handleOrderCapability(args, capSpec, root, version, sha, request)
@@ -364,6 +364,7 @@ class A11yFlowOffloadHandler(
     private fun governanceFailure(
         verdict: A11yFlowGovernance.Verdict,
         sessionId: String?,
+        contractSha256: String,
     ): NativeOffloadResult {
         val code = verdict.code ?: "E_FLOW_GOVERNANCE_DENIED"
         val runId = "a11y-" + UUID.randomUUID().toString().take(8)
@@ -393,7 +394,12 @@ class A11yFlowOffloadHandler(
             )
         }
         val error = JSONObject().put("code", code).put("message", verdict.message)
-        verdict.detail?.let { error.put("governance", it) }
+        verdict.detail?.let {
+            // 设备自报的契约原始字节哈希：随拒绝一起返回，便于三方（构建资产 /
+            // 代码 pin / 设备）对齐核对。
+            it.put("contract_sha256", contractSha256)
+            error.put("governance", it)
+        }
         return NativeOffloadResult(3, JSONObject().put("ok", false).put("error", error).toString())
     }
 
