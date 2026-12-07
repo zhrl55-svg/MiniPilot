@@ -23,9 +23,9 @@ class A11yFlowDebugReceiver : BroadcastReceiver() {
                         A11yFlowOffloadHandler.TOOL_PERMISSION,
                         OffloadPermissionManager.PermissionLevel.BYPASS,
                     )
-                }
-                val dir = File(app.getExternalFilesDir(null), "a11y-flow").apply { mkdirs() }
-                when (mode) {
+                } else {
+                    val dir = File(app.getExternalFilesDir(null), "a11y-flow").apply { mkdirs() }
+                    when (mode) {
                     "inspect" -> {
                         val snapshot = MinisA11yDriver(app).snapshot()
                         val matches = snapshot.nodes.filter { it.text == "美团外卖" }
@@ -120,6 +120,7 @@ class A11yFlowDebugReceiver : BroadcastReceiver() {
                         File(dir, "debug-${System.currentTimeMillis()}.json")
                             .writeText(result.output, Charsets.UTF_8)
                     }
+                }
                 }
             } finally {
                 pending.finish()

@@ -30,11 +30,42 @@ internal object MinisA11yDriverPolicy {
         nodeClickable: Boolean,
         ancestorClickable: Boolean,
         flowGestureFallback: Boolean,
+        ancestorTooBroad: Boolean = false,
     ): TapRoute = when {
         nodeClickable -> TapRoute.CLICK
-        ancestorClickable -> TapRoute.ANCESTOR
+        // WebView 节点常不可点击，文本自身中心比祖先容器更可靠。
         flowGestureFallback -> TapRoute.GESTURE
+        ancestorClickable && !ancestorTooBroad -> TapRoute.ANCESTOR
         else -> TapRoute.REJECT
+    }
+
+    /** 与树映射器一致：零面积或反转的 bounds 不参与定位，避免隐藏节点造成歧义。 */
+    fun visibleBounds(left: Int, top: Int, right: Int, bottom: Int): Boolean =
+        right > left && bottom > top
+
+    /** 与 SemanticLocator 对齐：支持 textContains，供驱动重新定位时使用。 */
+    fun matchesTarget(
+        text: String,
+        description: String,
+        resourceId: String,
+        target: A11yTarget,
+    ): Boolean {
+        val qualifiers = listOfNotNull(
+            target.resourceId?.takeIf { it.isNotBlank() }?.let { "id" to it },
+            target.text?.takeIf { it.isNotBlank() }?.let { "text" to it },
+            target.description?.takeIf { it.isNotBlank() }?.let { "description" to it },
+            target.textContains?.takeIf { it.isNotBlank() }?.let { "contains" to it },
+        )
+        if (qualifiers.isEmpty()) return false
+        if (text.isBlank() && description.isBlank() && resourceId.isBlank()) return false
+        return qualifiers.all { (kind, expected) ->
+            when (kind) {
+                "id" -> resourceId == expected
+                "text" -> text == expected
+                "contains" -> text.contains(expected)
+                else -> description == expected
+            }
+        }
     }
 }
 
@@ -48,10 +79,21 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
 
     override fun androidApiLevel(): Int = Build.VERSION.SDK_INT
 
+    /** 取当前活动窗口的 root 并刷新，避免 WebView 内容变化后读到旧树。 */
+    private fun activeRoot(service: MinisAccessibilityService): AccessibilityNodeInfo? {
+        val root = try {
+            service.windows.firstOrNull { it.isActive }?.root
+        } catch (_: Throwable) {
+            null
+        } ?: service.rootInActiveWindow
+        try { root?.refresh() } catch (_: Throwable) { }
+        return root
+    }
+
     override fun snapshot(): A11ySnapshot {
         val service = MinisAccessibilityService.getInstance()
             ?: error("accessibility service is not running")
-        val root = service.rootInActiveWindow
+        val root = activeRoot(service)
             ?: error("accessibility root window is unavailable")
         val foreground = service.foregroundPackage().first
             ?: root.packageName?.toString()
@@ -82,7 +124,7 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
     private fun writeText(target: A11yTarget?, text: String): A11yOutcome {
         val service = MinisAccessibilityService.getInstance()
             ?: return failure(A11yFailureReason.UNAVAILABLE)
-        val root = service.rootInActiveWindow
+        val root = activeRoot(service)
             ?: return failure(A11yFailureReason.DRIVER_ERROR)
         val node = if (target == null) {
             when (val editables = editableNodes(root)) {
@@ -130,7 +172,9 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         while (queue.isNotEmpty()) {
             val node = queue.removeFirst()
             val cls = node.className?.toString().orEmpty()
-            if (node.isEditable || cls == "android.widget.EditText") found += node
+            if (hasVisibleBounds(node) && (node.isEditable || cls == "android.widget.EditText")) {
+                found += node
+            }
             for (i in 0 until node.childCount) node.getChild(i)?.let(queue::addLast)
         }
         return when {
@@ -144,7 +188,7 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         val service = MinisAccessibilityService.getInstance()
             ?: return failure(A11yFailureReason.UNAVAILABLE)
         val target = intent.target ?: return failure(A11yFailureReason.INVALID_INTENT)
-        val root = service.rootInActiveWindow
+        val root = activeRoot(service)
             ?: return failure(A11yFailureReason.DRIVER_ERROR)
         val match = find(root, target)
         val targetNode = when (match) {
@@ -152,18 +196,22 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
             Match.None -> return failure(A11yFailureReason.NOT_FOUND)
             is Match.Many -> return failure(A11yFailureReason.AMBIGUOUS_TARGET)
         }
+        val ancestor = clickableAncestor(targetNode)
+        val targetArea = area(targetNode)
+        val ancestorArea = ancestor?.let(::area) ?: 0L
+        val ancestorTooBroad = targetArea > 0 && ancestorArea > targetArea * ANCESTOR_AREA_RATIO
         val route = MinisA11yDriverPolicy.tapRoute(
             nodeClickable = targetNode.isClickable,
-            ancestorClickable = clickableAncestor(targetNode) != null,
+            ancestorClickable = ancestor != null,
             flowGestureFallback = intent.flowGestureFallback,
+            ancestorTooBroad = ancestorTooBroad,
         )
         return when (route) {
             MinisA11yDriverPolicy.TapRoute.CLICK ->
                 clickOrGesture(service, targetNode, intent.flowGestureFallback)
             MinisA11yDriverPolicy.TapRoute.ANCESTOR -> {
-                val ancestor = clickableAncestor(targetNode)
-                    ?: return failure(A11yFailureReason.NOT_CLICKABLE)
-                clickOrGesture(service, ancestor, intent.flowGestureFallback)
+                val clickable = ancestor ?: return failure(A11yFailureReason.NOT_CLICKABLE)
+                clickOrGesture(service, clickable, intent.flowGestureFallback)
             }
             MinisA11yDriverPolicy.TapRoute.GESTURE -> tapCenter(service, targetNode)
             MinisA11yDriverPolicy.TapRoute.REJECT -> failure(A11yFailureReason.NOT_CLICKABLE)
@@ -234,20 +282,34 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         var cur = try { node.parent } catch (_: Throwable) { null }
         var depth = 0
         while (cur != null && depth < MAX_ANCESTOR_DEPTH) {
-            if (cur.isClickable) return cur
+            if (cur.isClickable && hasVisibleBounds(cur)) return cur
             cur = try { cur.parent } catch (_: Throwable) { null }
             depth++
         }
         return null
     }
 
+    private fun area(node: AccessibilityNodeInfo): Long {
+        val rect = Rect()
+        return try {
+            node.getBoundsInScreen(rect)
+            if (rect.isEmpty) 0L else rect.width().toLong() * rect.height().toLong()
+        } catch (_: Throwable) {
+            0L
+        }
+    }
+
+    private fun hasVisibleBounds(node: AccessibilityNodeInfo): Boolean {
+        val rect = Rect()
+        return try {
+            node.getBoundsInScreen(rect)
+            MinisA11yDriverPolicy.visibleBounds(rect.left, rect.top, rect.right, rect.bottom)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun find(root: AccessibilityNodeInfo, target: A11yTarget): Match {
-        val qualifiers = listOfNotNull(
-            target.resourceId?.takeIf { it.isNotBlank() }?.let { "id" to it },
-            target.text?.takeIf { it.isNotBlank() }?.let { "text" to it },
-            target.description?.takeIf { it.isNotBlank() }?.let { "description" to it },
-        )
-        if (qualifiers.isEmpty()) return Match.None
         val found = mutableListOf<AccessibilityNodeInfo>()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
@@ -256,14 +318,8 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
             val text = node.text?.toString().orEmpty()
             val description = node.contentDescription?.toString().orEmpty()
             val id = node.viewIdResourceName.orEmpty()
-            if ((id.isNotBlank() || text.isNotBlank() || description.isNotBlank()) &&
-                qualifiers.all { (kind, expected) ->
-                    when (kind) {
-                        "id" -> id == expected
-                        "text" -> text == expected
-                        else -> description == expected
-                    }
-                }
+            if (hasVisibleBounds(node) &&
+                MinisA11yDriverPolicy.matchesTarget(text, description, id, target)
             ) {
                 found += node
             }
@@ -311,5 +367,6 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         const val MAX_ANCESTOR_DEPTH = 5
         const val FOREGROUND_WAIT_MS = 1_500L
         const val FOREGROUND_POLL_MS = 100L
+        private const val ANCESTOR_AREA_RATIO = 12L
     }
 }

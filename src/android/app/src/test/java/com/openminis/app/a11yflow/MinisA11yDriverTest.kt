@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import pocketagent.core.contract.QuickAppLaunchActions
+import pocketagent.engines.a11y.A11yTarget
 
 class MinisA11yDriverTest {
 
@@ -37,10 +38,60 @@ class MinisA11yDriverTest {
     }
 
     @Test
-    fun `gesture fallback never bypasses a clickable ancestor`() {
+    fun `gesture fallback wins over a clickable ancestor`() {
         assertEquals(
-            MinisA11yDriverPolicy.TapRoute.ANCESTOR,
+            MinisA11yDriverPolicy.TapRoute.GESTURE,
             MinisA11yDriverPolicy.tapRoute(nodeClickable = false, ancestorClickable = true, flowGestureFallback = true),
+        )
+    }
+
+    @Test
+    fun `broad clickable ancestor is rejected when gesture is unavailable`() {
+        assertEquals(
+            MinisA11yDriverPolicy.TapRoute.REJECT,
+            MinisA11yDriverPolicy.tapRoute(
+                nodeClickable = false,
+                ancestorClickable = true,
+                flowGestureFallback = false,
+                ancestorTooBroad = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `visible bounds reject zero area and inverted rects`() {
+        assertTrue(MinisA11yDriverPolicy.visibleBounds(0, 0, 1, 1))
+        assertFalse(MinisA11yDriverPolicy.visibleBounds(0, 0, 0, 10))
+        assertFalse(MinisA11yDriverPolicy.visibleBounds(0, 0, 10, 0))
+        assertFalse(MinisA11yDriverPolicy.visibleBounds(10, 10, 0, 20))
+        assertFalse(MinisA11yDriverPolicy.visibleBounds(10, 10, 20, 0))
+    }
+
+    @Test
+    fun `text contains matches product titles and ignores non-matches`() {
+        assertTrue(
+            MinisA11yDriverPolicy.matchesTarget(
+                text = "可口可乐 零度无糖汽水 500g/瓶",
+                description = "",
+                resourceId = "",
+                target = A11yTarget(textContains = "500g"),
+            ),
+        )
+        assertFalse(
+            MinisA11yDriverPolicy.matchesTarget(
+                text = "可口可乐 零度无糖汽水 888ml/瓶",
+                description = "",
+                resourceId = "",
+                target = A11yTarget(textContains = "500g"),
+            ),
+        )
+        assertFalse(
+            MinisA11yDriverPolicy.matchesTarget(
+                text = "任意文本",
+                description = "",
+                resourceId = "",
+                target = A11yTarget(),
+            ),
         )
     }
 }

@@ -663,7 +663,8 @@ class A11yFlowOffloadHandler(
 
         val ORDER_POLICY = A11yFlowPolicy(
             allowedTapTexts = setOf(
-                "美团外卖", "搜索", "更多", "重新进入", "去结算", "提交订单", "取消订单", "关闭",
+                "美团外卖", "请输入商家或商品名称", "搜索", "更多", "重新进入",
+                "去结算", "提交订单", "取消订单", "关闭",
             ),
         )
     }
