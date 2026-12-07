@@ -38,4 +38,7 @@ include(":data")
 // a hand-copied, stale-named jar (app/libs/pocket-agent-0.1.0-m1-p0.jar) that
 // was .gitignore'd, so a clean clone could not build. Composite build: :app
 // now depends on it as a real module, substituted automatically by group:name.
-includeBuild("../../../pocket-agent")
+// A worktree of this repo cannot use the relative path (it would resolve
+// inside .claude/worktrees), so -PpocketAgentDir selects the checked-out
+// pocket-agent tree explicitly.
+includeBuild(providers.gradleProperty("pocketAgentDir").orNull ?: "../../../pocket-agent")

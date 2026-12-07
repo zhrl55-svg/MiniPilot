@@ -329,7 +329,9 @@ tasks.named("preBuild") { dependsOn(copyBashismRules) }
 // audits. Single source of truth stays D:/pocket-agent/contracts (sibling of
 // this repo); unit tests read the source directory directly through the
 // pocket.contracts.dir system property instead of going through the APK.
-val pocketContractsDir = rootProject.file("../../../pocket-agent/contracts")
+val pocketContractsDir = providers.gradleProperty("pocketContractsDir")
+    .map { file(it) }
+    .getOrElse(rootProject.file("../../../pocket-agent/contracts"))
 val stagePocketContracts by tasks.registering(Copy::class) {
     from(pocketContractsDir) {
         // [2026-12-05 MiniPilot] The set of contracts shipped in the APK was
@@ -338,7 +340,7 @@ val stagePocketContracts by tasks.registering(Copy::class) {
         // the device: registered but unusable. Ship the whole contract library
         // instead; the execution-surface gate still decides what may actually
         // run, so extra contracts stay inert.
-        include("*.json", ".execution-surface.json")
+        include("*.json", ".execution-surface.json", "drafts/*.json")
         exclude("*.bak.*", "*.tmp.*")
     }
     into(layout.buildDirectory.dir("generated/pocketAgentAssets/contracts"))
