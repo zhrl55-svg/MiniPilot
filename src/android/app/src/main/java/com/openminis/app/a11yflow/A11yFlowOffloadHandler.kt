@@ -157,7 +157,7 @@ class A11yFlowOffloadHandler(
             is A11yFlowResult.Reached -> when (
                 val extracted = extractor(
                     result.snapshot,
-                    plan.extract.expectedTitle,
+                    plan.extract?.expectedTitle.orEmpty(),
                     address,
                 )
             ) {

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
+import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import pocketagent.core.contract.QuickAppLaunchActions
 import pocketagent.engines.a11y.A11yAction
@@ -63,8 +64,80 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
 
     override fun act(intent: A11yIntent, node: A11yNode?): A11yOutcome = when (intent.action) {
         A11yAction.TAP -> tap(intent)
+        A11yAction.INPUT -> input(intent)
         A11yAction.LAUNCH -> launch(intent)
         else -> failure(A11yFailureReason.INVALID_INTENT)
+    }
+
+    /** 语义输入：按文本/描述重新定位唯一节点，再用 ACTION_SET_TEXT 写入。 */
+    private fun input(intent: A11yIntent): A11yOutcome {
+        val target = intent.target ?: return failure(A11yFailureReason.INVALID_INTENT)
+        val text = intent.text ?: return failure(A11yFailureReason.INVALID_INTENT)
+        return writeText(target, text)
+    }
+
+    override fun inputText(target: A11yTarget?, text: String): A11yOutcome =
+        writeText(target, text)
+
+    private fun writeText(target: A11yTarget?, text: String): A11yOutcome {
+        val service = MinisAccessibilityService.getInstance()
+            ?: return failure(A11yFailureReason.UNAVAILABLE)
+        val root = service.rootInActiveWindow
+            ?: return failure(A11yFailureReason.DRIVER_ERROR)
+        val node = if (target == null) {
+            when (val editables = editableNodes(root)) {
+                Editables.None -> return failure(A11yFailureReason.NOT_FOUND)
+                Editables.Many -> return failure(A11yFailureReason.AMBIGUOUS_TARGET)
+                is Editables.One -> editables.node
+            }
+        } else {
+            when (val match = find(root, target)) {
+                is Match.Unique -> match.node
+                Match.None -> return failure(A11yFailureReason.NOT_FOUND)
+                is Match.Many -> return failure(A11yFailureReason.AMBIGUOUS_TARGET)
+            }
+        }
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        val ok = try {
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        } catch (_: Throwable) {
+            false
+        }
+        return if (ok) A11yOutcome(A11yStatus.OK) else failure(A11yFailureReason.DRIVER_ERROR)
+    }
+
+    override fun tapPoint(x: Int, y: Int): A11yOutcome {
+        val service = MinisAccessibilityService.getInstance()
+            ?: return failure(A11yFailureReason.UNAVAILABLE)
+        val ok = service.dispatchSimpleGesture(
+            Path().apply {
+                moveTo(x.toFloat(), y.toFloat())
+                lineTo(x + 0.1f, y + 0.1f)
+            },
+            startTime = 0L,
+            durationMs = 50L,
+        )
+        return if (ok) A11yOutcome(A11yStatus.OK) else failure(A11yFailureReason.DRIVER_ERROR)
+    }
+
+    /** 收集可编辑节点：优先 isEditable，兼容未标记的 EditText。 */
+    private fun editableNodes(root: AccessibilityNodeInfo): Editables {
+        val found = mutableListOf<AccessibilityNodeInfo>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            val cls = node.className?.toString().orEmpty()
+            if (node.isEditable || cls == "android.widget.EditText") found += node
+            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::addLast)
+        }
+        return when {
+            found.isEmpty() -> Editables.None
+            found.size == 1 -> Editables.One(found.single())
+            else -> Editables.Many
+        }
     }
 
     private fun tap(intent: A11yIntent): A11yOutcome {
@@ -212,6 +285,12 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         data class Unique(val node: AccessibilityNodeInfo) : Match
         data object None : Match
         data class Many(val count: Int) : Match
+    }
+
+    private sealed interface Editables {
+        data class One(val node: AccessibilityNodeInfo) : Editables
+        data object None : Editables
+        data object Many : Editables
     }
 
     private class NodeInfoHost(private val node: AccessibilityNodeInfo) : HostA11yNode {
