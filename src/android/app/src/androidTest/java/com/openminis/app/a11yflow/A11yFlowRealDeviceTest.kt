@@ -3,6 +3,7 @@ package com.openminis.app.a11yflow
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openminis.app.accessibility.MinisAccessibilityService
+import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.sandbox.NativeOffloadRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -21,8 +22,11 @@ class A11yFlowRealDeviceTest {
 
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    private fun arg(name: String, default: String): String =
+        InstrumentationRegistry.getArguments().getString(name) ?: default
+
     private fun waitForService(): MinisAccessibilityService? {
-        repeat(50) {
+        repeat(300) {
             MinisAccessibilityService.getInstance()?.let { return it }
             Thread.sleep(100)
         }
@@ -53,6 +57,118 @@ class A11yFlowRealDeviceTest {
         File(evidenceDir(), "permission-denied.json").writeText(result.output, Charsets.UTF_8)
         assertEquals(77, result.exitCode)
         assertTrue(result.output.contains("\"code\":\"E_FLOW_PERMISSION_DENIED\""))
+    }
+
+    private fun orderRequest(
+        capability: String,
+        keyword: String,
+        productTitle: String,
+        maxAmount: String? = null,
+    ) = NativeOffloadRequest(
+        pid = android.os.Process.myPid(),
+        argv = buildList {
+            add("android-a11y-flow-cli")
+            add("run")
+            add("--contract")
+            add(A11yFlowOffloadHandler.CONTRACT_ID)
+            add("--capability")
+            add(capability)
+            add("--param")
+            add("keyword=$keyword")
+            add("--param")
+            add("product_title=$productTitle")
+            if (maxAmount != null) {
+                add("--param")
+                add("max_amount=$maxAmount")
+            }
+            add("--json")
+        },
+        env = emptyMap(),
+        cwd = "/",
+        sessionId = "b2-realdevice-order",
+    )
+
+    private fun persistResult(result: com.openminis.app.sandbox.NativeOffloadResult, name: String) {
+        File(evidenceDir(), name).writeText(result.output, Charsets.UTF_8)
+        runCatching {
+            val runId = org.json.JSONObject(result.output)
+                .optJSONObject("data")?.optString("run_id").orEmpty()
+            if (runId.isNotBlank()) {
+                val evidence = File(context.filesDir, "a11y_flow/evidence/$runId.json")
+                if (evidence.isFile) {
+                    evidence.copyTo(File(evidenceDir(), "evidence-$runId.json"), overwrite = true)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun addToCartWritesEvidence() {
+        assertNotNull(waitForService())
+        OffloadPermissionManager.setLevel(
+            A11yFlowOffloadHandler.TOOL_PERMISSION,
+            OffloadPermissionManager.PermissionLevel.BYPASS,
+        )
+        val result = A11yFlowOffloadHandler(context).handle(
+            orderRequest("add_to_cart", arg("keyword", "cocacola"), arg("product_title", "500g")),
+        )
+        persistResult(result, arg("out", "add-to-cart.json"))
+        assertEquals(result.output, 0, result.exitCode)
+    }
+
+    /** 通用入口：am instrument -e capability checkout_to_payment -e keyword cola -e product_title 500ml*3瓶 */
+    @Test
+    fun runCapabilityWritesEvidence() {
+        assertNotNull(waitForService())
+        OffloadPermissionManager.setLevel(
+            A11yFlowOffloadHandler.TOOL_PERMISSION,
+            OffloadPermissionManager.PermissionLevel.BYPASS,
+        )
+        val capability = arg("capability", "add_to_cart")
+        val probeFile = File(evidenceDir(), "probe-$capability.log")
+        probeFile.writeText("")
+        val probing = java.util.concurrent.atomic.AtomicBoolean(true)
+        val probe = Thread {
+            val driver = MinisA11yDriver(context)
+            while (probing.get()) {
+                val line = try {
+                    val snapshot = driver.snapshot()
+                    val texts = snapshot.nodes.map { it.text }.filter { it.isNotBlank() }
+                    val actionNodes = snapshot.nodes
+                        .filter { it.text == "提交订单" || it.text == "去结算" }
+                        .joinToString(";") { "${it.text}@${it.bounds}" }
+                    "nodes=${snapshot.nodes.size} pkg=${snapshot.packageName} " +
+                        "qujiesuan=${texts.contains("去结算")} " +
+                        "store=${texts.contains("搜索店内商品")} " +
+                        "actions=[$actionNodes] " +
+                        "tail=${texts.takeLast(6)}"
+                } catch (t: Throwable) {
+                    "error=${t.javaClass.simpleName}:${t.message}"
+                }
+                probeFile.appendText("${System.currentTimeMillis()} $line\n")
+                Thread.sleep(500)
+            }
+        }
+        probe.start()
+        val result = try {
+            A11yFlowOffloadHandler(context).handle(
+                orderRequest(
+                    capability,
+                    arg("keyword", "cola"),
+                    arg("product_title", "500ml*3瓶"),
+                    if (capability == "checkout_to_payment" || capability == "cancel_unpaid_order") {
+                        arg("max_amount", "50")
+                    } else {
+                        null
+                    },
+                ),
+            )
+        } finally {
+            probing.set(false)
+            probe.join(2000)
+        }
+        persistResult(result, arg("out", "$capability.json"))
+        assertEquals(result.output, 0, result.exitCode)
     }
 
     @Test
