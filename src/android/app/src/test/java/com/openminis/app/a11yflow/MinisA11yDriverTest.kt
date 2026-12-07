@@ -46,6 +46,14 @@ class MinisA11yDriverTest {
     }
 
     @Test
+    fun `explicit flow gesture wins over a clickable node`() {
+        assertEquals(
+            MinisA11yDriverPolicy.TapRoute.GESTURE,
+            MinisA11yDriverPolicy.tapRoute(nodeClickable = true, ancestorClickable = false, flowGestureFallback = true),
+        )
+    }
+
+    @Test
     fun `broad clickable ancestor is rejected when gesture is unavailable`() {
         assertEquals(
             MinisA11yDriverPolicy.TapRoute.REJECT,

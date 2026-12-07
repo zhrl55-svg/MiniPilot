@@ -639,7 +639,7 @@ class A11yFlowOffloadHandler(
         const val CAPABILITY = "browse_offers"
         const val PACKAGE_NAME = "com.huawei.fastapp"
         const val CONTRACT_ASSET = "contracts/drafts/cn.meituan.waimai.quickapp.json"
-        const val CONTRACT_SHA256 = "6161a8383f89276c5bcf8f47cc39bf792243ba99de21e9f9aad68a0381ae70d9"
+        const val CONTRACT_SHA256 = "a7169830351a3a2186fc1d5f4f1488d28f33eb161571b9ddbd146cd1c87f62a2"
         const val LEDGER_RELATIVE_PATH = "pocket-agent/audit/ledger.jsonl"
         private const val GRANT_TTL_MS = 5 * 60 * 1000L
         private const val MAX_SINGLE_YUAN = 50.0

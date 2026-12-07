@@ -32,9 +32,10 @@ internal object MinisA11yDriverPolicy {
         flowGestureFallback: Boolean,
         ancestorTooBroad: Boolean = false,
     ): TapRoute = when {
-        nodeClickable -> TapRoute.CLICK
-        // WebView 节点常不可点击，文本自身中心比祖先容器更可靠。
+        // 流程显式允许手势时优先坐标手势：部分 RPK 页面用无障碍 CLICK 打开后
+        // 内容树不会挂载，按文本自身中心触摸才能正常进入。
         flowGestureFallback -> TapRoute.GESTURE
+        nodeClickable -> TapRoute.CLICK
         ancestorClickable && !ancestorTooBroad -> TapRoute.ANCESTOR
         else -> TapRoute.REJECT
     }
@@ -327,11 +328,23 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
                 node.getChild(i)?.let(queue::addLast)
             }
         }
+        val narrowed = narrow(found)
         return when {
-            found.isEmpty() -> Match.None
-            found.size == 1 -> Match.Unique(found.single())
-            else -> Match.Many(found.size)
+            narrowed.isEmpty() -> Match.None
+            narrowed.size == 1 -> Match.Unique(narrowed.single())
+            else -> Match.Many(narrowed.size)
         }
+    }
+
+    /** 与 SemanticLocator 同规则：剔除严格包含其它匹配的整页容器。 */
+    private fun narrow(found: List<AccessibilityNodeInfo>): List<AccessibilityNodeInfo> {
+        if (found.size <= 1) return found
+        val rects = found.map { node -> Rect().also { node.getBoundsInScreen(it) } }
+        return found.indices.filter { i ->
+            rects.indices.none { j ->
+                j != i && rects[i].contains(rects[j]) && !rects[j].contains(rects[i])
+            }
+        }.map { found[it] }
     }
 
     private fun failure(reason: A11yFailureReason): A11yOutcome =
