@@ -376,6 +376,25 @@ data class LocalActionConfirmation(
     val destructive: Boolean,
     val choices: List<LocalActionChoice> = emptyList(),
     /**
+     * 多选卡片的默认选中项（例如任务发起时的支付方式，默认“只到付款页”）。
+     * null 表示沿用旧行为：必须由用户主动选中一项才能确认。
+     */
+    val defaultChoiceId: String? = null,
+    /**
+     * 多选卡片的分组提示。null 时沿用既有文案（日历多选中用）；支付方式等
+     * 其他多选场景通过它覆盖，避免出现“找到多个匹配的日程”这类错位文案。
+     */
+    val choicesHint: String? = null,
+    /**
+     * 需要同时选择金额时（例如任务发起时的单笔上限），这里给出可选额度
+     * （单位：分）。为空表示不显示金额选择。确认时金额编码进 choiceId，
+     * 详见 [ChoiceAmountCodec]。
+     */
+    val amountOptionsCents: List<Long> = emptyList(),
+    val defaultAmountCents: Long? = null,
+    /** 允许用户输入自定义金额（元，允许小数）。 */
+    val allowCustomAmount: Boolean = false,
+    /**
      * [T-confirm-card-auto-dismiss] 卡片不回答也会自己关掉。
      *
      * 一个等不到回应的确认卡会一直压在聊天上方：用户走开、改主意、或者
@@ -391,6 +410,28 @@ data class LocalActionChoice(
     val title: String,
     val subtitle: String,
 )
+
+/**
+ * 多选卡片同时选了金额时，把金额编码进确认回传的 choiceId，避免改动既有的
+ * `onConfirm(String?)` 签名。格式：`<choiceId>#cents=<整数分>`。
+ * 未选择金额的卡片保持原样，解码得到 (choiceId, null)。
+ */
+object ChoiceAmountCodec {
+    private const val SEPARATOR = "#cents="
+
+    fun encode(choiceId: String?, cents: Long?): String? = when {
+        choiceId == null -> null
+        cents == null -> choiceId
+        else -> choiceId + SEPARATOR + cents
+    }
+
+    fun decode(encoded: String?): Pair<String?, Long?> {
+        if (encoded == null) return null to null
+        val index = encoded.lastIndexOf(SEPARATOR)
+        if (index < 0) return encoded to null
+        return encoded.substring(0, index) to encoded.substring(index + SEPARATOR.length).toLongOrNull()
+    }
+}
 
 /** Slash command descriptor shown in the "/" popup. Mirrors iOS SlashCommand. */
 data class SlashCommand(

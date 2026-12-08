@@ -282,6 +282,11 @@ object PocketAgentRuntime {
          * is a network problem (usually a missing proxy), not contract drift.
          */
         val hostReachable: (String, Int) -> Boolean = { host, port -> probeTcpReachable(host, port) },
+        /**
+         * 写能力开关（G1/G2），默认关闭且白名单为空。生产从 App 私有目录读取；
+         * 测试可直接注入。
+         */
+        val writePolicy: pocketagent.core.contract.WritePolicy = pocketagent.core.contract.WritePolicy.DENY_ALL,
     )
 
     /**
@@ -312,6 +317,9 @@ object PocketAgentRuntime {
             appContext = context.applicationContext,
             contractTexts = { id -> readAsset(context, CONTRACT_ASSET_TEMPLATE.format(id)) },
             httpFetcher = OkHttpFetcher(),
+            writePolicy = com.openminis.app.a11yflow.WriteSwitchStore.load(context).let {
+                pocketagent.core.contract.WritePolicy(enabled = it.enabled, allow = it.allow)
+            },
         )
     }
 
@@ -414,7 +422,7 @@ object PocketAgentRuntime {
 
         // 3. Execution-surface precheck. A rejection is audited as a DECISION
         //    and performs zero network calls and zero execution.
-        val surface = loadSurface(environment.surfaceText)
+        val surface = loadSurface(environment.surfaceText, environment.writePolicy)
             ?: return failure("E_CAPABILITY_UNREGISTERED", toolTitle, contractId)
         val executionSurface = surface.registry
         val registeredSite = surface.siteFor(contractId, capabilityName)
@@ -892,7 +900,7 @@ object PocketAgentRuntime {
         environment: RuntimeEnvironment,
     ): ExecutionOutcome {
         val browser = environment.stationPairBrowser
-            ?: environment.appContext?.let { AndroidStationPairBrowser(it, registry) }
+            ?: environment.appContext?.let { AndroidStationPairBrowser(it, registry, environment.writePolicy) }
             ?: return ExecutionOutcome(
                 executed = false,
                 code = "E_CAPABILITY_EXECUTOR_UNAVAILABLE",
@@ -941,7 +949,7 @@ object PocketAgentRuntime {
         return when (selected.kind) {
             EngineKind.WEBVIEW -> {
                 val browser = environment.stationPairBrowser
-                    ?: environment.appContext?.let { AndroidStationPairBrowser(it, registry) }
+                    ?: environment.appContext?.let { AndroidStationPairBrowser(it, registry, environment.writePolicy) }
                     ?: return ExecutionOutcome(
                         executed = false,
                         code = "E_CAPABILITY_EXECUTOR_UNAVAILABLE",
@@ -1388,7 +1396,10 @@ object PocketAgentRuntime {
      * [ExecutionSurfaceEntry] constructor. Returns null when the text is
      * unavailable or any entry is invalid, so callers fail closed.
      */
-    private fun loadSurface(text: String?): Surface? {
+    private fun loadSurface(
+        text: String?,
+        writePolicy: pocketagent.core.contract.WritePolicy = pocketagent.core.contract.WritePolicy.DENY_ALL,
+    ): Surface? {
         if (text == null) return null
         return try {
             val root = Json.parseToJsonElement(text).jsonObject
@@ -1409,7 +1420,7 @@ object PocketAgentRuntime {
                     contractHash = obj.string("contract_hash"),
                 )
             }
-            Surface(ExecutionSurfaceRegistry(initialEntries = entries), entries)
+            Surface(ExecutionSurfaceRegistry(initialEntries = entries, writePolicy = writePolicy), entries)
         } catch (error: Exception) {
             AppLogger.warning(TAG, "execution-surface invalid: ${error.javaClass.simpleName}: ${error.message}")
             null
@@ -1495,6 +1506,7 @@ object PocketAgentRuntime {
 private class AndroidStationPairBrowser(
     private val context: Context,
     private val registry: ExecutionSurfaceRegistry,
+    private val writePolicy: pocketagent.core.contract.WritePolicy = pocketagent.core.contract.WritePolicy.DENY_ALL,
 ) : StationPairBrowser {
 
     override suspend fun run(
@@ -1539,6 +1551,7 @@ private class AndroidStationPairBrowser(
                     scriptBuilder = CapabilityScriptBuilder { contract, capability, executionContext ->
                         ContractWebScriptBuilder.build(contract, capability, executionContext)
                     },
+                    writePolicy = writePolicy,
                 )
                 facade.executeCapability(
                     ToolToken(LOCAL_TOOL_TOKEN),

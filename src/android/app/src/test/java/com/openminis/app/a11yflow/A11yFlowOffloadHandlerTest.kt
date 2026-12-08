@@ -78,6 +78,12 @@ class A11yFlowOffloadHandlerTest {
         // 和下面的 governance-gate 用例覆盖，生产默认始终是真实评估器。
         governance: (String, String, String, String?) -> A11yFlowGovernance.Verdict =
             { _, _, _, _ -> A11yFlowGovernance.Verdict.allow() },
+        // 测试默认放行写开关，以便覆盖治理门/订单流程本身；生产默认永远是
+        // App 配置里的“关 + 空白名单”，由下面的 write-switch 用例单独钉住。
+        writeSwitch: WriteSwitch = WriteSwitch(
+            enabled = true,
+            allow = setOf("add_to_cart", "checkout_to_confirm"),
+        ),
     ) = A11yFlowOffloadHandler(
         driver = driver,
         gate = { gate },
@@ -90,6 +96,7 @@ class A11yFlowOffloadHandlerTest {
         clock = { 1_000_000L },
         surfaceLoader = { surface },
         governance = governance,
+        writeSwitchLoader = { writeSwitch },
     )
 
     private fun run(handler: A11yFlowOffloadHandler, vararg args: String) =
@@ -250,6 +257,8 @@ class A11yFlowOffloadHandlerTest {
         assertEquals(64, data.getJSONObject("evidence").getString("snapshot_sha256").length)
         assertTrue(driver.acts >= 2)
         assertEquals(1, audit.size)
+        assertEquals(pocketagent.auth.AuditKind.TRACE, audit.single().auditKind)
+        assertEquals("OK", audit.single().result)
         assertFalse(audit.single().paramsDigest.contains("美团外卖"))
         assertFalse(audit.single().paramsDigest.contains("测试小区"))
         assertTrue(evidence != null)
@@ -263,5 +272,95 @@ class A11yFlowOffloadHandlerTest {
 
         assertEquals(5, result.exitCode)
         assertEquals("E_AUDIT_WRITE_FAILED", JSONObject(result.output).getJSONObject("error").getString("code"))
+    }
+
+    // ------------------------------------------------- 写开关（A 阶段，默认关）
+
+    private fun orderArgs(capability: String, vararg extra: String) = arrayOf(
+        "run",
+        "--contract", A11yFlowOffloadHandler.CONTRACT_ID,
+        "--capability", capability,
+        "--param", "keyword=cola",
+        "--param", "product_title=500ml*3瓶",
+        *extra,
+        "--json",
+    )
+
+    @Test
+    fun `write switch off rejects both write capabilities before governance and driver`() {
+        val audit = mutableListOf<AuditDraft>()
+        val driver = FakeDriver(home)
+        val handler = handler(
+            driver = driver,
+            audit = { audit += it },
+            writeSwitch = WriteSwitch.DENY_ALL,
+        )
+
+        val addCart = run(handler, *orderArgs("add_to_cart"))
+        assertEquals(4, addCart.exitCode)
+        val addError = JSONObject(addCart.output).getJSONObject("error")
+        assertEquals("E_CAPABILITY_WRITE_DISABLED", addError.getString("code"))
+        assertEquals("fill", addError.getJSONObject("governance").getString("action_type"))
+        assertTrue(addError.getJSONObject("governance").getBoolean("zero_page_actions"))
+
+        val checkout = run(handler, *orderArgs("checkout_to_confirm", "--param", "max_amount=20"))
+        assertEquals(4, checkout.exitCode)
+        assertEquals(
+            "E_CAPABILITY_WRITE_DISABLED",
+            JSONObject(checkout.output).getJSONObject("error").getString("code"),
+        )
+
+        assertEquals("默认关时零页面动作", 0, driver.acts)
+        assertEquals(2, audit.size)
+        assertTrue(audit.all { it.auditKind == pocketagent.auth.AuditKind.DECISION })
+        assertTrue(audit.all { it.result == "E_CAPABILITY_WRITE_DISABLED" })
+    }
+
+    @Test
+    fun `whitelisting only add_to_cart keeps checkout disabled and add_to_cart reaches governance`() {
+        val surface = File(
+            System.getProperty("pocket.contracts.dir") ?: "D:/pocket-agent/contracts",
+            ".execution-surface.json",
+        ).readText(Charsets.UTF_8)
+        val handler = handler(
+            surface = surface,
+            governance = A11yFlowGovernance::evaluate,
+            writeSwitch = WriteSwitch(enabled = true, allow = setOf("add_to_cart")),
+        )
+
+        // 放行 add_to_cart 后，真正的下一道门仍是执行面登记（A3 才做）。
+        val addCart = run(handler, *orderArgs("add_to_cart"))
+        assertEquals(3, addCart.exitCode)
+        assertEquals(
+            "E_CAPABILITY_UNREGISTERED",
+            JSONObject(addCart.output).getJSONObject("error").getString("code"),
+        )
+
+        // 同一开关下 checkout 仍被写开关拒绝。
+        val checkout = run(handler, *orderArgs("checkout_to_confirm", "--param", "max_amount=20"))
+        assertEquals(4, checkout.exitCode)
+        assertEquals(
+            "E_CAPABILITY_WRITE_DISABLED",
+            JSONObject(checkout.output).getJSONObject("error").getString("code"),
+        )
+    }
+
+    @Test
+    fun `max_amount above the contract ceiling is rejected before any page action`() {
+        val driver = FakeDriver(home)
+        val handler = handler(driver = driver)
+
+        val result = run(handler, *orderArgs("checkout_to_confirm", "--param", "max_amount=55"))
+        assertEquals(4, result.exitCode)
+        assertEquals(
+            "E_FLOW_AMOUNT_EXCEEDED",
+            JSONObject(result.output).getJSONObject("error").getString("code"),
+        )
+        assertEquals(0, driver.acts)
+
+        // 契约允许的 ¥50 可以越过金额校验（后续流程失败与否不是本用例的判据）。
+        val accepted = run(handler, *orderArgs("checkout_to_confirm", "--param", "max_amount=50"))
+        val acceptedCode = JSONObject(accepted.output).optJSONObject("error")?.optString("code")
+        assertTrue("¥50 不应被金额上限拒绝，实际=$acceptedCode", acceptedCode != "E_FLOW_AMOUNT_EXCEEDED")
     }
 }

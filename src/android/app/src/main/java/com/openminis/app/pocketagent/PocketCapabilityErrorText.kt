@@ -24,7 +24,7 @@ internal object PocketCapabilityErrorText {
         // Execution surface.
         "E_CAPABILITY_UNREGISTERED" to "这个能力还没有登记到执行面（或契约未随包发布），已拒绝执行。",
         "E_CAPABILITY_CONTEXT" to "契约与执行面登记不一致（契约可能被改过），已拒绝执行。",
-        "E_CAPABILITY_WRITE_DISABLED" to "当前只开放只读能力。",
+        "E_CAPABILITY_WRITE_DISABLED" to "这个写能力没有在写开关白名单里放行，已拒绝执行。",
         "E_CAPABILITY_PARAMS" to "参数不完整或与契约声明不符，请按该能力的参数要求重试。",
         "E_CAPABILITY_SCRIPT" to "没能从契约生成可执行脚本。",
         "E_CAPABILITY_EXECUTOR_UNAVAILABLE" to "这个能力没有可用的执行器，已拒绝执行。",

@@ -8,6 +8,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,9 +31,11 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -50,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -71,9 +77,18 @@ fun LocalActionConfirmDialog(
     onConfirm: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var selectedChoiceId by remember(action.id) { mutableStateOf<String?>(null) }
+    var selectedChoiceId by remember(action.id) { mutableStateOf(action.defaultChoiceId) }
     val requiresChoice = action.choices.isNotEmpty()
-    val canConfirm = !requiresChoice || selectedChoiceId != null
+    val hasAmount = action.amountOptionsCents.isNotEmpty()
+    var selectedCents by remember(action.id) {
+        mutableStateOf(action.defaultAmountCents ?: action.amountOptionsCents.firstOrNull() ?: 0L)
+    }
+    var customAmount by remember(action.id) { mutableStateOf(false) }
+    var customText by remember(action.id) { mutableStateOf("") }
+    val customCents = customText.toDoubleOrNull()?.let { (it * 100).toLong() }?.takeIf { it > 0L }
+    val effectiveCents = if (!hasAmount) null else if (customAmount) customCents else selectedCents
+    val amountValid = !hasAmount || (effectiveCents != null && effectiveCents > 0L)
+    val canConfirm = (!requiresChoice || selectedChoiceId != null) && amountValid
 
     // [T-confirm-card-auto-dismiss] Second-by-second countdown, restarting
     // whenever a new card takes over. The card closes itself when it
@@ -204,7 +219,7 @@ fun LocalActionConfirmDialog(
                     Spacer(Modifier.height(16.dp))
                     HorizontalDivider(Modifier.padding(horizontal = 24.dp))
                     Text(
-                        text = stringResource(R.string.assistant_local_action_choices),
+                        text = action.choicesHint ?: stringResource(R.string.assistant_local_action_choices),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 12.dp),
@@ -244,6 +259,58 @@ fun LocalActionConfirmDialog(
                                 }
                             }
                         }
+                    }
+                }
+
+                if (hasAmount) {
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(Modifier.padding(horizontal = 24.dp))
+                    Text(
+                        text = "单笔上限",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 12.dp),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        action.amountOptionsCents.forEach { cents ->
+                            FilterChip(
+                                selected = !customAmount && selectedCents == cents,
+                                onClick = {
+                                    customAmount = false
+                                    selectedCents = cents
+                                },
+                                label = { Text("¥" + formatYuan(cents)) },
+                            )
+                        }
+                        if (action.allowCustomAmount) {
+                            FilterChip(
+                                selected = customAmount,
+                                onClick = { customAmount = true },
+                                label = { Text("自定义") },
+                            )
+                        }
+                    }
+                    if (customAmount) {
+                        OutlinedTextField(
+                            value = customText,
+                            onValueChange = { input ->
+                                customText = input.filter { it.isDigit() || it == '.' }.take(8)
+                            },
+                            singleLine = true,
+                            label = { Text("自定义上限（元）") },
+                            placeholder = { Text("例如 35") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp),
+                        )
                     }
                 }
 
@@ -296,7 +363,7 @@ fun LocalActionConfirmDialog(
                     }
                     Spacer(Modifier.width(8.dp))
                     Button(
-                        onClick = { onConfirm(selectedChoiceId) },
+                        onClick = { onConfirm(ChoiceAmountCodec.encode(selectedChoiceId, effectiveCents)) },
                         enabled = canConfirm,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -319,3 +386,11 @@ fun LocalActionConfirmDialog(
         }
     }
 }
+
+/** 分 → 元展示：整数元不带小数，其余保留两位。 */
+private fun formatYuan(cents: Long): String =
+    if (cents % 100L == 0L) {
+        (cents / 100L).toString()
+    } else {
+        String.format(java.util.Locale.ROOT, "%.2f", cents / 100.0)
+    }

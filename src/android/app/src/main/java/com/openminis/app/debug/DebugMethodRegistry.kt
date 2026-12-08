@@ -46,6 +46,8 @@ object DebugMethodRegistry {
                 addAll(PrefsDebugMethods.specs)
                 // [T-034/N2] Governed pocket audit read-only RPC.
                 addAll(PocketAuditDebugMethods.specs)
+                // [A-stage] Write switch + task payment preference.
+                addAll(PocketPaymentDebugMethods.specs)
             }
         }
     }

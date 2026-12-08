@@ -40,6 +40,7 @@ import pocketagent.engines.a11y.QuickAppPageExtractor
 import pocketagent.engines.a11y.ScopeGuard
 import java.io.File
 import java.security.MessageDigest
+import kotlin.math.roundToInt
 import java.util.UUID
 
 /**
@@ -68,6 +69,11 @@ class A11yFlowOffloadHandler(
     /** 治理判定；默认 [A11yFlowGovernance.evaluate]（未签/未登记一律拒绝）。 */
     private val governance: (String, String, String, String?) -> A11yFlowGovernance.Verdict =
         A11yFlowGovernance::evaluate,
+    /**
+     * 写能力开关（G1 的宿主前置闸）。默认关闭、白名单为空；判断发生在治理门
+     * 之前、任何页面动作之前。默认从 App 私有目录读取，测试可注入。
+     */
+    private val writeSwitchLoader: () -> WriteSwitch = { WriteSwitch.DENY_ALL },
 ) : NativeOffloadHandler {
 
     constructor(context: Context) : this(
@@ -88,6 +94,7 @@ class A11yFlowOffloadHandler(
             File(context.filesDir, LEDGER_RELATIVE_PATH).takeIf { it.isFile }?.readLines().orEmpty()
         },
         surfaceLoader = { readSurfaceAsset(context) },
+        writeSwitchLoader = { WriteSwitchStore.load(context) },
     )
 
     override fun handle(request: NativeOffloadRequest): NativeOffloadResult {
@@ -118,6 +125,13 @@ class A11yFlowOffloadHandler(
         val report = ContractValidator.validate(text)
         if (!report.ok) {
             return failure("E_FLOW_CONTRACT_INVALID", "contract validation failed", exit = 3)
+        }
+        // 写开关（docs/22 §3 G1 的宿主前置闸）：默认关 + 逐能力白名单。
+        // 放在治理门之前、任何页面动作之前；拒绝时写 DECISION 审计并零执行。
+        // 放行后仍未登记执行面的能力依旧由下一道治理门报 E_CAPABILITY_UNREGISTERED。
+        val actionType = capSpec.action.name.lowercase()
+        if (!writeSwitchLoader().allows(actionType, args.capability)) {
+            return switchFailure(args.capability, capSpec, actionType, request.sessionId)
         }
         // 治理门（B 阶段收紧）：未签署 / 非 deliverable / 未登记执行面一律拒绝，
         // 判断在 pin、契约校验之后，任何页面动作之前；拒绝原因按维度可区分。
@@ -274,10 +288,18 @@ class A11yFlowOffloadHandler(
             is A11yFlowPlanParseResult.Failed ->
                 return failure("E_FLOW_CONTRACT_INVALID", "a11y flow parse failed: ${parsed.code}", exit = 3)
         }
+        val requestedMaxCents = params["max_amount"]
+            ?.toDoubleOrNull()
+            ?.let { (it * 100).roundToInt().toLong() }
+        val grantMax = when {
+            spec.maxAmountCents <= 0L -> 0L
+            requestedMaxCents == null || requestedMaxCents <= 0L -> spec.maxAmountCents
+            else -> minOf(requestedMaxCents, spec.maxAmountCents)
+        }
         val grant = Grant(
             contracts = setOf(CONTRACT_ID),
             actions = setOf(spec.action),
-            maxAmount = spec.maxAmountCents,
+            maxAmount = grantMax,
             remainingCount = 1,
             expiresAtEpochMs = clock() + GRANT_TTL_MS,
             scope = "task:$taskId",
@@ -358,6 +380,54 @@ class A11yFlowOffloadHandler(
             )
         }
         return NativeOffloadResult(0, transcript)
+    }
+
+    /** 写开关拒绝：写一条 DECISION 审计并返回，零页面动作。 */
+    private fun switchFailure(
+        capability: String,
+        spec: CapSpec,
+        actionType: String,
+        sessionId: String?,
+    ): NativeOffloadResult {
+        val code = "E_CAPABILITY_WRITE_DISABLED"
+        val runId = "a11y-" + UUID.randomUUID().toString().take(8)
+        val draft = AuditDraft(
+            ts = clock(),
+            sessionId = sessionId ?: "a11y-flow",
+            contractId = CONTRACT_ID,
+            actionType = spec.action,
+            paramsDigest = PrivacyFilter.digest(
+                listOf(CONTRACT_ID, capability, actionType, code).joinToString("\u0001"),
+            ),
+            beforeHash = PrivacyFilter.digest("before:$runId"),
+            afterHash = PrivacyFilter.digest("after:$runId:$code"),
+            authLevel = spec.level,
+            approvalRef = null,
+            result = code,
+            reversible = false,
+            auditKind = AuditKind.DECISION,
+            scope = "task",
+            taskId = runId,
+        )
+        val audited = runCatching { auditWriter(draft) }.isSuccess
+        if (!audited) {
+            return NativeOffloadResult(
+                5,
+                failureJson("E_AUDIT_WRITE_FAILED", "audit ledger could not be written", null),
+            )
+        }
+        val error = JSONObject()
+            .put("code", code)
+            .put("message", "写能力未在写开关白名单内，已拒绝执行")
+            .put(
+                "governance",
+                JSONObject()
+                    .put("capability", capability)
+                    .put("action_type", actionType)
+                    .put("switch", "disabled")
+                    .put("zero_page_actions", true),
+            )
+        return NativeOffloadResult(4, JSONObject().put("ok", false).put("error", error).toString())
     }
 
     /** 治理门拒绝：写一条 DECISION 审计并返回可区分的错误码，零页面动作。 */
@@ -652,7 +722,10 @@ class A11yFlowOffloadHandler(
         const val CONTRACT_SHA256 = "d6948fbbba239ad8be80d922a06cd93eab37ebc40d4f8fc81b51d1b036486d88"
         const val LEDGER_RELATIVE_PATH = "pocket-agent/audit/ledger.jsonl"
         private const val GRANT_TTL_MS = 5 * 60 * 1000L
+
+        /** 契约 `checkout_to_confirm.max_amount` 的上限（元）；契约声明 ≤50。 */
         private const val MAX_SINGLE_YUAN = 50.0
+        private const val MAX_SINGLE_CENTS = 5000L
         private const val DAILY_LIMIT_CENTS = 10_000L
 
         /** 订单能力 → 契约引擎/动作/级别/必填参数；参数上限由 handler 校验。 */
@@ -664,7 +737,7 @@ class A11yFlowOffloadHandler(
             ),
             "checkout_to_confirm" to CapSpec(
                 "a11y_checkout_confirm", ActionType.FILL, AuthLevel.L2,
-                setOf("keyword", "product_title", "max_amount"), maxAmountCents = 5000L,
+                setOf("keyword", "product_title", "max_amount"), maxAmountCents = MAX_SINGLE_CENTS,
             ),
         )
 
