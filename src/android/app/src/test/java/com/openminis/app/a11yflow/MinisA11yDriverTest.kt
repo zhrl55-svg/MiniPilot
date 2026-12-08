@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import pocketagent.core.contract.QuickAppLaunchActions
+import pocketagent.engines.a11y.A11yDirection
 import pocketagent.engines.a11y.A11yTarget
 
 class MinisA11yDriverTest {
@@ -101,5 +102,14 @@ class MinisA11yDriverTest {
                 target = A11yTarget(),
             ),
         )
+    }
+
+    @Test
+    fun `scroll delta moves content in the requested direction`() {
+        assertTrue(MinisA11yDriverPolicy.scrollDelta(A11yDirection.DOWN) > 0)
+        assertTrue(MinisA11yDriverPolicy.scrollDelta(A11yDirection.UP) < 0)
+        assertEquals(0, MinisA11yDriverPolicy.scrollDelta(A11yDirection.LEFT))
+        assertEquals(0, MinisA11yDriverPolicy.scrollDelta(A11yDirection.RIGHT))
+        assertEquals(0, MinisA11yDriverPolicy.scrollDelta(null))
     }
 }

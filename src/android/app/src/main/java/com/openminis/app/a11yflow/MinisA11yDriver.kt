@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import pocketagent.core.contract.QuickAppLaunchActions
 import pocketagent.engines.a11y.A11yAction
+import pocketagent.engines.a11y.A11yDirection
 import pocketagent.engines.a11y.A11yDriver
 import pocketagent.engines.a11y.A11yFailureReason
 import pocketagent.engines.a11y.A11yIntent
@@ -45,6 +46,13 @@ internal object MinisA11yDriverPolicy {
     /** 与树映射器一致：零面积或反转的 bounds 不参与定位，避免隐藏节点造成歧义。 */
     fun visibleBounds(left: Int, top: Int, right: Int, bottom: Int): Boolean =
         right > left && bottom > top
+
+    /** 立屏滚动距离：DOWN 让内容上移（delta > 0），UP 反之；横向不支持。 */
+    fun scrollDelta(direction: A11yDirection?): Int = when (direction) {
+        A11yDirection.DOWN -> 600
+        A11yDirection.UP -> -600
+        else -> 0
+    }
 
     /** 与 SemanticLocator 对齐：支持 textContains，供驱动重新定位时使用。 */
     fun matchesTarget(
@@ -137,7 +145,23 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         A11yAction.INPUT -> input(intent)
         A11yAction.LAUNCH -> launch(intent)
         A11yAction.BACK -> back()
+        A11yAction.SCROLL -> scroll(intent)
         else -> failure(A11yFailureReason.INVALID_INTENT)
+    }
+
+    /** 流程内滚动：只做纵向、只用于把屏外候选滚进视口。 */
+    private fun scroll(intent: A11yIntent): A11yOutcome {
+        val service = MinisAccessibilityService.getInstance()
+            ?: return failure(A11yFailureReason.UNAVAILABLE)
+        val delta = MinisA11yDriverPolicy.scrollDelta(intent.direction)
+        if (delta == 0) return failure(A11yFailureReason.INVALID_INTENT)
+        val path = Path().apply {
+            moveTo(600f, 1320f)
+            lineTo(600f, (1320 + delta).toFloat())
+        }
+        val ok = runCatching { service.dispatchSimpleGesture(path, 0, 300, 3000) }
+            .getOrDefault(false)
+        return if (ok) A11yOutcome(A11yStatus.OK) else failure(A11yFailureReason.DRIVER_ERROR)
     }
 
     /** 流程内返回：仅由 ensure_home 在子页面（搜索/店铺）调用，不带目标与文本。 */
