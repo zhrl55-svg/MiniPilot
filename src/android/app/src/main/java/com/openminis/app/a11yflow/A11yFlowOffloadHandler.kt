@@ -273,7 +273,7 @@ class A11yFlowOffloadHandler(
         val missing = spec.requiredParams - params.keys
         if (missing.isNotEmpty() ||
             (params["keyword"]?.length ?: 0) > 32 ||
-            (params["product_title"]?.length ?: 0) > 64
+            (params["product_query"]?.length ?: 0) > 64
         ) {
             return failure(
                 "E_FLOW_PARAM_INVALID",
@@ -360,7 +360,12 @@ class A11yFlowOffloadHandler(
             return orderTrace(runId, args.capability, spec, result.code, 4, events, request.sessionId,
                 failureJson(result.code, result.reason?.wireName ?: "order flow failed", result.stepIndex))
         }
-        val snapshot = (result as A11yFlowResult.Reached).snapshot
+        val reached = result as A11yFlowResult.Reached
+        val selection = reached.selection
+            ?: return orderTrace(runId, args.capability, spec, "E_FLOW_SELECTION_MISSING", 4,
+                events, request.sessionId,
+                failureJson("E_FLOW_SELECTION_MISSING", "flow reached the goal without a selection", null))
+        val snapshot = reached.snapshot
         val data = JSONObject()
             .put("run_id", runId)
             .put("contract_id", CONTRACT_ID)
@@ -369,15 +374,18 @@ class A11yFlowOffloadHandler(
             .put("device_api", driver.androidApiLevel())
             .put("elapsed_ms", elapsed)
             .put("steps", stepsJson(events))
+            .put("selected", selectionJson(selection))
         var amountCents: Int? = null
         when (args.capability) {
             "add_to_cart" -> {
-                val cart = OrderPageParser.cartTotalCents(snapshot)
+                val cart = selection.cartTotalAfterCents ?: OrderPageParser.cartTotalCents(snapshot)
                     ?: return orderTrace(runId, args.capability, spec, "E_FLOW_CART_UNREADABLE", 4,
                         events, request.sessionId,
                         failureJson("E_FLOW_CART_UNREADABLE", "cart total is unreadable", null))
-                data.put("product", params["product_title"])
+                data.put("product", selection.title)
                 data.put("cart_total_cents", cart)
+                selection.cartTotalBeforeCents?.let { data.put("cart_total_before_cents", it) }
+                selection.cartDeltaCents?.let { data.put("cart_delta_cents", it) }
                 OrderPageParser.minOrderGapCents(snapshot)?.let { data.put("min_order_gap_cents", it) }
             }
             "checkout_to_confirm" -> {
@@ -386,7 +394,7 @@ class A11yFlowOffloadHandler(
                         events, request.sessionId,
                         failureJson("E_FLOW_AMOUNT_UNREADABLE", "checkout amount is unreadable", null))
                 amountCents = amount
-                data.put("product", params["product_title"])
+                data.put("product", selection.title)
                 data.put("amount_cents", amount)
                     .put("confirm_page", true)
                     .put("effective_max_cents", effectiveMaxCents ?: 0L)
@@ -394,7 +402,11 @@ class A11yFlowOffloadHandler(
         }
         data.put("evidence", JSONObject().put("snapshot_sha256", snapshotDigest(snapshot)))
         val transcript = JSONObject().put("ok", true).put("data", data).toString()
-        val traceResult = if (amountCents != null) "OK amount=$amountCents" else "OK"
+        val traceResult = if (amountCents != null) {
+            "OK selected=${selection.title} x${selection.quantity} amount=$amountCents"
+        } else {
+            "OK selected=${selection.title} x${selection.quantity} delta=${selection.cartDeltaCents}"
+        }
         val audited = orderTrace(runId, args.capability, spec, traceResult, 0, events, request.sessionId, transcript)
         if (audited.exitCode != 0) return audited
         runCatching { evidenceWriter(runId, transcript) }.getOrElse {
@@ -553,6 +565,21 @@ class A11yFlowOffloadHandler(
         return (cap["params"] as? kotlinx.serialization.json.JsonObject)?.keys ?: emptySet()
     }
 
+
+    private fun selectionJson(selection: pocketagent.engines.a11y.SelectedProduct): JSONObject {
+        val reasons = JSONArray()
+        selection.reasons.forEach { reasons.put(it) }
+        return JSONObject()
+            .put("product_title", selection.title)
+            .put("unit_price_cents", selection.unitPriceCents)
+            .put("quantity", selection.quantity)
+            .put("store_name", selection.storeName)
+            .put("free_delivery", selection.freeDelivery ?: JSONObject.NULL)
+            .put("reasons", reasons)
+            .put("cart_total_before_cents", selection.cartTotalBeforeCents ?: JSONObject.NULL)
+            .put("cart_total_after_cents", selection.cartTotalAfterCents ?: JSONObject.NULL)
+            .put("cart_delta_cents", selection.cartDeltaCents ?: JSONObject.NULL)
+    }
 
     private fun stepsJson(events: List<FlowStepEvent>): JSONArray {
         val steps = JSONArray()
@@ -748,7 +775,7 @@ class A11yFlowOffloadHandler(
         const val PACKAGE_NAME = "com.huawei.fastapp"
         const val CONTRACT_ASSET = "contracts/drafts/cn.meituan.waimai.quickapp.json"
         const val SURFACE_ASSET = "contracts/.execution-surface.json"
-        const val CONTRACT_SHA256 = "d6948fbbba239ad8be80d922a06cd93eab37ebc40d4f8fc81b51d1b036486d88"
+        const val CONTRACT_SHA256 = "bc550580d103c6a388120c4df0c8d52b2c88779a60c45d92578f41e6e727b4ac"
         const val LEDGER_RELATIVE_PATH = "pocket-agent/audit/ledger.jsonl"
         private const val GRANT_TTL_MS = 5 * 60 * 1000L
 
@@ -765,11 +792,11 @@ class A11yFlowOffloadHandler(
             "browse_offers" to CapSpec("a11y", ActionType.READ, AuthLevel.L0, emptySet()),
             "add_to_cart" to CapSpec(
                 "a11y_add_cart", ActionType.FILL, AuthLevel.L2,
-                setOf("keyword", "product_title"),
+                setOf("keyword", "product_query"),
             ),
             "checkout_to_confirm" to CapSpec(
                 "a11y_checkout_confirm", ActionType.FILL, AuthLevel.L2,
-                setOf("keyword", "product_title", "max_amount"), maxAmountCents = CONTRACT_MAX_CENTS,
+                setOf("keyword", "product_query", "max_amount"), maxAmountCents = CONTRACT_MAX_CENTS,
             ),
         )
 

@@ -64,6 +64,94 @@ class A11yFlowOffloadHandlerTest {
         }
     }
 
+    /**
+     * 订单食谱用的页面状态机：按点击目标推进 home → results → store → checkout。
+     * 每次 TAP_POINT 视为加购 1 件 ¥3.64，供增量校验读取。
+     */
+    private class FlowDriver(private val checkoutAmount: String = "40.00") : A11yDriver {
+        var acts = 0
+        private var screen = "home"
+        private var cartCents = 0
+
+        private fun node(id: String, text: String, top: Int, clickable: Boolean = false) = A11yNode(
+            id = id, text = text, bounds = "0,$top,1200,${top + 60}",
+            clickable = clickable, sensitive = false,
+        )
+
+        private fun root() = A11yNode("root", text = "", bounds = "0,0,1200,2640", sensitive = false)
+
+        override fun available() = true
+        override fun androidApiLevel() = 31
+
+        override fun snapshot(): A11ySnapshot {
+            val nodes = when (screen) {
+                "home" -> listOf(
+                    root(),
+                    node("t", "美团外卖", 189, clickable = true),
+                    node("q", "请输入商家或商品名称", 472),
+                    node("s", "搜索", 455, clickable = true),
+                )
+                "results" -> listOf(
+                    root(),
+                    node("q2", "cola", 342),
+                    node("s2", "搜索", 342, clickable = true),
+                    node("store", "零食有鸣批发超市", 313),
+                    A11yNode("p1", text = "可口可乐 500ml", bounds = "231,1346,523,1399", sensitive = false),
+                    A11yNode("pr1", text = "¥3.64", bounds = "231,1416,355,1459", sensitive = false),
+                )
+                "store" -> listOf(
+                    root(),
+                    node("store", "零食有鸣批发超市", 313),
+                    node("searchStore", "搜索店内商品", 472),
+                    A11yNode("p1", text = "可口可乐 500ml", bounds = "612,876,1172,1008", sensitive = false),
+                    A11yNode("pr1", text = "¥3.64", bounds = "612,1124,722,1184", sensitive = false),
+                    A11yNode(
+                        "total", text = String.format(java.util.Locale.US, "%.2f", cartCents / 100.0),
+                        bounds = "301,2442,443,2486", sensitive = false,
+                    ),
+                    node("go", "去结算", 2400, clickable = true),
+                )
+                else -> listOf(
+                    root(),
+                    node("p1", "可口可乐 500ml", 1293),
+                    node("cx", "去结算", 2400, clickable = true),
+                    node("so", "提交订单", 2459, clickable = true),
+                    A11yNode("paid", text = "实付", bounds = "897,1922,990,1992", sensitive = false),
+                    A11yNode("amt", text = checkoutAmount, bounds = "1030,1929,1129,1985", sensitive = false),
+                )
+            }
+            return A11ySnapshot(
+                packageName = A11yFlowOffloadHandler.PACKAGE_NAME,
+                window = if (screen == "checkout") "确认订单" else "美团外卖",
+                nodes = nodes,
+                text = nodes.joinToString(" ") { it.text },
+            )
+        }
+
+        override fun act(intent: A11yIntent, node: A11yNode?): A11yOutcome {
+            acts++
+            when {
+                intent.action == A11yAction.LAUNCH -> screen = "home"
+                intent.action == A11yAction.TAP_POINT -> cartCents += 364
+                intent.action == A11yAction.TAP && intent.target?.text == "搜索" -> screen = "results"
+                intent.action == A11yAction.TAP && intent.target?.text == "可口可乐 500ml" -> screen = "store"
+                intent.action == A11yAction.TAP && intent.target?.text == "去结算" -> screen = "checkout"
+            }
+            return A11yOutcome(A11yStatus.OK)
+        }
+
+        override fun inputText(target: A11yTarget?, text: String): A11yOutcome {
+            acts++
+            return A11yOutcome(A11yStatus.OK)
+        }
+
+        override fun tapPoint(x: Int, y: Int): A11yOutcome {
+            acts++
+            cartCents += 364
+            return A11yOutcome(A11yStatus.OK)
+        }
+    }
+
     private fun request(vararg args: String, sessionId: String = "session-1") = NativeOffloadRequest(
         pid = 1,
         argv = listOf("android-a11y-flow-cli") + args.toList(),
@@ -82,7 +170,7 @@ class A11yFlowOffloadHandlerTest {
             { _, _, _ -> ExtractionResult.Ok(BrowseResult(listOf(QuickAppOffer("店", "商品", "9.9")))) },
         audit: (AuditDraft) -> Unit = {},
         evidence: (String, String) -> Unit = { _, _ -> },
-        driver: FakeDriver = FakeDriver(home),
+        driver: A11yDriver = FakeDriver(home),
         surface: String? = null,
         // 关注流程本身的用例跳过治理判定；治理本身由 A11yFlowGovernanceTest
         // 和下面的 governance-gate 用例覆盖，生产默认始终是真实评估器。
@@ -159,7 +247,7 @@ class A11yFlowOffloadHandlerTest {
     // 钉住「已签署、已 deliverable，但能力未登记」仍被治理门拒绝的维度。
     // draft/未签字样的用例由 A11yFlowGovernanceTest 用合成契约覆盖。
     @Test
-    fun `signed deliverable unregistered contract is rejected by the execution surface`() {
+    fun `draft contract is rejected by governance before driver`() {
         val audit = mutableListOf<AuditDraft>()
         val driver = FakeDriver(home)
         val surface = """{"schema_version":1,"entries":[]}"""
@@ -175,21 +263,20 @@ class A11yFlowOffloadHandlerTest {
             "--contract", A11yFlowOffloadHandler.CONTRACT_ID,
             "--capability", "add_to_cart",
             "--param", "keyword=cola",
-            "--param", "product_title=500ml*3瓶",
+            "--param", "product_query=可口可乐 500ml",
             "--json",
         )
 
         assertEquals(3, result.exitCode)
         val error = JSONObject(result.output).getJSONObject("error")
-        assertEquals("E_CAPABILITY_UNREGISTERED", error.getString("code"))
+        assertEquals("E_FLOW_CONTRACT_NOT_DELIVERABLE", error.getString("code"))
         val governance = error.getJSONObject("governance")
-        assertTrue(governance.getBoolean("deliverable"))
-        assertTrue(governance.getBoolean("signed"))
+        assertFalse(governance.getBoolean("deliverable"))
+        assertFalse(governance.getBoolean("signed"))
         assertFalse(governance.getBoolean("registered"))
-        assertEquals("E_CAPABILITY_UNREGISTERED", governance.getString("surface_code"))
         assertEquals(0, driver.acts)
         assertEquals(1, audit.size)
-        assertEquals("E_CAPABILITY_UNREGISTERED", audit.single().result)
+        assertEquals("E_FLOW_CONTRACT_NOT_DELIVERABLE", audit.single().result)
         assertEquals(pocketagent.auth.AuditKind.DECISION, audit.single().auditKind)
     }
 
@@ -291,7 +378,8 @@ class A11yFlowOffloadHandlerTest {
         "--contract", A11yFlowOffloadHandler.CONTRACT_ID,
         "--capability", capability,
         "--param", "keyword=cola",
-        "--param", "product_title=500ml*3瓶",
+        "--param", "product_query=可口可乐 500ml",
+        "--param", "quantity=1",
         *extra,
         "--json",
     )
@@ -359,7 +447,7 @@ class A11yFlowOffloadHandlerTest {
 
     @Test
     fun `max_amount above the contract ceiling is clamped instead of rejected`() {
-        val driver = FakeDriver(checkoutPage)
+        val driver = FlowDriver()
         val handler = handler(driver = driver)
 
         // 任务选择 ¥100，契约声明 ≤¥50，渠道未知（结算到确认页）：
@@ -370,10 +458,11 @@ class A11yFlowOffloadHandlerTest {
         val data = JSONObject(result.output).getJSONObject("data")
         assertEquals(4000, data.getInt("amount_cents"))
         assertEquals(5000, data.getLong("effective_max_cents"))
+        assertEquals("可口可乐 500ml", data.getJSONObject("selected").getString("product_title"))
         assertTrue(driver.acts > 0)
 
         // 非正数仍然直接拒绝，不进入任何页面动作。
-        val zeroDriver = FakeDriver(checkoutPage)
+        val zeroDriver = FlowDriver()
         val zero = run(handler(driver = zeroDriver), *orderArgs("checkout_to_confirm", "--param", "max_amount=0"))
         assertEquals(4, zero.exitCode)
         assertEquals(
@@ -388,7 +477,7 @@ class A11yFlowOffloadHandlerTest {
         // 任务选择 ¥50、契约 ¥50、渠道免密 ¥30 → 生效上限 ¥30；
         // 确认页实付 ¥40 超过 ¥30，运行器在提交前失败关闭（零提交、零支付）。
         val handler = handler(
-            driver = FakeDriver(checkoutPage),
+            driver = FlowDriver(),
             channelLimitCents = 3000L,
         )
 
@@ -399,6 +488,22 @@ class A11yFlowOffloadHandlerTest {
             "E_FLOW_AMOUNT_EXCEEDED",
             JSONObject(result.output).getJSONObject("error").getString("code"),
         )
+    }
+
+    @Test
+    fun `add to cart reports selected product and cart delta`() {
+        val driver = FlowDriver()
+        val result = run(handler(driver = driver), *orderArgs("add_to_cart"))
+
+        assertEquals(result.output, 0, result.exitCode)
+        val data = JSONObject(result.output).getJSONObject("data")
+        val selected = data.getJSONObject("selected")
+        assertEquals("可口可乐 500ml", selected.getString("product_title"))
+        assertEquals(364, selected.getInt("unit_price_cents"))
+        assertEquals(1, selected.getInt("quantity"))
+        assertEquals(364, selected.getInt("cart_delta_cents"))
+        assertEquals(364, data.getInt("cart_total_cents"))
+        assertTrue(driver.acts > 0)
     }
 
     /** 结算确认页快照：包含流程标记、「实付」与同行金额 ¥40.00。 */
