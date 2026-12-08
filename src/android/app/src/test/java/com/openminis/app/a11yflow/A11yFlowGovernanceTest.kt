@@ -207,6 +207,50 @@ class A11yFlowGovernanceTest {
         }
     }
 
+    @Test
+    fun `primitive capability is resolved from the engines primitives block`() {
+        val primitiveCap = "primitive:observe"
+        val contractJson = signed(
+            JsonObject(
+                contract().toMutableMap().apply {
+                    put("engines", buildJsonObject {
+                        put("a11y", buildJsonObject {
+                            put("primitives", buildJsonObject {
+                                put("observe", buildJsonObject {
+                                    put("action_type", "read")
+                                    put("auth_level", "L0")
+                                })
+                            })
+                        })
+                    })
+                },
+            ),
+        )
+        val surfaceText = buildJsonObject {
+            put("schema_version", 1)
+            put("entries", buildJsonArray {
+                add(buildJsonObject {
+                    put("contract_id", CONTRACT_ID)
+                    put("site", "shop.example")
+                    put("capability", primitiveCap)
+                    put("auth_level", "L0")
+                    put("action_type", "read")
+                    put("contract_status", "deliverable")
+                    put("evidence_hash", HASH)
+                    put("replay_evidence_hash", HASH)
+                    put("reviewed", true)
+                    put("duplicate_free", true)
+                    put("contract_hash", ExecutionSurfaceRegistry.contractHash(contractJson))
+                })
+            })
+        }.toString()
+
+        val verdict = A11yFlowGovernance.evaluate(
+            contractJson, CONTRACT_ID, primitiveCap, surfaceText,
+        )
+        assertTrue(verdict.message, verdict.allowed)
+    }
+
     private companion object {
         const val CONTRACT_ID = "cn.example"
         const val CAPABILITY = "search_goods"

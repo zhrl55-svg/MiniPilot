@@ -98,7 +98,18 @@ object A11yFlowGovernance {
             .orEmpty()
             .mapNotNull { it as? JsonObject }
             .firstOrNull { it.string("name") == capability }
-        if (cap == null) {
+        // 0.4.0 原语不是顶层 capability；从 engines.a11y.primitives 解析其
+        // action_type/auth_level，仍按同一个执行面条目登记与校验。
+        val primitiveSpec = if (cap == null && capability.startsWith("primitive:")) {
+            val name = capability.removePrefix("primitive:")
+            val primitives = ((contract["engines"] as? JsonObject)
+                ?.get("a11y") as? JsonObject)
+                ?.get("primitives") as? JsonObject
+            primitives?.get(name) as? JsonObject
+        } else {
+            null
+        }
+        if (cap == null && primitiveSpec == null) {
             return Verdict(
                 allowed = false,
                 code = E_CONTRACT_INVALID,
@@ -108,6 +119,8 @@ object A11yFlowGovernance {
                     .put("capability", capability),
             )
         }
+        val declaredActionType = cap?.string("action_type") ?: primitiveSpec?.string("action_type")
+        val declaredAuthLevel = cap?.string("auth_level") ?: primitiveSpec?.string("auth_level")
 
         val surface = surfaceText?.let { runCatching { parseSurface(it, writePolicy) }.getOrNull() }
         val surfaceProblem: String = when {
@@ -134,8 +147,8 @@ object A11yFlowGovernance {
                 if (site == null) {
                     reasons += "契约缺少 domains，无法匹配执行面"
                 } else {
-                    val actionType = cap.string("action_type")
-                    val authLevel = cap.string("auth_level")
+                    val actionType = declaredActionType
+                    val authLevel = declaredAuthLevel
                     if (actionType == null || authLevel == null) {
                         reasons += "能力缺少 action_type/auth_level，无法匹配执行面"
                     } else {

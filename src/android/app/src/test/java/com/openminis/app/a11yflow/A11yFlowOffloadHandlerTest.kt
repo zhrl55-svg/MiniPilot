@@ -252,7 +252,7 @@ class A11yFlowOffloadHandlerTest {
     // 钉住「已签署、已 deliverable，但能力未登记」仍被治理门拒绝的维度。
     // draft/未签字样的用例由 A11yFlowGovernanceTest 用合成契约覆盖。
     @Test
-    fun `draft contract is rejected by governance before driver`() {
+    fun `signed deliverable unregistered contract is rejected by the execution surface`() {
         val audit = mutableListOf<AuditDraft>()
         val driver = FakeDriver(home)
         val surface = """{"schema_version":1,"entries":[]}"""
@@ -274,14 +274,15 @@ class A11yFlowOffloadHandlerTest {
 
         assertEquals(3, result.exitCode)
         val error = JSONObject(result.output).getJSONObject("error")
-        assertEquals("E_FLOW_CONTRACT_NOT_DELIVERABLE", error.getString("code"))
+        assertEquals("E_CAPABILITY_UNREGISTERED", error.getString("code"))
         val governance = error.getJSONObject("governance")
-        assertFalse(governance.getBoolean("deliverable"))
-        assertFalse(governance.getBoolean("signed"))
+        assertTrue(governance.getBoolean("deliverable"))
+        assertTrue(governance.getBoolean("signed"))
         assertFalse(governance.getBoolean("registered"))
+        assertEquals("E_CAPABILITY_UNREGISTERED", governance.getString("surface_code"))
         assertEquals(0, driver.acts)
         assertEquals(1, audit.size)
-        assertEquals("E_FLOW_CONTRACT_NOT_DELIVERABLE", audit.single().result)
+        assertEquals("E_CAPABILITY_UNREGISTERED", audit.single().result)
         assertEquals(pocketagent.auth.AuditKind.DECISION, audit.single().auditKind)
     }
 
