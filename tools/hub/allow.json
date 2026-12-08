@@ -1,4 +1,5 @@
 {
+  "file:/d/minis-src/.claude/bridge": "/d/minis-src/.claude/bridge/*",
   "file:C:/Users/zhrl5/scrcpy/scrcpy-win64-v3.1": "C:/Users/zhrl5/scrcpy/scrcpy-win64-v3.1/*",
   "file:D:/minis-src/tmp": "D:/minis-src/tmp/*",
   "file:D:/pocket-agent/tmp": "D:/pocket-agent/tmp/*",
@@ -36,6 +37,7 @@
   "shell:pwd": "pwd *",
   "shell:pwd;": "pwd; *",
   "shell:python": "python *",
+  "shell:python3": "python3 *",
   "shell:rg": "rg *",
   "shell:schtasks": "schtasks *",
   "shell:sed": "sed *",
