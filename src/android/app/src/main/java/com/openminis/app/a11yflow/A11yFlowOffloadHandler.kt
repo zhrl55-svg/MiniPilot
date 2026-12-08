@@ -370,7 +370,12 @@ class A11yFlowOffloadHandler(
         val elapsed = (System.nanoTime() - started) / 1_000_000
         if (result is A11yFlowResult.Failed) {
             return orderTrace(runId, args.capability, spec, result.code, 4, events, request.sessionId,
-                failureJson(result.code, result.reason?.wireName ?: "order flow failed", result.stepIndex))
+                failureJson(
+                    result.code,
+                    result.reason?.wireName ?: "order flow failed",
+                    result.stepIndex,
+                    stepsJson(events),
+                ))
         }
         val reached = result as A11yFlowResult.Reached
         val selection = reached.selection
@@ -834,7 +839,14 @@ class A11yFlowOffloadHandler(
                     .put("op", it.op)
                     .put("status", it.status)
                     .put("elapsed_ms", it.elapsedMs)
-                    .apply { it.code?.let { code -> put("code", code) } },
+                    .apply {
+                        it.code?.let { code -> put("code", code) }
+                        if (it.details.isNotEmpty()) {
+                            put("details", JSONObject().apply {
+                                it.details.forEach { (key, value) -> put(key, value) }
+                            })
+                        }
+                    },
             )
         }
         return steps
@@ -943,9 +955,15 @@ class A11yFlowOffloadHandler(
         )
     }
 
-    private fun failureJson(code: String, message: String, stepIndex: Int?): String {
+    private fun failureJson(
+        code: String,
+        message: String,
+        stepIndex: Int?,
+        steps: JSONArray? = null,
+    ): String {
         val error = JSONObject().put("code", code).put("message", message)
         stepIndex?.let { error.put("step_index", it) }
+        steps?.let { error.put("steps", it) }
         return JSONObject().put("ok", false).put("error", error).toString()
     }
 
