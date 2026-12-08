@@ -11,6 +11,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import pocketagent.core.contract.ExecutionSurfaceRegistry
+import pocketagent.core.contract.WritePolicy
 
 /**
  * 治理门单测：未签 / 非 deliverable / 未登记必须被拒绝，且原因可区分。
@@ -123,6 +124,29 @@ class A11yFlowGovernanceTest {
 
         assertFalse(verdict.allowed)
         assertEquals(A11yFlowGovernance.E_SIGNATURE_INVALID, verdict.code)
+    }
+
+    @Test
+    fun `write surface entry is only admitted when the switch allows it`() {
+        val contractJson = signed(contract(authLevel = "L2", actionType = "fill"))
+        val surfaceText = surface(contractJson, authLevel = "L2", actionType = "fill")
+
+        // 写开关默认关：表里的写条目等同“未登记”，但不会因构造注册表抛
+        // E_SURFACE_WRITE_DISABLED 而把整张表判成不可用（那会让只读能力一起挂）。
+        val denied = evaluate(contractJson, surfaceText)
+        assertFalse(denied.allowed)
+        assertEquals("E_CAPABILITY_UNREGISTERED", denied.code)
+        assertEquals("E_CAPABILITY_UNREGISTERED", denied.detail!!.getString("surface_code"))
+
+        // 显式放行后，同一张表通过治理门。
+        val allowed = A11yFlowGovernance.evaluate(
+            contractJson,
+            CONTRACT_ID,
+            CAPABILITY,
+            surfaceText,
+            WritePolicy(enabled = true, allow = setOf(CAPABILITY)),
+        )
+        assertTrue(allowed.allowed)
     }
 
     @Test

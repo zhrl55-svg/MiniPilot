@@ -1420,7 +1420,11 @@ object PocketAgentRuntime {
                     contractHash = obj.string("contract_hash"),
                 )
             }
-            Surface(ExecutionSurfaceRegistry(initialEntries = entries, writePolicy = writePolicy), entries)
+            val admissible = ExecutionSurfaceRegistry.admissibleEntries(entries, writePolicy)
+            Surface(
+                ExecutionSurfaceRegistry(initialEntries = admissible, writePolicy = writePolicy),
+                admissible,
+            )
         } catch (error: Exception) {
             AppLogger.warning(TAG, "execution-surface invalid: ${error.javaClass.simpleName}: ${error.message}")
             null

@@ -57,7 +57,9 @@ class PocketSurfacePrecheckTest {
                 contractHash = obj["contract_hash"]?.jsonPrimitive?.contentOrNull,
             )
         }
-        return ExecutionSurfaceRegistry(initialEntries = entries)
+        // 写开关默认关：表里的写条目（A3 的美团加购/结算）视为未登记，
+        // 只读条目原样保留；否则一条写条目会让整张表失败关闭。
+        return ExecutionSurfaceRegistry(initialEntries = ExecutionSurfaceRegistry.admissibleEntries(entries))
     }
 
     @Test

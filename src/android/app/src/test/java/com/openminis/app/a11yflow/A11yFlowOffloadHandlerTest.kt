@@ -19,6 +19,7 @@ import pocketagent.engines.a11y.A11yNode
 import pocketagent.engines.a11y.A11yOutcome
 import pocketagent.engines.a11y.A11ySnapshot
 import pocketagent.engines.a11y.A11yStatus
+import pocketagent.engines.a11y.A11yTarget
 import pocketagent.engines.a11y.BrowseResult
 import pocketagent.engines.a11y.ExtractionResult
 import pocketagent.engines.a11y.QuickAppOffer
@@ -52,6 +53,15 @@ class A11yFlowOffloadHandlerTest {
             acts++
             return A11yOutcome(A11yStatus.OK)
         }
+        // v0.2 订单流程的输入/坐标加购不走 act()，必须显式实现，否则默认 DRIVER_ERROR。
+        override fun inputText(target: A11yTarget?, text: String): A11yOutcome {
+            acts++
+            return A11yOutcome(A11yStatus.OK)
+        }
+        override fun tapPoint(x: Int, y: Int): A11yOutcome {
+            acts++
+            return A11yOutcome(A11yStatus.OK)
+        }
     }
 
     private fun request(vararg args: String, sessionId: String = "session-1") = NativeOffloadRequest(
@@ -76,14 +86,16 @@ class A11yFlowOffloadHandlerTest {
         surface: String? = null,
         // 关注流程本身的用例跳过治理判定；治理本身由 A11yFlowGovernanceTest
         // 和下面的 governance-gate 用例覆盖，生产默认始终是真实评估器。
-        governance: (String, String, String, String?) -> A11yFlowGovernance.Verdict =
-            { _, _, _, _ -> A11yFlowGovernance.Verdict.allow() },
+        governance: (String, String, String, String?, pocketagent.core.contract.WritePolicy) -> A11yFlowGovernance.Verdict =
+            { _, _, _, _, _ -> A11yFlowGovernance.Verdict.allow() },
         // 测试默认放行写开关，以便覆盖治理门/订单流程本身；生产默认永远是
         // App 配置里的“关 + 空白名单”，由下面的 write-switch 用例单独钉住。
         writeSwitch: WriteSwitch = WriteSwitch(
             enabled = true,
             allow = setOf("add_to_cart", "checkout_to_confirm"),
         ),
+        /** 支付渠道免密限额（分）；null = 不经过免密支付（结算到确认页）。 */
+        channelLimitCents: Long? = null,
     ) = A11yFlowOffloadHandler(
         driver = driver,
         gate = { gate },
@@ -97,6 +109,7 @@ class A11yFlowOffloadHandlerTest {
         surfaceLoader = { surface },
         governance = governance,
         writeSwitchLoader = { writeSwitch },
+        channelLimitCents = { channelLimitCents },
     )
 
     private fun run(handler: A11yFlowOffloadHandler, vararg args: String) =
@@ -142,17 +155,14 @@ class A11yFlowOffloadHandlerTest {
         assertEquals(0, driver.acts)
     }
 
-    // 真实资产已由用户签署（status=deliverable），本轮验收的治理态就是
-    // 「已签署、已 deliverable，但能力未登记到执行面」（G1/G2/G3 未做）。
+    // 真实资产 A3 后已登记 add_to_cart / checkout_to_confirm；本用例用**空执行面**
+    // 钉住「已签署、已 deliverable，但能力未登记」仍被治理门拒绝的维度。
     // draft/未签字样的用例由 A11yFlowGovernanceTest 用合成契约覆盖。
     @Test
     fun `signed deliverable unregistered contract is rejected by the execution surface`() {
         val audit = mutableListOf<AuditDraft>()
         val driver = FakeDriver(home)
-        val surface = File(
-            System.getProperty("pocket.contracts.dir") ?: "D:/pocket-agent/contracts",
-            ".execution-surface.json",
-        ).readText(Charsets.UTF_8)
+        val surface = """{"schema_version":1,"entries":[]}"""
 
         val result = run(
             handler(
@@ -191,7 +201,7 @@ class A11yFlowOffloadHandlerTest {
             handler(
                 driver = driver,
                 evidence = { _, _ -> evidence++ },
-                governance = { _, _, _, _ ->
+                governance = { _, _, _, _, _ ->
                     A11yFlowGovernance.Verdict(
                         allowed = false,
                         code = "E_CAPABILITY_UNREGISTERED",
@@ -317,7 +327,7 @@ class A11yFlowOffloadHandlerTest {
     }
 
     @Test
-    fun `whitelisting only add_to_cart keeps checkout disabled and add_to_cart reaches governance`() {
+    fun `whitelisting only add_to_cart admits it through governance and keeps checkout disabled`() {
         val surface = File(
             System.getProperty("pocket.contracts.dir") ?: "D:/pocket-agent/contracts",
             ".execution-surface.json",
@@ -328,12 +338,14 @@ class A11yFlowOffloadHandlerTest {
             writeSwitch = WriteSwitch(enabled = true, allow = setOf("add_to_cart")),
         )
 
-        // 放行 add_to_cart 后，真正的下一道门仍是执行面登记（A3 才做）。
+        // A3 已登记 add_to_cart：放行写开关后它越过治理门，进入真实流程
+        // （FakeDriver 的首页没有购物车金额，因此卡在 E_FLOW_CART_UNREADABLE，
+        // 但绝不可能是“未登记/写开关拒绝”）。
         val addCart = run(handler, *orderArgs("add_to_cart"))
-        assertEquals(3, addCart.exitCode)
-        assertEquals(
-            "E_CAPABILITY_UNREGISTERED",
-            JSONObject(addCart.output).getJSONObject("error").getString("code"),
+        val addCartCode = JSONObject(addCart.output).optJSONObject("error")?.optString("code")
+        assertTrue(
+            "add_to_cart 不应再被治理门/写开关拒绝，实际=$addCartCode",
+            addCartCode != "E_CAPABILITY_UNREGISTERED" && addCartCode != "E_CAPABILITY_WRITE_DISABLED",
         )
 
         // 同一开关下 checkout 仍被写开关拒绝。
@@ -346,21 +358,62 @@ class A11yFlowOffloadHandlerTest {
     }
 
     @Test
-    fun `max_amount above the contract ceiling is rejected before any page action`() {
-        val driver = FakeDriver(home)
+    fun `max_amount above the contract ceiling is clamped instead of rejected`() {
+        val driver = FakeDriver(checkoutPage)
         val handler = handler(driver = driver)
 
-        val result = run(handler, *orderArgs("checkout_to_confirm", "--param", "max_amount=55"))
+        // 任务选择 ¥100，契约声明 ≤¥50，渠道未知（结算到确认页）：
+        // 真正生效上限取小 = ¥50，¥40 的确认页实付可以通过金额闸门。
+        val result = run(handler, *orderArgs("checkout_to_confirm", "--param", "max_amount=100"))
+
+        assertEquals(result.output, 0, result.exitCode)
+        val data = JSONObject(result.output).getJSONObject("data")
+        assertEquals(4000, data.getInt("amount_cents"))
+        assertEquals(5000, data.getLong("effective_max_cents"))
+        assertTrue(driver.acts > 0)
+
+        // 非正数仍然直接拒绝，不进入任何页面动作。
+        val zeroDriver = FakeDriver(checkoutPage)
+        val zero = run(handler(driver = zeroDriver), *orderArgs("checkout_to_confirm", "--param", "max_amount=0"))
+        assertEquals(4, zero.exitCode)
+        assertEquals(
+            "E_FLOW_AMOUNT_EXCEEDED",
+            JSONObject(zero.output).getJSONObject("error").getString("code"),
+        )
+        assertEquals(0, zeroDriver.acts)
+    }
+
+    @Test
+    fun `checkout effective cap takes the smallest of task contract and channel`() {
+        // 任务选择 ¥50、契约 ¥50、渠道免密 ¥30 → 生效上限 ¥30；
+        // 确认页实付 ¥40 超过 ¥30，运行器在提交前失败关闭（零提交、零支付）。
+        val handler = handler(
+            driver = FakeDriver(checkoutPage),
+            channelLimitCents = 3000L,
+        )
+
+        val result = run(handler, *orderArgs("checkout_to_confirm", "--param", "max_amount=50"))
+
         assertEquals(4, result.exitCode)
         assertEquals(
             "E_FLOW_AMOUNT_EXCEEDED",
             JSONObject(result.output).getJSONObject("error").getString("code"),
         )
-        assertEquals(0, driver.acts)
-
-        // 契约允许的 ¥50 可以越过金额校验（后续流程失败与否不是本用例的判据）。
-        val accepted = run(handler, *orderArgs("checkout_to_confirm", "--param", "max_amount=50"))
-        val acceptedCode = JSONObject(accepted.output).optJSONObject("error")?.optString("code")
-        assertTrue("¥50 不应被金额上限拒绝，实际=$acceptedCode", acceptedCode != "E_FLOW_AMOUNT_EXCEEDED")
     }
+
+    /** 结算确认页快照：包含流程标记、「实付」与同行金额 ¥40.00。 */
+    private val checkoutPage = A11ySnapshot(
+        packageName = A11yFlowOffloadHandler.PACKAGE_NAME,
+        window = "确认订单",
+        nodes = listOf(
+            A11yNode("0", text = "请输入商家或商品名称", bounds = "0,50,400,90", clickable = true, sensitive = false),
+            A11yNode("1", text = "搜索", bounds = "400,50,520,90", clickable = true, sensitive = false),
+            A11yNode("2", text = "可口可乐 500ml*3瓶", bounds = "0,100,400,140", clickable = true, sensitive = false),
+            A11yNode("3", text = "去结算", bounds = "0,200,200,240", clickable = true, sensitive = false),
+            A11yNode("4", text = "提交订单", bounds = "0,240,200,280", clickable = true, sensitive = false),
+            A11yNode("5", text = "实付", bounds = "0,300,100,340", sensitive = false),
+            A11yNode("6", text = "40.00", bounds = "100,300,200,340", sensitive = false),
+        ),
+        text = "请输入商家或商品名称 搜索 去结算 提交订单 实付 40.00",
+    )
 }

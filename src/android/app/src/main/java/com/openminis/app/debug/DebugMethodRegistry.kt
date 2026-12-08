@@ -124,6 +124,15 @@ object DebugMethodRegistry {
             ),
         ),
         MethodSpec(
+            name = "debug.a11yflow.snapshot",
+            description = "DEBUG-only diagnostic: dump the exact A11ySnapshot the a11y flow uses (window list + mapped nodes) to tell whether RPK content is missing at `service.windows` or filtered by the mapper.",
+            params = listOf(
+                ParamSpec("limit", "int", required = false, description = "Max nodes to return (1..500, default 80)."),
+            ),
+            returns = "{package, window, count, windows:[...], nodes:[{id,text,description,resourceId,bounds,clickable}]}",
+            example = ex("limit" to 120),
+        ),
+        MethodSpec(
             name = "debug.systemSettings.write",
             description = "[T-android-settings-direct-write] DEBUG-only: write a system setting (global/secure/system) with readback verification. Tiers: Shizuku -> direct WRITE_SECURE_SETTINGS -> detached shell helper (for non-public Settings.System keys when Shizuku is stopped). Returns {ok, backend, namespace, key, expected, actual}; a blank/mismatched readback is reported as ok=false (never a silent success).",
             params = listOf(

@@ -2,6 +2,8 @@ package com.openminis.app.a11yflow
 
 import android.content.Context
 import android.content.Intent
+import android.accessibilityservice.AccessibilityService
+import android.view.accessibility.AccessibilityWindowInfo
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
@@ -86,7 +88,8 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
      * 合并同包窗口，保留主内容与悬浮条。
      */
     private fun foregroundRoots(service: MinisAccessibilityService): List<AccessibilityNodeInfo> {
-        val all = runCatching { service.windows.mapNotNull { it.root } }.getOrDefault(emptyList())
+        val windows = runCatching { service.windows }.getOrDefault(emptyList())
+        val all = windows.mapNotNull { it.root }
         fun pkg(root: AccessibilityNodeInfo?): String? =
             root?.packageName?.toString()?.takeIf { it.isNotBlank() }
         fun unusable(value: String?): Boolean {
@@ -102,11 +105,16 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
             ?: pkg(runCatching { service.rootInActiveWindow }.getOrNull())?.takeUnless(::unusable)
             ?: all.mapNotNull { pkg(it) }.firstOrNull { !unusable(it) }
             ?: pkg(activeRoot)
-        val selected = if (foreground.isNullOrBlank()) {
-            all
-        } else {
-            all.filter { pkg(it) == foreground }
-        }.ifEmpty { all }
+        // 同包窗口 + 无包名的浮层子窗口（RPK 的底部悬浮购物车条常在这里）。
+        // 输入法窗口排除，避免把键盘节点混进页面快照。
+        val selected = windows
+            .filter { window ->
+                val p = pkg(window.root)
+                p == foreground ||
+                    (p == null && window.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD)
+            }
+            .mapNotNull { it.root }
+            .ifEmpty { all }
         selected.forEach { root -> runCatching { root.refresh() } }
         return selected.distinctBy { System.identityHashCode(it) }
     }
@@ -128,7 +136,17 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         A11yAction.TAP -> tap(intent)
         A11yAction.INPUT -> input(intent)
         A11yAction.LAUNCH -> launch(intent)
+        A11yAction.BACK -> back()
         else -> failure(A11yFailureReason.INVALID_INTENT)
+    }
+
+    /** 流程内返回：仅由 ensure_home 在子页面（搜索/店铺）调用，不带目标与文本。 */
+    private fun back(): A11yOutcome {
+        val service = MinisAccessibilityService.getInstance()
+            ?: return failure(A11yFailureReason.UNAVAILABLE)
+        val ok = runCatching { service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }
+            .getOrDefault(false)
+        return if (ok) A11yOutcome(A11yStatus.OK) else failure(A11yFailureReason.DRIVER_ERROR)
     }
 
     /** 语义输入：按文本/描述重新定位唯一节点，再用 ACTION_SET_TEXT 写入。 */
@@ -348,10 +366,15 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
             }
         }
         val narrowed = narrow(found)
+        // 华为快应用中心：同一应用名会同时出现在应用卡片（app_name）和底部
+        // 搜索建议列表里。卡片是真正的入口，优先选 app_name 节点，避免
+        // 「美团外卖」两个匹配被判歧义而永远点不进去。
+        val preferred = narrowed.filter { it.viewIdResourceName?.endsWith(":id/app_name") == true }
+        val chosen = preferred.ifEmpty { narrowed }
         return when {
-            narrowed.isEmpty() -> Match.None
-            narrowed.size == 1 -> Match.Unique(narrowed.single())
-            else -> Match.Many(narrowed.size)
+            chosen.isEmpty() -> Match.None
+            chosen.size == 1 -> Match.Unique(chosen.single())
+            else -> Match.Many(chosen.size)
         }
     }
 
@@ -393,17 +416,31 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         override val sensitive: Boolean? = false
     }
 
-    private class NodeInfoHost(private val node: AccessibilityNodeInfo) : HostA11yNode {
+    /**
+     * @param inheritedBounds 最近的、有面积的祖先边界。RPK WebView 的虚拟文本
+     *   节点经常上报 `[0,0][0,0]`（`xpos` 也是 0），如果直接按“零面积不可见”
+     *   过滤，整页内容会被丢掉，只剩窗口壳；这里用祖先边界兜底，既能参与文本
+     *   匹配/等待，也能用祖先区域做手势点击。
+     */
+    private class NodeInfoHost(
+        private val node: AccessibilityNodeInfo,
+        private val inheritedBounds: String? = null,
+    ) : HostA11yNode {
         override val text: String = node.text?.toString().orEmpty()
         override val description: String = node.contentDescription?.toString().orEmpty()
         override val resourceId: String = node.viewIdResourceName.orEmpty()
-        override val bounds: String = Rect().also { node.getBoundsInScreen(it) }
-            .let { "${it.left},${it.top},${it.right},${it.bottom}" }
+        override val bounds: String = Rect().also { node.getBoundsInScreen(it) }.let { rect ->
+            if (rect.width() > 0 && rect.height() > 0) {
+                "${rect.left},${rect.top},${rect.right},${rect.bottom}"
+            } else {
+                inheritedBounds ?: "0,0,0,0"
+            }
+        }
         override val clickable: Boolean = node.isClickable
         override val sensitive: Boolean? = if (node.isPassword) true else false
         override val children: List<HostA11yNode>
             get() = (0 until node.childCount).mapNotNull { index ->
-                node.getChild(index)?.let(::NodeInfoHost)
+                node.getChild(index)?.let { NodeInfoHost(it, bounds) }
             }
     }
 

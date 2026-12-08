@@ -248,6 +248,14 @@ class DebugRPCHandler(private val context: Context) {
                 }
                 handleA11yFlowExec(params)
             }
+            // 诊断：导出 a11y 流程实际使用的 A11ySnapshot（窗口列表 + 节点），
+            // 用于区分“窗口没拿到”还是“mapper 过滤掉了”。
+            "debug.a11yflow.snapshot" -> {
+                if (!BuildConfig.DEV_TOOLS) {
+                    throw RPCException(-32601, "Method not found: $method. Call 'rpc.discover' to list available methods.")
+                }
+                handleA11yFlowSnapshot(params)
+            }
             // [T-android-settings-direct-write] Verified system-settings write/read
             // through SystemSettingsBridge (Shizuku first, direct WRITE_SECURE_SETTINGS
             // fallback). Lets harnesses prove the fallback works with Shizuku stopped.
@@ -1377,6 +1385,36 @@ class DebugRPCHandler(private val context: Context) {
             put("output", result.output)
             put("argv", JSONArray(argvTail))
         }
+    }
+
+    /**
+     * 诊断 RPC：把 a11y 流程实际看到的快照原样导出（窗口列表 + 前 N 个节点）。
+     * 真机验收时用来判断 RPK 页面内容卡在 `service.windows` 还是 mapper 过滤。
+     */
+    private fun handleA11yFlowSnapshot(params: JSONObject): JSONObject {
+        val limit = params.optInt("limit", 80).coerceIn(1, 500)
+        val service = com.openminis.app.accessibility.MinisAccessibilityService.getInstance()
+        val windows = JSONArray()
+        service?.windowInfos()?.forEach { windows.put(JSONObject(it)) }
+        val snapshot = com.openminis.app.a11yflow.MinisA11yDriver(context).snapshot()
+        val nodes = JSONArray()
+        snapshot.nodes.take(limit).forEach { node ->
+            nodes.put(
+                JSONObject()
+                    .put("id", node.id)
+                    .put("text", node.text)
+                    .put("description", node.description)
+                    .put("resourceId", node.resourceId)
+                    .put("bounds", node.bounds)
+                    .put("clickable", node.clickable),
+            )
+        }
+        return JSONObject()
+            .put("package", snapshot.packageName)
+            .put("window", snapshot.window)
+            .put("count", snapshot.nodes.size)
+            .put("windows", windows)
+            .put("nodes", nodes)
     }
 
     /**

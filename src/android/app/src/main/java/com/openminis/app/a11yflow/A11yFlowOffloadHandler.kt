@@ -21,6 +21,7 @@ import pocketagent.auth.Authorizer
 import pocketagent.auth.Grant
 import pocketagent.auth.GrantSet
 import pocketagent.auth.PrivacyFilter
+import pocketagent.auth.PaymentLimits
 import pocketagent.auth.RedlineList
 import pocketagent.cli.A11yFlowAuthorizer
 import pocketagent.core.contract.A11yFlowPlan
@@ -67,13 +68,21 @@ class A11yFlowOffloadHandler(
      */
     private val surfaceLoader: () -> String? = { null },
     /** 治理判定；默认 [A11yFlowGovernance.evaluate]（未签/未登记一律拒绝）。 */
-    private val governance: (String, String, String, String?) -> A11yFlowGovernance.Verdict =
-        A11yFlowGovernance::evaluate,
+    private val governance: (String, String, String, String?, pocketagent.core.contract.WritePolicy) -> A11yFlowGovernance.Verdict =
+        { contractJson, contractId, capability, surfaceText, policy ->
+            A11yFlowGovernance.evaluate(contractJson, contractId, capability, surfaceText, policy)
+        },
     /**
      * 写能力开关（G1 的宿主前置闸）。默认关闭、白名单为空；判断发生在治理门
      * 之前、任何页面动作之前。默认从 App 私有目录读取，测试可注入。
      */
     private val writeSwitchLoader: () -> WriteSwitch = { WriteSwitch.DENY_ALL },
+    /**
+     * 支付渠道免密单笔限额（分）。null 表示本次动作不经过免密支付（例如
+     * checkout_to_confirm 只到确认页）。宿主暂未接入真实渠道读取，保留 seam；
+     * 真正支付的渠道约束仍由 [pocketagent.auth.PaymentGate] 四条件判定。
+     */
+    private val channelLimitCents: () -> Long? = { null },
 ) : NativeOffloadHandler {
 
     constructor(context: Context) : this(
@@ -130,12 +139,14 @@ class A11yFlowOffloadHandler(
         // 放在治理门之前、任何页面动作之前；拒绝时写 DECISION 审计并零执行。
         // 放行后仍未登记执行面的能力依旧由下一道治理门报 E_CAPABILITY_UNREGISTERED。
         val actionType = capSpec.action.name.lowercase()
-        if (!writeSwitchLoader().allows(actionType, args.capability)) {
+        val writeSwitch = writeSwitchLoader()
+        if (!writeSwitch.allows(actionType, args.capability)) {
             return switchFailure(args.capability, capSpec, actionType, request.sessionId)
         }
         // 治理门（B 阶段收紧）：未签署 / 非 deliverable / 未登记执行面一律拒绝，
         // 判断在 pin、契约校验之后，任何页面动作之前；拒绝原因按维度可区分。
-        val verdict = governance(text, args.contract, args.capability, surfaceLoader())
+        // 治理门读到的是同一个写开关：未放行的写条目视为未登记，只读条目不受影响。
+        val verdict = governance(text, args.contract, args.capability, surfaceLoader(), writeSwitch.toPolicy())
         if (!verdict.allowed) {
             return governanceFailure(verdict, request.sessionId, sha)
         }
@@ -274,12 +285,30 @@ class A11yFlowOffloadHandler(
         if (!declaredParams.containsAll(params.keys)) {
             return failure("E_FLOW_PARAM_INVALID", "unknown params", exit = 3)
         }
+        var effectiveMaxCents: Long? = null
         if (args.capability == "checkout_to_confirm") {
             val maxYuan = params["max_amount"]?.toDoubleOrNull()
                 ?: return failure("E_FLOW_PARAM_INVALID", "max_amount must be numeric", exit = 3)
-            if (maxYuan <= 0 || maxYuan > MAX_SINGLE_YUAN) {
-                return failure("E_FLOW_AMOUNT_EXCEEDED", "max_amount must be 0 < x <= 50", exit = 4)
+            val requestedCents = (maxYuan * 100).roundToInt().toLong()
+            if (requestedCents <= 0L) {
+                return failure("E_FLOW_AMOUNT_EXCEEDED", "max_amount must be > 0", exit = 4)
             }
+            // 宿主侧真正生效的上限 = min(任务选择, 契约声明, 渠道免密限额)。
+            // checkout_to_confirm 只结算到确认页、不触发免密支付，渠道限额未知
+            // （null）不参与取小；真正支付的渠道约束由 PaymentGate 四条件把关。
+            val cap = PaymentLimits.effectiveMaxCents(
+                requestedCents = requestedCents,
+                contractMaxCents = CONTRACT_MAX_CENTS,
+                channelLimitCents = channelLimitCents(),
+            )
+            if (cap <= 0L) {
+                return failure("E_FLOW_AMOUNT_EXCEEDED", "no effective max_amount", exit = 4)
+            }
+            effectiveMaxCents = cap
+            // A11yFlowRunner 的 extract_checkout_amount 按 max_amount 参数校验
+            // 确认页实付金额，必须写回“取小后”的值，否则任务选择 ¥100 会越过
+            // 契约的 ¥50。
+            params["max_amount"] = formatYuan(cap)
         }
         val engine = root["engines"]?.jsonObject?.get(spec.engineKey)?.jsonObject
             ?: return failure("E_FLOW_CONTRACT_INVALID", "engine ${spec.engineKey} missing", exit = 3)
@@ -288,14 +317,7 @@ class A11yFlowOffloadHandler(
             is A11yFlowPlanParseResult.Failed ->
                 return failure("E_FLOW_CONTRACT_INVALID", "a11y flow parse failed: ${parsed.code}", exit = 3)
         }
-        val requestedMaxCents = params["max_amount"]
-            ?.toDoubleOrNull()
-            ?.let { (it * 100).roundToInt().toLong() }
-        val grantMax = when {
-            spec.maxAmountCents <= 0L -> 0L
-            requestedMaxCents == null || requestedMaxCents <= 0L -> spec.maxAmountCents
-            else -> minOf(requestedMaxCents, spec.maxAmountCents)
-        }
+        val grantMax = effectiveMaxCents ?: spec.maxAmountCents
         val grant = Grant(
             contracts = setOf(CONTRACT_ID),
             actions = setOf(spec.action),
@@ -365,7 +387,9 @@ class A11yFlowOffloadHandler(
                         failureJson("E_FLOW_AMOUNT_UNREADABLE", "checkout amount is unreadable", null))
                 amountCents = amount
                 data.put("product", params["product_title"])
-                data.put("amount_cents", amount).put("confirm_page", true)
+                data.put("amount_cents", amount)
+                    .put("confirm_page", true)
+                    .put("effective_max_cents", effectiveMaxCents ?: 0L)
             }
         }
         data.put("evidence", JSONObject().put("snapshot_sha256", snapshotDigest(snapshot)))
@@ -670,6 +694,11 @@ class A11yFlowOffloadHandler(
         MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it) }
 
+    /** 分 → 元的参数文本；整元不带小数点，避免下游解析差异。 */
+    private fun formatYuan(cents: Long): String =
+        if (cents % 100L == 0L) (cents / 100L).toString()
+        else String.format(java.util.Locale.US, "%.2f", cents / 100.0)
+
     private data class RunArgs(
         val contract: String,
         val capability: String,
@@ -723,9 +752,12 @@ class A11yFlowOffloadHandler(
         const val LEDGER_RELATIVE_PATH = "pocket-agent/audit/ledger.jsonl"
         private const val GRANT_TTL_MS = 5 * 60 * 1000L
 
-        /** 契约 `checkout_to_confirm.max_amount` 的上限（元）；契约声明 ≤50。 */
-        private const val MAX_SINGLE_YUAN = 50.0
-        private const val MAX_SINGLE_CENTS = 5000L
+        /**
+         * 契约 `checkout_to_confirm.max_amount` 声明的单笔上限（分）：契约描述为
+         * “≤50”。它是三层上限的一层，**不是**唯一上限——真正生效值由
+         * [PaymentLimits.effectiveMaxCents] 对任务选择 / 契约 / 渠道取最小。
+         */
+        private const val CONTRACT_MAX_CENTS = 5_000L
         private const val DAILY_LIMIT_CENTS = 10_000L
 
         /** 订单能力 → 契约引擎/动作/级别/必填参数；参数上限由 handler 校验。 */
@@ -737,7 +769,7 @@ class A11yFlowOffloadHandler(
             ),
             "checkout_to_confirm" to CapSpec(
                 "a11y_checkout_confirm", ActionType.FILL, AuthLevel.L2,
-                setOf("keyword", "product_title", "max_amount"), maxAmountCents = MAX_SINGLE_CENTS,
+                setOf("keyword", "product_title", "max_amount"), maxAmountCents = CONTRACT_MAX_CENTS,
             ),
         )
 

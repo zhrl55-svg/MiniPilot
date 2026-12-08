@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONObject
 import pocketagent.core.contract.ExecutionSurfaceEntry
 import pocketagent.core.contract.ExecutionSurfaceRegistry
+import pocketagent.core.contract.WritePolicy
 
 /**
  * a11y flow 的治理门（B 阶段收紧）。
@@ -52,16 +53,18 @@ object A11yFlowGovernance {
      * @param capability 请求的能力名
      * @param surfaceText `contracts/.execution-surface.json` 的文本；null 视为
      *   执行面不可读 → 失败关闭
+     * @param writePolicy 当前宿主的写开关；未放行的写条目视为未登记（只读条目不受影响）
      */
     fun evaluate(
         contractJson: String,
         contractId: String,
         capability: String,
         surfaceText: String?,
+        writePolicy: WritePolicy = WritePolicy.DENY_ALL,
     ): Verdict {
         val root = runCatching { Json.parseToJsonElement(contractJson).jsonObject }.getOrNull()
             ?: return Verdict(false, E_CONTRACT_INVALID, "契约不是合法 JSON", null)
-        return evaluate(root, contractId, capability, surfaceText)
+        return evaluate(root, contractId, capability, surfaceText, writePolicy)
     }
 
     fun evaluate(
@@ -69,6 +72,7 @@ object A11yFlowGovernance {
         contractId: String,
         capability: String,
         surfaceText: String?,
+        writePolicy: WritePolicy = WritePolicy.DENY_ALL,
     ): Verdict {
         val reasons = mutableListOf<String>()
 
@@ -105,7 +109,7 @@ object A11yFlowGovernance {
             )
         }
 
-        val surface = surfaceText?.let { runCatching { parseSurface(it) }.getOrNull() }
+        val surface = surfaceText?.let { runCatching { parseSurface(it, writePolicy) }.getOrNull() }
         val surfaceProblem: String = when {
             surfaceText == null -> "执行面资产不可读"
             surface == null -> "执行面解析失败（失败关闭）"
@@ -117,7 +121,8 @@ object A11yFlowGovernance {
         if (surface == null) {
             reasons += surfaceProblem
         } else {
-            val registry = runCatching { ExecutionSurfaceRegistry(initialEntries = surface) }.getOrNull()
+            val registry = runCatching { ExecutionSurfaceRegistry(initialEntries = surface, writePolicy = writePolicy) }
+                .getOrNull()
             if (registry == null) {
                 reasons += "执行面包含非法条目（失败关闭）"
             } else {
@@ -210,11 +215,18 @@ object A11yFlowGovernance {
      * 用公开的 [ExecutionSurfaceEntry] 构造器解析执行面（Android 资产不是 File，
      * `ExecutionSurfaceRegistry.load(File)` 不可用）。任何条目非法即抛异常，
      * 由调用方按失败关闭处理。
+     *
+     * 写开关未放行的写条目在这里被丢弃（等同于未登记）：注册表构造器会对被
+     * 拒绝的写条目抛 `E_SURFACE_WRITE_DISABLED`，若不丢弃，一条写条目就会让
+     * 整张执行面（包括只读条目）失败关闭。
      */
-    private fun parseSurface(text: String): List<ExecutionSurfaceEntry> {
+    private fun parseSurface(
+        text: String,
+        writePolicy: WritePolicy,
+    ): List<ExecutionSurfaceEntry> {
         val root = Json.parseToJsonElement(text).jsonObject
         val rows = root["entries"]?.jsonArray ?: JsonArray(emptyList())
-        return rows.map { element ->
+        val entries = rows.map { element ->
             val obj = element as? JsonObject
                 ?: throw IllegalArgumentException("execution-surface entry is not an object")
             ExecutionSurfaceEntry(
@@ -231,6 +243,7 @@ object A11yFlowGovernance {
                 contractHash = obj.string("contract_hash"),
             )
         }
+        return ExecutionSurfaceRegistry.admissibleEntries(entries, writePolicy)
     }
 
     private fun JsonObject.string(key: String): String? =
