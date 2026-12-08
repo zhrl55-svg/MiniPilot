@@ -68,9 +68,13 @@ class A11yFlowOffloadHandlerTest {
      * 订单食谱用的页面状态机：按点击目标推进 home → results → store → checkout。
      * 每次 TAP_POINT 视为加购 1 件 ¥3.64，供增量校验读取。
      */
-    private class FlowDriver(private val checkoutAmount: String = "40.00") : A11yDriver {
+    private class FlowDriver(
+        private val checkoutAmount: String = "40.00",
+        start: String = "home",
+    ) : A11yDriver {
         var acts = 0
-        private var screen = "home"
+        val intents = mutableListOf<A11yIntent>()
+        private var screen = start
         private var cartCents = 0
 
         private fun node(id: String, text: String, top: Int, clickable: Boolean = false) = A11yNode(
@@ -130,6 +134,7 @@ class A11yFlowOffloadHandlerTest {
 
         override fun act(intent: A11yIntent, node: A11yNode?): A11yOutcome {
             acts++
+            intents.add(intent)
             when {
                 intent.action == A11yAction.LAUNCH -> screen = "home"
                 intent.action == A11yAction.TAP_POINT -> cartCents += 364
@@ -383,6 +388,92 @@ class A11yFlowOffloadHandlerTest {
         *extra,
         "--json",
     )
+
+    private fun primitiveArgs(op: String, vararg extra: String) = arrayOf(
+        "primitive",
+        "--contract", A11yFlowOffloadHandler.CONTRACT_ID,
+        "--op", op,
+        *extra,
+        "--json",
+    )
+
+    @Test
+    fun `primitive observe is allowed while the write switch is closed`() {
+        val result = run(
+            handler(driver = FlowDriver(), writeSwitch = WriteSwitch.DENY_ALL),
+            *primitiveArgs("observe"),
+        )
+        assertEquals(result.output, 0, result.exitCode)
+        val data = JSONObject(result.output).getJSONObject("data")
+        assertEquals("home", data.getString("screen"))
+    }
+
+    @Test
+    fun `primitive add is denied by the write switch before any page action`() {
+        val driver = FlowDriver(start = "results")
+        val result = run(
+            handler(driver = driver, writeSwitch = WriteSwitch.DENY_ALL),
+            *primitiveArgs(
+                "add",
+                "--param", "product_ref=零食有鸣批发超市|可口可乐 500ml|364",
+                "--param", "quantity=1",
+            ),
+        )
+        assertEquals(4, result.exitCode)
+        assertEquals(
+            "E_CAPABILITY_WRITE_DISABLED",
+            JSONObject(result.output).getJSONObject("error").getString("code"),
+        )
+        assertEquals(0, driver.acts)
+    }
+
+    @Test
+    fun `primitive add returns page model and cart delta`() {
+        val driver = FlowDriver(start = "results")
+        val result = run(
+            handler(
+                driver = driver,
+                writeSwitch = WriteSwitch(enabled = true, allow = setOf("primitive:add")),
+            ),
+            *primitiveArgs(
+                "add",
+                "--param", "product_ref=零食有鸣批发超市|可口可乐 500ml|364",
+                "--param", "quantity=1",
+            ),
+        )
+        assertEquals(result.output, 0, result.exitCode)
+        val data = JSONObject(result.output).getJSONObject("data")
+        assertEquals(364, data.getJSONObject("added").getInt("delta_cents"))
+        assertEquals("store", data.getString("screen"))
+        assertTrue(driver.intents.any { it.flowPrimitiveAdd && it.action == A11yAction.TAP })
+    }
+
+    @Test
+    fun `primitive checkout reports confirm page and never submits`() {
+        val driver = FlowDriver(start = "store")
+        val result = run(
+            handler(
+                driver = driver,
+                writeSwitch = WriteSwitch(enabled = true, allow = setOf("primitive:checkout")),
+            ),
+            *primitiveArgs("checkout", "--param", "max_amount=50"),
+        )
+        assertEquals(result.output, 0, result.exitCode)
+        val data = JSONObject(result.output).getJSONObject("data")
+        assertTrue(data.getBoolean("confirm_page"))
+        assertEquals(4000, data.getInt("amount_cents"))
+        assertFalse(driver.intents.any { it.target?.text == "提交订单" })
+    }
+
+    @Test
+    fun `unknown primitive op is rejected`() {
+        val result = run(handler(), *primitiveArgs("submit"))
+        assertEquals(3, result.exitCode)
+        assertEquals(
+            "E_FLOW_PARAM_INVALID",
+            JSONObject(result.output).getJSONObject("error").getString("code"),
+        )
+    }
 
     @Test
     fun `write switch off rejects both write capabilities before governance and driver`() {

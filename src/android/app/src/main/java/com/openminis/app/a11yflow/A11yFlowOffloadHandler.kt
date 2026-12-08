@@ -29,14 +29,23 @@ import pocketagent.core.contract.A11yFlowPlanParser
 import pocketagent.core.contract.A11yFlowPlanParseResult
 import pocketagent.core.contract.A11yFlowPolicy
 import pocketagent.core.contract.A11yFlowStep
+import pocketagent.core.contract.A11yPrimitiveOp
+import pocketagent.core.contract.A11yPrimitiveSpec
+import pocketagent.core.contract.A11yPrimitivesParseResult
+import pocketagent.core.contract.A11yPrimitivesParser
 import pocketagent.core.contract.ContractValidator
 import pocketagent.engines.a11y.A11yDriver
 import pocketagent.engines.a11y.A11yFlowResult
 import pocketagent.engines.a11y.A11yFlowRunner
 import pocketagent.engines.a11y.A11ySnapshot
+import pocketagent.engines.a11y.AddedProduct
 import pocketagent.engines.a11y.ExtractionResult
 import pocketagent.engines.a11y.FlowStepEvent
 import pocketagent.engines.a11y.OrderPageParser
+import pocketagent.engines.a11y.PageModel
+import pocketagent.engines.a11y.PrimitiveResult
+import pocketagent.engines.a11y.PrimitiveRunner
+import pocketagent.engines.a11y.ProductRef
 import pocketagent.engines.a11y.QuickAppPageExtractor
 import pocketagent.engines.a11y.ScopeGuard
 import java.io.File
@@ -107,11 +116,14 @@ class A11yFlowOffloadHandler(
     )
 
     override fun handle(request: NativeOffloadRequest): NativeOffloadResult {
-        val args = RunArgs.parse(request.argv.drop(1))
-            ?: return usage()
         if (!gate(request)) {
             return failure("E_FLOW_PERMISSION_DENIED", "a11y_flow_cli is not allowed", exit = 77)
         }
+        if (request.argv.drop(1).firstOrNull() == "primitive") {
+            return handlePrimitive(request)
+        }
+        val args = RunArgs.parse(request.argv.drop(1))
+            ?: return usage()
         if (args.contract != CONTRACT_ID) {
             return failure("E_FLOW_CONTRACT_MISMATCH", "contract is not pinned", exit = 3)
         }
@@ -418,6 +430,238 @@ class A11yFlowOffloadHandler(
         return NativeOffloadResult(0, transcript)
     }
 
+    /** 0.4.0 原语入口：一次调用一个语义动作；observe 只读，其余逐动作授权。 */
+    private fun handlePrimitive(request: NativeOffloadRequest): NativeOffloadResult {
+        val args = PrimitiveArgs.parse(request.argv.drop(1)) ?: return usage()
+        if (args.contract != CONTRACT_ID) {
+            return failure("E_FLOW_CONTRACT_MISMATCH", "contract is not pinned", exit = 3)
+        }
+        val raw = runCatching { contractLoader() }.getOrElse {
+            return failure("E_FLOW_CONTRACT_INVALID", "contract asset is missing", exit = 3)
+        }
+        val sha = sha256(raw)
+        if (!sha.equals(CONTRACT_SHA256, ignoreCase = true)) {
+            return failure("E_FLOW_CONTRACT_MISMATCH", "contract hash is not pinned", exit = 3)
+        }
+        val text = raw.toString(Charsets.UTF_8)
+        val root = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrElse {
+            return failure("E_FLOW_CONTRACT_INVALID", "contract is not valid json", exit = 3)
+        }
+        val version = root["version"]?.jsonPrimitive?.content.orEmpty()
+        val engine = root["engines"]?.jsonObject?.get("a11y")?.jsonObject
+            ?: return failure("E_FLOW_CONTRACT_INVALID", "contract has no a11y engine", exit = 3)
+        if (!ContractValidator.validate(text).ok) {
+            return failure("E_FLOW_CONTRACT_INVALID", "contract validation failed", exit = 3)
+        }
+        val op = A11yPrimitiveOp.fromWire(args.op)
+            ?: return failure("E_FLOW_PARAM_INVALID", "unknown primitive op", exit = 3)
+        val primitives = when (val parsed = A11yPrimitivesParser.parse(engine)) {
+            is A11yPrimitivesParseResult.Ok -> parsed.spec
+            is A11yPrimitivesParseResult.Failed ->
+                return failure("E_FLOW_CONTRACT_INVALID", "primitives parse failed", exit = 3)
+        }
+        val spec = primitives.spec(op)
+            ?: return failure("E_FLOW_CONTRACT_INVALID", "primitive is not declared", exit = 3)
+        val params = args.params.toMutableMap()
+        val allowedParams = when (op) {
+            A11yPrimitiveOp.SEARCH -> setOf("keyword")
+            A11yPrimitiveOp.SCROLL -> setOf("direction")
+            A11yPrimitiveOp.ADD -> setOf("product_ref", "quantity")
+            A11yPrimitiveOp.CHECKOUT -> setOf("max_amount")
+            else -> emptySet()
+        }
+        if (!allowedParams.containsAll(params.keys)) {
+            return failure("E_FLOW_PARAM_INVALID", "unknown params", exit = 3)
+        }
+        var effectiveMaxCents: Long? = null
+        when (op) {
+            A11yPrimitiveOp.SEARCH -> {
+                val keyword = params["keyword"].orEmpty()
+                if (keyword.isBlank() || keyword.length > 32) {
+                    return failure("E_FLOW_PARAM_INVALID", "keyword is invalid", exit = 3)
+                }
+            }
+            A11yPrimitiveOp.SCROLL -> {
+                if (params["direction"] !in setOf("down", "up")) {
+                    return failure("E_FLOW_PARAM_INVALID", "direction must be down or up", exit = 3)
+                }
+            }
+            A11yPrimitiveOp.ADD -> {
+                if (ProductRef.parse(params["product_ref"].orEmpty()) == null) {
+                    return failure("E_FLOW_PARAM_INVALID", "product_ref is invalid", exit = 3)
+                }
+                val quantity = params["quantity"]?.toIntOrNull() ?: 1
+                if (quantity !in 1..20) {
+                    return failure("E_FLOW_PARAM_INVALID", "quantity must be 1..20", exit = 3)
+                }
+                params["quantity"] = quantity.toString()
+            }
+            A11yPrimitiveOp.CHECKOUT -> {
+                val maxYuan = params["max_amount"]?.toDoubleOrNull()
+                    ?: return failure("E_FLOW_PARAM_INVALID", "max_amount must be numeric", exit = 3)
+                val requested = (maxYuan * 100).roundToInt().toLong()
+                if (requested <= 0L) {
+                    return failure("E_FLOW_AMOUNT_EXCEEDED", "max_amount must be > 0", exit = 4)
+                }
+                val cap = PaymentLimits.effectiveMaxCents(
+                    requestedCents = requested,
+                    contractMaxCents = CONTRACT_MAX_CENTS,
+                    channelLimitCents = channelLimitCents(),
+                )
+                if (cap <= 0L) {
+                    return failure("E_FLOW_AMOUNT_EXCEEDED", "no effective max_amount", exit = 4)
+                }
+                effectiveMaxCents = cap
+                params["max_amount"] = formatYuan(cap)
+            }
+            else -> Unit
+        }
+        val action = if (spec.actionType == "read") ActionType.READ else ActionType.FILL
+        val level = if (spec.authLevel == "L0") AuthLevel.L0 else AuthLevel.L2
+        val capability = "primitive:${op.wireName}"
+        val capSpec = CapSpec(
+            engineKey = "a11y",
+            action = action,
+            level = level,
+            requiredParams = emptySet(),
+            maxAmountCents = effectiveMaxCents ?: 0L,
+        )
+        val writeSwitch = writeSwitchLoader()
+        if (op != A11yPrimitiveOp.OBSERVE &&
+            !writeSwitch.allows(spec.actionType, capability)
+        ) {
+            return switchFailure(capability, capSpec, spec.actionType, request.sessionId)
+        }
+        val verdict = governance(text, args.contract, capability, surfaceLoader(), writeSwitch.toPolicy())
+        if (!verdict.allowed) return governanceFailure(verdict, request.sessionId, sha)
+
+        val runId = "a11y-" + UUID.randomUUID().toString().take(8)
+        val grant = Grant(
+            contracts = setOf(CONTRACT_ID),
+            actions = setOf(action),
+            maxAmount = effectiveMaxCents ?: 0L,
+            remainingCount = 1,
+            expiresAtEpochMs = clock() + GRANT_TTL_MS,
+            scope = "task:$runId",
+        )
+        val authorizer = A11yFlowAuthorizer(
+            contractId = CONTRACT_ID,
+            capability = capability,
+            policy = ORDER_POLICY,
+            grants = GrantSet(listOf(grant)),
+            taskId = runId,
+            contractVersion = version,
+            actionType = action,
+            requiredLevel = level,
+            acceptConfirmation = true,
+            params = params,
+            nowEpochMs = clock,
+            authorizer = decision,
+        )
+        if (!authorizer.authorizeCapability()) {
+            return orderTrace(runId, capability, capSpec, "E_FLOW_UNAUTHORIZED", 4,
+                emptyList(), request.sessionId,
+                failureJson("E_FLOW_UNAUTHORIZED", "capability authorization was denied", null))
+        }
+        val runner = PrimitiveRunner(
+            driver = driver,
+            scopeGuard = ScopeGuard(setOf(PACKAGE_NAME)),
+            authorize = { primitiveOp, intent, bound ->
+                authorizer.authorizePrimitive(primitiveOp, spec, intent, bound)
+            },
+        )
+        val primitive = runner.run(PACKAGE_NAME, op, params)
+        val output: String
+        val exit: Int
+        when (primitive) {
+            is PrimitiveResult.Ok -> {
+                val modelJson = pageModelJson(primitive.model)
+                val data = JSONObject()
+                    .put("run_id", runId)
+                    .put("contract_id", CONTRACT_ID)
+                    .put("contract_sha256", sha)
+                    .put("op", op.wireName)
+                    .put("model", modelJson)
+                modelJson.keys().forEach { key -> data.put(key, modelJson.get(key)) }
+                primitive.added?.let { data.put("added", addedJson(it)) }
+                primitive.amountCents?.let { data.put("amount_cents", it) }
+                data.put("confirm_page", primitive.confirmPage)
+                output = JSONObject().put("ok", true).put("data", data).toString()
+                exit = 0
+            }
+            is PrimitiveResult.Failed -> {
+                val error = JSONObject().put("code", primitive.code).put("message", primitive.message)
+                primitive.model?.let {
+                    error.put("data", JSONObject().put("model", pageModelJson(it)))
+                }
+                output = JSONObject().put("ok", false).put("error", error).toString()
+                exit = 4
+            }
+        }
+        val trace = if (primitive is PrimitiveResult.Ok) {
+            "OK ${op.wireName}" + (primitive.amountCents?.let { " amount=$it" } ?: "")
+        } else {
+            (primitive as PrimitiveResult.Failed).code
+        }
+        val audited = orderTrace(runId, capability, capSpec, trace, exit, emptyList(),
+            request.sessionId, output)
+        if (audited.exitCode != 0) return audited
+        if (exit == 0) {
+            runCatching { evidenceWriter(runId, output) }.getOrElse {
+                return NativeOffloadResult(
+                    5,
+                    failureJson("E_FLOW_EVIDENCE_WRITE_FAILED", "evidence could not be written", null),
+                )
+            }
+        }
+        return NativeOffloadResult(exit, output)
+    }
+
+    private fun pageModelJson(model: PageModel): JSONObject {
+        val candidates = JSONArray()
+        model.candidates.forEach { candidate ->
+            candidates.put(
+                JSONObject()
+                    .put("ref", candidate.ref.wire())
+                    .put("title", candidate.title)
+                    .put("unit_price_cents", candidate.unitPriceCents)
+                    .put("store_name", candidate.storeName)
+                    .put("on_screen", candidate.onScreen)
+                    .put("free_delivery", candidate.freeDelivery ?: JSONObject.NULL)
+                    .put("delivery_fee_cents", candidate.deliveryFeeCents ?: JSONObject.NULL)
+                    .put("min_order_cents", candidate.minOrderCents ?: JSONObject.NULL),
+            )
+        }
+        val data = JSONObject()
+            .put("screen", model.screen)
+            .put("sensitive", model.sensitive)
+            .put("candidates", candidates)
+        model.cart?.let {
+            data.put(
+                "cart",
+                JSONObject()
+                    .put("total_cents", it.totalCents)
+                    .put("min_order_gap_cents", it.minOrderGapCents ?: JSONObject.NULL),
+            )
+        }
+        model.checkout?.let {
+            data.put(
+                "checkout",
+                JSONObject()
+                    .put("amount_cents", it.amountCents ?: JSONObject.NULL)
+                    .put("sensitive", it.sensitive),
+            )
+        }
+        return data
+    }
+
+    private fun addedJson(added: AddedProduct): JSONObject = JSONObject()
+        .put("ref", added.ref.wire())
+        .put("quantity", added.quantity)
+        .put("cart_before_cents", added.cartBeforeCents)
+        .put("cart_after_cents", added.cartAfterCents)
+        .put("delta_cents", added.deltaCents)
+
     /** 写开关拒绝：写一条 DECISION 审计并返回，零页面动作。 */
     private fun switchFailure(
         capability: String,
@@ -709,7 +953,11 @@ class A11yFlowOffloadHandler(
         NativeOffloadResult(exit, failureJson(code, message, null))
 
     private fun usage(): NativeOffloadResult =
-        NativeOffloadResult(2, "usage: android-a11y-flow-cli run --contract <id> --capability browse_offers --json\n")
+        NativeOffloadResult(
+            2,
+            "usage: android-a11y-flow-cli run --contract <id> --capability <name> [--param k=v] --json\n" +
+                "       android-a11y-flow-cli primitive --contract <id> --op <op> [--param k=v] --json\n",
+        )
 
     private fun A11yFlowPlan.withGestureFallbackForTrustedTap(): A11yFlowPlan = copy(
         steps = steps.map { step ->
@@ -755,6 +1003,39 @@ class A11yFlowOffloadHandler(
                 }
                 return if (contract.isNullOrBlank() || capability.isNullOrBlank()) null
                 else RunArgs(contract, capability, params)
+            }
+        }
+    }
+
+    private data class PrimitiveArgs(
+        val contract: String,
+        val op: String,
+        val params: Map<String, String>,
+    ) {
+        companion object {
+            fun parse(args: List<String>): PrimitiveArgs? {
+                if (args.firstOrNull() != "primitive") return null
+                var contract: String? = null
+                var op: String? = null
+                val params = linkedMapOf<String, String>()
+                var index = 1
+                while (index < args.size) {
+                    when (val key = args[index]) {
+                        "--contract" -> contract = args.getOrNull(++index)
+                        "--op" -> op = args.getOrNull(++index)
+                        "--param" -> {
+                            val pair = args.getOrNull(++index) ?: return null
+                            val sep = pair.indexOf('=')
+                            if (sep <= 0) return null
+                            params[pair.substring(0, sep)] = pair.substring(sep + 1)
+                        }
+                        "--json" -> Unit
+                        else -> return null
+                    }
+                    index++
+                }
+                return if (contract.isNullOrBlank() || op.isNullOrBlank()) null
+                else PrimitiveArgs(contract, op, params)
             }
         }
     }
