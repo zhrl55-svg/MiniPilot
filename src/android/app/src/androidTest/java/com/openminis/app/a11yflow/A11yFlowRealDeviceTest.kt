@@ -26,7 +26,9 @@ class A11yFlowRealDeviceTest {
         InstrumentationRegistry.getArguments().getString(name) ?: default
 
     private fun waitForService(): MinisAccessibilityService? {
-        repeat(300) {
+        // 华为真机上 instrumentation 强杀后重新绑定无障碍服务可能接近 30 秒，
+        // 30 秒上限会在服务刚连上时判超时（2026-12-08 实测）。留足 90 秒。
+        repeat(900) {
             MinisAccessibilityService.getInstance()?.let { return it }
             Thread.sleep(100)
         }
