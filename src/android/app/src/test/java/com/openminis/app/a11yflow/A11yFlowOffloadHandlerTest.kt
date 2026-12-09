@@ -24,6 +24,7 @@ import pocketagent.engines.a11y.BrowseResult
 import pocketagent.engines.a11y.ExtractionResult
 import pocketagent.engines.a11y.QuickAppOffer
 import java.io.File
+import java.security.MessageDigest
 
 class A11yFlowOffloadHandlerTest {
 
@@ -31,6 +32,15 @@ class A11yFlowOffloadHandlerTest {
         val root = System.getProperty("pocket.contracts.dir")
             ?: "D:/pocket-agent/contracts"
         File(root, "drafts/cn.meituan.waimai.quickapp.json").readBytes()
+    }
+
+    @Test
+    fun `contract source bytes match the pinned sha256`() {
+        val actual = MessageDigest.getInstance("SHA-256").run {
+            update(contractBytes)
+            digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        }
+        assertEquals(A11yFlowOffloadHandler.CONTRACT_SHA256, actual)
     }
 
     private val home = A11ySnapshot(

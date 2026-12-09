@@ -347,6 +347,17 @@ val requiredPocketContracts = listOf(
     ".execution-surface.json",
     "drafts/cn.meituan.waimai.quickapp.json",
 )
+val meituanContractRel = "drafts/cn.meituan.waimai.quickapp.json"
+val contractPinSource = layout.projectDirectory.file(
+    "src/main/java/com/openminis/app/a11yflow/A11yFlowOffloadHandler.kt",
+)
+
+// [2026-12-09] The runtime compares the raw asset bytes with this constant.
+// The task actions below read the pin from the Kotlin source instead of copying
+// the hex into Gradle: a second copy would drift and could hide exactly the bug
+// this check exists for. Keep the regex in sync with the declaration at
+// A11yFlowOffloadHandler.kt:1077. The actions only use task inputs (not project
+// or script objects) so the configuration cache stays usable.
 
 // Do not let a missing source directory become NO-SOURCE again. This task runs
 // before the Sync below and fails the build with the path and the missing
@@ -357,6 +368,7 @@ val verifyPocketContractsSource by tasks.registering {
     // Declaring the required files as inputs lets Gradle reject a missing
     // source before the Copy/Sync gets a chance to turn into NO-SOURCE.
     inputs.files(requiredPocketContracts.map { pocketContractsDir.resolve(it) })
+    inputs.file(contractPinSource)
     doLast {
         val missing = inputs.files.files.filterNot { it.isFile }
         if (missing.isNotEmpty()) {
@@ -367,6 +379,42 @@ val verifyPocketContractsSource by tasks.registering {
                     "or -PpocketAgentDir=/path/to/pocket-agent."
             )
         }
+        // [2026-12-09] A checkout is not enough: a worktree under eol=lf once
+        // staged 13514B/5b967c6a instead of the pinned 14007B/f5226822 and the
+        // APK was still reported as green. Fail before packaging, and point at
+        // the real cause (checkout EOL) instead of letting the device discover it.
+        fun sha256Of(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    digest.update(buffer, 0, read)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        }
+        val inputFiles = inputs.files.files
+        val meituan = inputFiles.firstOrNull { it.name == "cn.meituan.waimai.quickapp.json" }
+            ?: throw org.gradle.api.GradleException("meituan contract is not a task input")
+        val pinFile = inputFiles.firstOrNull { it.name == "A11yFlowOffloadHandler.kt" }
+            ?: throw org.gradle.api.GradleException("contract pin source is not a task input")
+        val pinText = pinFile.readText(Charsets.UTF_8)
+        val expected = Regex("""const\s+val\s+CONTRACT_SHA256\s*=\s*"([0-9a-fA-F]{64})"""")
+            .find(pinText)?.groupValues?.get(1)?.lowercase()
+            ?: throw org.gradle.api.GradleException("CONTRACT_SHA256 is missing from $pinFile")
+        val actual = sha256Of(meituan)
+        if (!actual.equals(expected, ignoreCase = true)) {
+            throw org.gradle.api.GradleException(
+                "pocket contract bytes do not match A11yFlowOffloadHandler.CONTRACT_SHA256: " +
+                    "expected=$expected actual=$actual file=${meituan.absolutePath}. " +
+                    "This usually means the checkout used LF line endings; do not edit the pin " +
+                    "or the contract. Check pocket-agent/.gitattributes (this contract must be " +
+                    "checked out as CRLF) or pass -PpocketContractsDir=<canonical contracts dir>."
+            )
+        }
+        logger.lifecycle("pocket contract source sha256=$actual")
     }
 }
 val stagePocketContracts by tasks.registering(Sync::class) {
@@ -408,18 +456,58 @@ for (buildType in listOf("debug", "release", "perf")) {
     )
     val verifyApkContracts = tasks.register("verifyGithub${cap}ContractAssets") {
         group = "verification"
-        description = "Fails when the github$cap APK omits required pocket-agent contract assets."
+        description = "Fails when the github$cap APK omits required pocket-agent contract assets " +
+            "or ships bytes that differ from A11yFlowOffloadHandler.CONTRACT_SHA256."
         dependsOn("packageGithub$cap")
         inputs.file(apkFile)
+        inputs.file(contractPinSource)
+        inputs.file(layout.buildDirectory.file("generated/pocketAgentAssets/contracts/$meituanContractRel"))
         doLast {
-            val apk = inputs.files.singleFile
+            fun sha256Of(file: File): String {
+                val digest = MessageDigest.getInstance("SHA-256")
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        digest.update(buffer, 0, read)
+                    }
+                }
+                return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            }
+            val meituanEntry = "assets/contracts/drafts/cn.meituan.waimai.quickapp.json"
+            val inputFiles = inputs.files.files
+            val apk = inputFiles.firstOrNull { it.name == "app-github-$buildType.apk" }
+                ?: throw org.gradle.api.GradleException("APK is not a task input")
+            val pinFile = inputFiles.firstOrNull { it.name == "A11yFlowOffloadHandler.kt" }
+                ?: throw org.gradle.api.GradleException("contract pin source is not a task input")
+            val staged = inputFiles.firstOrNull { it.name == "cn.meituan.waimai.quickapp.json" }
+                ?: throw org.gradle.api.GradleException("staged contract is not a task input")
             val requiredEntries = listOf(
                 "assets/contracts/.execution-surface.json",
-                "assets/contracts/drafts/cn.meituan.waimai.quickapp.json",
+                meituanEntry,
             )
             if (!apk.isFile) {
                 throw org.gradle.api.GradleException("APK not found: $apk")
             }
+            val pinText = pinFile.readText(Charsets.UTF_8)
+            val expected = Regex("""const\s+val\s+CONTRACT_SHA256\s*=\s*"([0-9a-fA-F]{64})"""")
+                .find(pinText)?.groupValues?.get(1)?.lowercase()
+                ?: throw org.gradle.api.GradleException("CONTRACT_SHA256 is missing from $pinFile")
+            // The Sync output is the last layer before aapt. Check it too so a
+            // future copy/filter regression is attributed to staging, not to
+            // packaging or the device.
+            if (!staged.isFile) {
+                throw org.gradle.api.GradleException("staged contract not found: $staged")
+            }
+            val stagedSha = sha256Of(staged)
+            if (!stagedSha.equals(expected, ignoreCase = true)) {
+                throw org.gradle.api.GradleException(
+                    "staged contract sha256 differs from the pin: " +
+                        "expected=$expected actual=$stagedSha file=$staged"
+                )
+            }
+            logger.lifecycle("staged contract sha256=$stagedSha")
             ZipFile(apk).use { zip ->
                 val missing = requiredEntries.filter { name ->
                     zip.getEntry(name)?.let { !it.isDirectory } != true
@@ -443,6 +531,14 @@ for (buildType in listOf("debug", "release", "perf")) {
                         "%02x".format(it.toInt() and 0xff)
                     }
                     logger.lifecycle("contract asset $name sha256=$sha256")
+                    if (name == meituanEntry &&
+                        !sha256.equals(expected, ignoreCase = true)
+                    ) {
+                        throw org.gradle.api.GradleException(
+                            "APK contract sha256 differs from A11yFlowOffloadHandler.CONTRACT_SHA256: " +
+                                "expected=$expected actual=$sha256 entry=$name apk=$apk"
+                        )
+                    }
                 }
             }
         }
