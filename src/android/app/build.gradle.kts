@@ -1,4 +1,6 @@
+import java.security.MessageDigest
 import java.util.Properties
+import java.util.zip.ZipFile
 
 plugins {
     id("com.android.application")
@@ -329,10 +331,46 @@ tasks.named("preBuild") { dependsOn(copyBashismRules) }
 // audits. Single source of truth stays D:/pocket-agent/contracts (sibling of
 // this repo); unit tests read the source directory directly through the
 // pocket.contracts.dir system property instead of going through the APK.
+// A worktree normally passes -PpocketAgentDir so settings.gradle.kts can find
+// the composite build. Reuse that same directory for the contract source:
+// otherwise the historical ../../../pocket-agent/contracts default resolves
+// inside .claude/worktrees (where there is no pocket-agent) and Gradle turns
+// the Copy into a silent NO-SOURCE. The APK was then built successfully with
+// zero contracts in it.
+val pocketAgentDir = providers.gradleProperty("pocketAgentDir")
+    .map { rootProject.file(it) }
 val pocketContractsDir = providers.gradleProperty("pocketContractsDir")
-    .map { file(it) }
+    .map { rootProject.file(it) }
+    .orElse(pocketAgentDir.map { it.resolve("contracts") })
     .getOrElse(rootProject.file("../../../pocket-agent/contracts"))
-val stagePocketContracts by tasks.registering(Copy::class) {
+val requiredPocketContracts = listOf(
+    ".execution-surface.json",
+    "drafts/cn.meituan.waimai.quickapp.json",
+)
+
+// Do not let a missing source directory become NO-SOURCE again. This task runs
+// before the Sync below and fails the build with the path and the missing
+// files, so a green assemble always means the contract source was present.
+val verifyPocketContractsSource by tasks.registering {
+    group = "verification"
+    description = "Fails when the pocket-agent contract source or a required contract is missing."
+    // Declaring the required files as inputs lets Gradle reject a missing
+    // source before the Copy/Sync gets a chance to turn into NO-SOURCE.
+    inputs.files(requiredPocketContracts.map { pocketContractsDir.resolve(it) })
+    doLast {
+        val missing = inputs.files.files.filterNot { it.isFile }
+        if (missing.isNotEmpty()) {
+            throw org.gradle.api.GradleException(
+                "pocket contract source is incomplete: " +
+                    missing.joinToString(", ") { it.absolutePath } +
+                    ". Pass -PpocketContractsDir=/path/to/pocket-agent/contracts " +
+                    "or -PpocketAgentDir=/path/to/pocket-agent."
+            )
+        }
+    }
+}
+val stagePocketContracts by tasks.registering(Sync::class) {
+    dependsOn(verifyPocketContractsSource)
     from(pocketContractsDir) {
         // [2026-12-05 MiniPilot] The set of contracts shipped in the APK was
         // hard-coded to cn.12306, so a contract that got registered into the
@@ -350,6 +388,69 @@ android.sourceSets.getByName("main").assets.srcDir(
 )
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }
     .configureEach { dependsOn(stagePocketContracts) }
+// Keep the dependency explicit at the assemble level too, not only through
+// merge*Assets. This is the invariant the task requires: a successful
+// assembleGithub* implies the staged contracts are on its input path.
+tasks.matching {
+    it.name.startsWith("assembleGithub") &&
+        !it.name.endsWith("UnitTest") &&
+        !it.name.endsWith("AndroidTest")
+}.configureEach { dependsOn(stagePocketContracts) }
+
+// [2026-12-09 MiniPilot] A successful compile is not proof that the asset made
+// it through aapt. Check the actual APK after packaging; a missing or empty
+// contract fails the build. The hash is logged so the delivered APK can be
+// compared with the pinned contract in the task/incident report.
+for (buildType in listOf("debug", "release", "perf")) {
+    val cap = buildType.replaceFirstChar { it.uppercase() }
+    val apkFile = layout.buildDirectory.file(
+        "outputs/apk/github/$buildType/app-github-$buildType.apk"
+    )
+    val verifyApkContracts = tasks.register("verifyGithub${cap}ContractAssets") {
+        group = "verification"
+        description = "Fails when the github$cap APK omits required pocket-agent contract assets."
+        dependsOn("packageGithub$cap")
+        inputs.file(apkFile)
+        doLast {
+            val apk = inputs.files.singleFile
+            val requiredEntries = listOf(
+                "assets/contracts/.execution-surface.json",
+                "assets/contracts/drafts/cn.meituan.waimai.quickapp.json",
+            )
+            if (!apk.isFile) {
+                throw org.gradle.api.GradleException("APK not found: $apk")
+            }
+            ZipFile(apk).use { zip ->
+                val missing = requiredEntries.filter { name ->
+                    zip.getEntry(name)?.let { !it.isDirectory } != true
+                }
+                if (missing.isNotEmpty()) {
+                    throw org.gradle.api.GradleException(
+                        "APK $apk is missing contract assets: ${missing.joinToString(", ")}"
+                    )
+                }
+                for (name in requiredEntries) {
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    zip.getInputStream(zip.getEntry(name)).use { input ->
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            digest.update(buffer, 0, read)
+                        }
+                    }
+                    val sha256 = digest.digest().joinToString("") {
+                        "%02x".format(it.toInt() and 0xff)
+                    }
+                    logger.lifecycle("contract asset $name sha256=$sha256")
+                }
+            }
+        }
+    }
+    tasks.matching { it.name == "assembleGithub$cap" }.configureEach {
+        dependsOn(verifyApkContracts)
+    }
+}
 tasks.withType<Test>().configureEach {
     systemProperty("pocket.contracts.dir", pocketContractsDir.absolutePath)
 }
