@@ -47,6 +47,19 @@ class MinisA11yDriverTest {
     }
 
     @Test
+    fun `explicit ancestor tap wins over gesture fallback for center entry`() {
+        assertEquals(
+            MinisA11yDriverPolicy.TapRoute.ANCESTOR,
+            MinisA11yDriverPolicy.tapRoute(
+                nodeClickable = false,
+                ancestorClickable = true,
+                flowGestureFallback = true,
+                flowAncestorTap = true,
+            ),
+        )
+    }
+
+    @Test
     fun `explicit flow gesture wins over a clickable node`() {
         assertEquals(
             MinisA11yDriverPolicy.TapRoute.GESTURE,

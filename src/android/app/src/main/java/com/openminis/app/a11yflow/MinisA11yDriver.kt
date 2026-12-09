@@ -34,7 +34,10 @@ internal object MinisA11yDriverPolicy {
         ancestorClickable: Boolean,
         flowGestureFallback: Boolean,
         ancestorTooBroad: Boolean = false,
+        flowAncestorTap: Boolean = false,
     ): TapRoute = when {
+        // 快应用中心入口：文本节点不可点，可点击祖先是真正承载图标+文字的卡片。
+        flowAncestorTap && ancestorClickable -> TapRoute.ANCESTOR
         // 流程显式允许手势时优先坐标手势：部分 RPK 页面用无障碍 CLICK 打开后
         // 内容树不会挂载，按文本自身中心触摸才能正常进入。
         flowGestureFallback -> TapRoute.GESTURE
@@ -267,6 +270,7 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
             ancestorClickable = ancestor != null,
             flowGestureFallback = intent.flowGestureFallback,
             ancestorTooBroad = ancestorTooBroad,
+            flowAncestorTap = intent.flowAncestorTap,
         )
         return when (route) {
             MinisA11yDriverPolicy.TapRoute.CLICK ->
