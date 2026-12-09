@@ -283,7 +283,13 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
                 clickOrGesture(service, targetNode, intent.flowGestureFallback)
             MinisA11yDriverPolicy.TapRoute.ANCESTOR -> {
                 val clickable = ancestor ?: return failure(A11yFailureReason.NOT_CLICKABLE)
-                clickOrGesture(service, clickable, intent.flowGestureFallback)
+                // 快应用中心入口的 clickable 容器可能 ACTION_CLICK 返回 true
+                // 却不触发跳转；该入口显式要求祖先点击，直接用坐标手势点容器。
+                if (intent.flowAncestorTap) {
+                    tapCenter(service, clickable)
+                } else {
+                    clickOrGesture(service, clickable, intent.flowGestureFallback)
+                }
             }
             MinisA11yDriverPolicy.TapRoute.GESTURE -> tapCenter(service, targetNode)
             MinisA11yDriverPolicy.TapRoute.REJECT -> failure(A11yFailureReason.NOT_CLICKABLE)
