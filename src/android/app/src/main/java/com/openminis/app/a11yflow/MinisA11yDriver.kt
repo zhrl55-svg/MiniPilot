@@ -29,6 +29,10 @@ internal object MinisA11yDriverPolicy {
     fun launchActionAllowed(action: String?): Boolean =
         action != null && action in QuickAppLaunchActions.ALLOWED
 
+    /** 快照包名取第一个有包名的 root；悬浮窗可能排在主窗口前面且无包名。 */
+    fun foregroundPackage(candidates: List<String?>): String? =
+        candidates.firstOrNull { !it.isNullOrBlank() }
+
     fun tapRoute(
         nodeClickable: Boolean,
         ancestorClickable: Boolean,
@@ -135,7 +139,9 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
             ?: error("accessibility service is not running")
         val roots = foregroundRoots(service)
         if (roots.isEmpty()) error("accessibility root window is unavailable")
-        val foreground = roots.first().packageName?.toString()
+        val foreground = MinisA11yDriverPolicy.foregroundPackage(
+            roots.map { it.packageName?.toString() },
+        )
         return A11yFlowTreeMapper.map(
             root = CompositeHostNode(roots.map(::NodeInfoHost)),
             foregroundPackage = foreground,

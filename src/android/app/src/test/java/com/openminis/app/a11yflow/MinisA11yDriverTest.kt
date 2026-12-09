@@ -11,6 +11,19 @@ import pocketagent.engines.a11y.A11yTarget
 class MinisA11yDriverTest {
 
     @Test
+    fun `foreground package ignores leading blank roots`() {
+        // 店铺页底部悬浮条可能是无包名窗口；快照包名必须取第一个有包名的 root，
+        // 不能因为 roots.first() 为空就把整页判成 out_of_scope 并拉起中心。
+        assertEquals(
+            "com.huawei.fastapp",
+            MinisA11yDriverPolicy.foregroundPackage(
+                listOf(null, "", "com.huawei.fastapp"),
+            ),
+        )
+        assertEquals(null, MinisA11yDriverPolicy.foregroundPackage(listOf(null, "")))
+    }
+
+    @Test
     fun `launch action must be in the closed allow list`() {
         assertTrue(MinisA11yDriverPolicy.launchActionAllowed(QuickAppLaunchActions.SHORTCUT))
         assertFalse(MinisA11yDriverPolicy.launchActionAllowed("hap://app/com.meituan.waimai"))
