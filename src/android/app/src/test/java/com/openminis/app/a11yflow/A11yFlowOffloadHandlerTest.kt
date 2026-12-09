@@ -162,7 +162,13 @@ class A11yFlowOffloadHandlerTest {
 
         override fun tapPoint(x: Int, y: Int): A11yOutcome {
             acts++
-            cartCents += 364
+            // select_product 的新路径：结果页坐标点击是“点商品卡片进店铺页”，
+            // 只有店铺页里的坐标点击才是加购。
+            if (screen == "results") {
+                screen = "store"
+            } else {
+                cartCents += 364
+            }
             return A11yOutcome(A11yStatus.OK)
         }
     }
