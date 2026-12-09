@@ -1,6 +1,7 @@
 package com.openminis.app.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
@@ -93,6 +94,33 @@ class MinisAccessibilityService : AccessibilityService() {
             AccessibilityRecoveryManager.refreshRevokedState(this)
         } catch (t: Throwable) {
             AppLogger.warning(TAG, "markGranted failed: ${t.message}")
+        }
+        refreshWebAccessibilityPreference()
+    }
+
+    /**
+     * 运行时回滚：按 [A11yWebAccessibilityStore] 的偏好动态置/清
+     * `FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY`。XML 默认 true，偏好默认 true；
+     * 关闭后无需重编译/重装，下一次服务重绑或本方法调用即生效。
+     */
+    fun refreshWebAccessibilityPreference() {
+        val apply = Runnable {
+            runCatching {
+                val info = serviceInfo ?: return@runCatching
+                val enabled = A11yWebAccessibilityStore.load(this).enabled
+                val flag = AccessibilityServiceInfo.FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY
+                info.flags = if (enabled) info.flags or flag else info.flags and flag.inv()
+                setServiceInfo(info)
+                AppLogger.info(
+                    TAG,
+                    "enhanced web accessibility enabled=$enabled flags=0x${info.flags.toString(16)}",
+                )
+            }.onFailure { AppLogger.warning(TAG, "refresh web accessibility failed: ${it.message}") }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            apply.run()
+        } else {
+            Handler(Looper.getMainLooper()).post(apply)
         }
     }
 

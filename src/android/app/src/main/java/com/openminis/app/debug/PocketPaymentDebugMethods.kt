@@ -4,6 +4,9 @@ import android.content.Context
 import com.openminis.app.BuildConfig
 import com.openminis.app.a11yflow.WriteSwitch
 import com.openminis.app.a11yflow.WriteSwitchStore
+import com.openminis.app.accessibility.A11yWebAccessibility
+import com.openminis.app.accessibility.A11yWebAccessibilityStore
+import com.openminis.app.accessibility.MinisAccessibilityService
 import com.openminis.app.pocketagent.PaymentPreferencePrompt
 import com.openminis.app.pocketagent.PaymentPreferenceStore
 import org.json.JSONArray
@@ -16,7 +19,8 @@ import org.json.JSONObject
  *  - `debug.pocket.writeSwitch`：读/写逐能力写开关（默认关）；
  *  - `debug.pocket.payment.get`：读取任务级支付方式（scope=task:<id>）；
  *  - `debug.pocket.payment.prompt`：在 App 根级弹出支付方式卡片（默认只到付款页），
- *    复用 [com.openminis.app.ui.chat.LocalActionApprovalCenter]。
+ *    复用 [com.openminis.app.ui.chat.LocalActionApprovalCenter]；
+ *  - `debug.pocket.webAccessibility`：读/写增强 Web 无障碍运行时开关（默认开）。
  *
  * 存在的目的：让验收可以在真机上观测“默认关 / 逐项放行 / 卡片默认项”，
  * 而不需要为每个场景重新打包。
@@ -26,6 +30,7 @@ internal object PocketPaymentDebugMethods {
     private const val METHOD_SWITCH = "debug.pocket.writeSwitch"
     private const val METHOD_PAYMENT_GET = "debug.pocket.payment.get"
     private const val METHOD_PAYMENT_PROMPT = "debug.pocket.payment.prompt"
+    private const val METHOD_WEB_A11Y = "debug.pocket.webAccessibility"
 
     val specs: List<DebugMethodRegistry.MethodSpec> = listOf(
         DebugMethodRegistry.MethodSpec(
@@ -60,6 +65,17 @@ internal object PocketPaymentDebugMethods {
             returns = "{registered, task_id, scope, default_choice, choices:[{id,title}]}",
             example = JSONObject().put("task_id", "demo-task"),
         ),
+        DebugMethodRegistry.MethodSpec(
+            name = METHOD_WEB_A11Y,
+            description = "[A-a11y-web] Read or replace the runtime enhanced-Web-accessibility switch " +
+                "(default on). Toggling clears/sets FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY on the live " +
+                "MinisAccessibilityService without rebuilding the APK; a later service rebind re-applies it.",
+            params = listOf(
+                DebugMethodRegistry.ParamSpec("enabled", "boolean", false, null, "Set the switch. Omit to only read."),
+            ),
+            returns = "{enabled, path, service_connected}",
+            example = JSONObject().put("enabled", false),
+        ),
     )
 
     suspend fun dispatch(context: Context, method: String, params: JSONObject): Any {
@@ -70,6 +86,7 @@ internal object PocketPaymentDebugMethods {
             METHOD_SWITCH -> writeSwitch(context, params)
             METHOD_PAYMENT_GET -> paymentGet(context, params)
             METHOD_PAYMENT_PROMPT -> paymentPrompt(context, params)
+            METHOD_WEB_A11Y -> webAccessibility(context, params)
             else -> throw RPCException(-32601, "Method not found: $method")
         }
     }
@@ -89,6 +106,30 @@ internal object PocketPaymentDebugMethods {
     internal fun writeSwitchForTest(context: Context, params: JSONObject = JSONObject()): WriteSwitch {
         writeSwitch(context, params)
         return WriteSwitchStore.load(context)
+    }
+
+    private fun webAccessibility(context: Context, params: JSONObject): JSONObject {
+        if (params.has("enabled")) {
+            val raw = params.opt("enabled")
+            if (raw !is Boolean) throw RPCException(-32602, "enabled must be a boolean")
+            A11yWebAccessibilityStore.save(context, A11yWebAccessibility(enabled = raw))
+            // 让正在运行的服务立刻置/清 flag；服务未绑定时由下次 onServiceConnected 生效。
+            MinisAccessibilityService.getInstance()?.refreshWebAccessibilityPreference()
+        }
+        val value = A11yWebAccessibilityStore.load(context)
+        return JSONObject()
+            .put("enabled", value.enabled)
+            .put("path", A11yWebAccessibilityStore.file(context).absolutePath)
+            .put("service_connected", MinisAccessibilityService.getInstance() != null)
+    }
+
+    /** 测试用：应用一次读写并返回生效的增强 Web 无障碍开关。 */
+    internal fun webAccessibilityForTest(
+        context: Context,
+        params: JSONObject = JSONObject(),
+    ): A11yWebAccessibility {
+        webAccessibility(context, params)
+        return A11yWebAccessibilityStore.load(context)
     }
 
     private fun switchJson(switch: WriteSwitch, path: String): JSONObject = JSONObject()

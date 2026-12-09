@@ -299,7 +299,8 @@ class DebugRPCHandler(private val context: Context) {
             // [A-stage] Write switch and task-scoped payment preference.
             "debug.pocket.writeSwitch",
             "debug.pocket.payment.get",
-            "debug.pocket.payment.prompt" -> PocketPaymentDebugMethods.dispatch(context, method, params)
+            "debug.pocket.payment.prompt",
+            "debug.pocket.webAccessibility" -> PocketPaymentDebugMethods.dispatch(context, method, params)
 
             "debug.modelUse.exec" -> {
                 if (!BuildConfig.DEV_TOOLS) {

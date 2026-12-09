@@ -6,7 +6,7 @@
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
     android:canTakeScreenshot="true"
-    android:canRequestEnhancedWebAccessibility="false"
+    android:canRequestEnhancedWebAccessibility="true"
     android:canRequestFilterKeyEvents="false"
     android:description="@string/a11y_service_description"
     android:summary="@string/a11y_service_summary"

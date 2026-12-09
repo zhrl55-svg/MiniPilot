@@ -2,6 +2,7 @@ package com.openminis.app.debug
 
 import com.openminis.app.a11yflow.WriteSwitch
 import com.openminis.app.a11yflow.WriteSwitchStore
+import com.openminis.app.accessibility.A11yWebAccessibilityStore
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -48,5 +49,31 @@ class PocketPaymentDebugMethodsTest {
         assertEquals(WriteSwitch.DENY_ALL, WriteSwitchStore.load(context))
         file.writeText("not json", Charsets.UTF_8)
         assertEquals(WriteSwitch.DENY_ALL, WriteSwitchStore.load(context))
+    }
+
+    @Test
+    fun `web accessibility defaults on and persists a rollback`() {
+        A11yWebAccessibilityStore.file(context).delete()
+
+        assertTrue("默认开启", PocketPaymentDebugMethods.webAccessibilityForTest(context).enabled)
+        assertFalse(
+            "关闭后持久化",
+            PocketPaymentDebugMethods.webAccessibilityForTest(
+                context,
+                JSONObject().put("enabled", false),
+            ).enabled,
+        )
+        assertTrue(A11yWebAccessibilityStore.file(context).isFile)
+        assertFalse(A11yWebAccessibilityStore.load(context).enabled)
+    }
+
+    @Test
+    fun `invalid web accessibility file keeps the default on`() {
+        val file = A11yWebAccessibilityStore.file(context)
+        file.parentFile?.mkdirs()
+        file.writeText("""{"enabled":"no"}""", Charsets.UTF_8)
+        assertTrue(A11yWebAccessibilityStore.load(context).enabled)
+        file.writeText("not json", Charsets.UTF_8)
+        assertTrue(A11yWebAccessibilityStore.load(context).enabled)
     }
 }
