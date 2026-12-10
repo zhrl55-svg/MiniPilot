@@ -678,6 +678,7 @@ fun AppNavigation(
                 onOnDeviceModelsClick = { navController.safeNavigate(Routes.ON_DEVICE_MODELS) },
                 onUsageClick = { navController.safeNavigate(Routes.USAGE_STATS) },
                 onAgentRuntimeClick = { navController.safeNavigate(Routes.ASSISTANT_SETTINGS) },
+                onApprovalOptionsClick = { navController.safeNavigate(Routes.AGENT_TOOLS) },
                 onContextClick = { navController.safeNavigate(Routes.CONTEXT_SETTINGS) },
                 onAppearanceClick = { navController.safeNavigate(Routes.APPEARANCE) },
                 onRootfsClick = { navController.safeNavigate(Routes.STORAGE) },

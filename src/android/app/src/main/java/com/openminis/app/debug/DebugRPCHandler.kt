@@ -222,6 +222,22 @@ class DebugRPCHandler(private val context: Context) {
             "chat.compact.markers.list" -> ChatMutationMethods.compactMarkersList(context, params)
             "chat.compact.revert" -> ChatMutationMethods.compactRevert(context, params)
 
+            // [T-android-approval-overlay] DEV_TOOLS-only fixture: raise a real
+            // UserAskCenter card so the overlay can be verified on a device
+            // without depending on the model choosing user_ask.
+            "approval.inject" -> {
+                if (!BuildConfig.DEV_TOOLS) {
+                    throw RPCException(-32601, "Method not found: $method. Call 'rpc.discover' to list available methods.")
+                }
+                ApprovalDebugMethods.inject(context, params)
+            }
+            "approval.clear" -> {
+                if (!BuildConfig.DEV_TOOLS) {
+                    throw RPCException(-32601, "Method not found: $method. Call 'rpc.discover' to list available methods.")
+                }
+                ApprovalDebugMethods.clear(params)
+            }
+
             // Debug-only: direct CLI / offload-handler invocation (T344).
             // Registered solely on DEBUG builds so release APKs cannot expose it.
             "debug.shizuku.exec" -> {

@@ -1029,6 +1029,9 @@ class MinisApp : Application(), ImageLoaderFactory {
         com.openminis.app.notification.UserAskNotifier.install(this)
         // [T-android-approval-overlay] 后台等待确认的本地写操作也要能提醒到人。
         com.openminis.app.notification.LocalActionNotifier.install(this)
+        // [T-android-approval-overlay] 审批/确认卡的后台悬浮入口：目标 App 在
+        // 前台时，卡片直接盖在它上面，不把 MiniPilot 的 Activity 拉回来。
+        com.openminis.app.service.ApprovalOverlayController.install(this)
 
         // Track foreground state via ActivityLifecycleCallbacks. Counting
         // started/stopped balances out around configuration changes (the

@@ -201,6 +201,25 @@ object DebugMethodRegistry {
             ),
         ),
         MethodSpec(
+            name = "approval.inject",
+            description = "DEV_TOOLS-only: register a real UserAskCenter options card (header/body/options) so the background approval overlay can be verified without model tool selection.",
+            params = listOf(
+                ParamSpec("title", "string", required = false, description = "Card header.", default = "后台审批测试"),
+                ParamSpec("body", "string", required = false, description = "Question text.", default = "MiniPilot 在后台等待你确认。"),
+                ParamSpec("options", "[string]", required = false, description = "Option labels.", default = JSONArray().apply { put("不执行"); put("允许一次") }),
+                ParamSpec("sessionId", "string", required = false, description = "Session id the ask belongs to.", default = "debug-approval"),
+            ),
+            returns = "{requestId, sessionId, options}",
+            example = ex("title" to "安全确认", "options" to JSONArray().apply { put("不执行"); put("允许一次") }),
+        ),
+        MethodSpec(
+            name = "approval.clear",
+            description = "DEV_TOOLS-only: dismiss an approval.inject card by requestId.",
+            params = listOf(ParamSpec("requestId", "string", required = true, description = "Id returned by approval.inject.")),
+            returns = "{dismissed}",
+            example = ex("requestId" to "debug-…"),
+        ),
+        MethodSpec(
             name = "debug.minisConfig.exec",
             description = "DEBUG-only: drive minis-config through the REAL ConfigBridge (same code path as the in-shell CLI), so a harness can exercise every collection, the confirmation gate and the audit log without an in-shell prompt. Subcommands: set, get, topics, topic-help, audit-list.",
             params = listOf(

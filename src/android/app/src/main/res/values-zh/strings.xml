@@ -171,6 +171,8 @@
     <string name="settings_ondevice_models_some">已下载 %1$d/2</string>
     <string name="settings_ondevice_models_downloading">下载中…</string>
     <string name="settings_agent_runtime_subtitle">工具、技能、记忆、MCP 与运行时模型</string>
+    <string name="settings_approval_options">审批选项</string>
+    <string name="settings_approval_options_subtitle">自动、标准或每次都询问；资金和删除类操作始终确认</string>
     <string name="settings_context_entry_subtitle">时间、电量、网络、位置、通知、屏幕文本</string>
     <string name="settings_section_general">通用</string>
     <string name="settings_section_device">设备与权限</string>

@@ -203,6 +203,10 @@
     <string name="settings_ondevice_models_some">%1$d of 2 downloaded</string>
     <string name="settings_ondevice_models_downloading">Downloading…</string>
     <string name="settings_agent_runtime_subtitle">Tools, skills, memory, MCP and runtime models</string>
+    <!-- [T-android-approval-overlay] Direct row for the approval mode; the mode
+         list itself lives on the Agent Runtime › Tools screen. -->
+    <string name="settings_approval_options">Approval options</string>
+    <string name="settings_approval_options_subtitle">Automatic, standard or ask every time; money and destructive actions always confirm</string>
     <string name="settings_context_entry_subtitle">Time, battery, network, location, notifications, screen text</string>
     <string name="settings_section_general">General</string>
     <string name="settings_section_device">Device &amp; Permissions</string>

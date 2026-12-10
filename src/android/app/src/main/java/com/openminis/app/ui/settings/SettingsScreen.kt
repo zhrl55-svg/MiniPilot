@@ -111,6 +111,8 @@ fun SettingsScreen(
     onUsageClick: () -> Unit = {},
     /** Settings › Agent Runtime: tools, skills, memory, MCP, runtime models. */
     onAgentRuntimeClick: () -> Unit = {},
+    /** [T-android-approval-overlay] Settings › Approval options (guard mode + rules). */
+    onApprovalOptionsClick: () -> Unit = {},
     /** Settings › General › Message context. */
     onContextClick: () -> Unit = {},
     onAppearanceClick: () -> Unit = {},
@@ -269,6 +271,15 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_section_agent_runtime),
                     subtitle = stringResource(R.string.settings_agent_runtime_subtitle),
                     onClick = onAgentRuntimeClick,
+                )
+                // [T-android-approval-overlay] 审批模式是使用中最常改的一项，
+                // 从 Agent Runtime 里提到首页可见，避免每次都要多点两层。
+                SettingsItem(
+                    icon = Icons.Outlined.Shield,
+                    iconColor = Color(0xFF34C759),
+                    title = stringResource(R.string.settings_approval_options),
+                    subtitle = stringResource(R.string.settings_approval_options_subtitle),
+                    onClick = onApprovalOptionsClick,
                 )
                 SettingsItem(
                     icon = Icons.Outlined.BarChart,
