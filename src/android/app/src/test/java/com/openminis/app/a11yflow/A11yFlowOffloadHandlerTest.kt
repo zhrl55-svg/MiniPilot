@@ -126,6 +126,11 @@ class A11yFlowOffloadHandlerTest {
                     node("searchStore", "搜索店内商品", 472),
                     A11yNode("p1", text = "可口可乐 500ml", bounds = "612,876,1172,1008", sensitive = false),
                     A11yNode("pr1", text = "¥3.64", bounds = "612,1124,722,1184", sensitive = false),
+                    if (cartCents > 0) {
+                        A11yNode("qty", text = "1", bounds = "1010,1124,1040,1184", sensitive = false)
+                    } else {
+                        null
+                    },
                     if (multiSpec) {
                         A11yNode(
                             "spec", text = "选规格",
