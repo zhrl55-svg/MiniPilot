@@ -137,13 +137,51 @@ class ApprovalPolicyTest {
         )
     }
 
+    @Test
+    fun safeCleanupIsTheOnlyIrreversibleException() {
+        val auto = ApprovalPolicy.Mode.AUTO
+        assertEquals(
+            ApprovalPolicy.Outcome.AUTO_ALLOWED,
+            p(auto, RiskLevel.IRREVERSIBLE, safeCleanup = true),
+        )
+        assertEquals(
+            ApprovalPolicy.Outcome.ASK,
+            p(ApprovalPolicy.Mode.SMART, RiskLevel.IRREVERSIBLE, safeCleanup = true),
+        )
+        assertEquals(
+            ApprovalPolicy.Outcome.ASK,
+            p(ApprovalPolicy.Mode.ASK, RiskLevel.IRREVERSIBLE, safeCleanup = true),
+        )
+        assertEquals(
+            ApprovalPolicy.Outcome.ASK,
+            p(auto, RiskLevel.MONEY, safeCleanup = true),
+        )
+        assertEquals(
+            ApprovalPolicy.Outcome.ASK,
+            p(auto, RiskLevel.SENSITIVE, safeCleanup = true),
+        )
+    }
+
+    @Test
+    fun aConsentedCleanupRuleCoversSafeCleanupInAnyMode() {
+        assertEquals(
+            ApprovalPolicy.Outcome.ALWAYS_RULE,
+            p(ApprovalPolicy.Mode.ASK, RiskLevel.IRREVERSIBLE, hasRule = true, safeCleanup = true),
+        )
+        assertEquals(
+            ApprovalPolicy.Outcome.SESSION_GRANT,
+            p(ApprovalPolicy.Mode.SMART, RiskLevel.IRREVERSIBLE, session = true, safeCleanup = true),
+        )
+    }
+
     private fun p(
         mode: ApprovalPolicy.Mode,
         level: RiskLevel,
         readOnly: Boolean = false,
         hasRule: Boolean = false,
         session: Boolean = false,
-    ) = ApprovalPolicy.plan(mode, level, readOnly, hasRule, session)
+        safeCleanup: Boolean = false,
+    ) = ApprovalPolicy.plan(mode, level, readOnly, hasRule, session, safeCleanup)
 
     // ── Rule identity ───────────────────────────────────────────────────────
 
@@ -182,6 +220,39 @@ class ApprovalPolicyTest {
         assertNull(ApprovalPolicy.ruleKey("memory_write", JSONObject().put("text", "x").toString()))
         assertNull(ApprovalPolicy.ruleKey("shell_execute", JSONObject().put("command", " ").toString()))
         assertNull(ApprovalPolicy.ruleKey("browser_use", JSONObject().put("url", "not a url").toString()))
+    }
+
+    @Test
+    fun safeCleanupScopeAcceptsOnlyKnownTempAndBuildDirs() {
+        assertEquals("build", ApprovalPolicy.safeCleanupScope("rm -rf ./build"))
+        assertEquals("build", ApprovalPolicy.safeCleanupScope("rm -rf build/"))
+        assertEquals("build", ApprovalPolicy.safeCleanupScope("rm -rf build/tmp/*"))
+        assertEquals(".tmp-build", ApprovalPolicy.safeCleanupScope("rm -rf .tmp-build"))
+        assertEquals("reports/tmp", ApprovalPolicy.safeCleanupScope("Remove-Item -Recurse -Force .\\reports\\tmp"))
+        assertEquals("/tmp/minis-abc", ApprovalPolicy.safeCleanupScope("rm -rf /tmp/minis-abc"))
+        assertEquals("/tmp/minis-*", ApprovalPolicy.safeCleanupScope("rm -rf /tmp/minis-*"))
+    }
+
+    @Test
+    fun safeCleanupScopeRejectsDangerousOrExternalDeletes() {
+        assertNull(ApprovalPolicy.safeCleanupScope("rm -rf /"))
+        assertNull(ApprovalPolicy.safeCleanupScope("rm -rf .."))
+        assertNull(ApprovalPolicy.safeCleanupScope("rm -rf ./src"))
+        assertNull(ApprovalPolicy.safeCleanupScope("rm -rf build/../src"))
+        assertNull(ApprovalPolicy.safeCleanupScope("rm -rf /tmp/hubtest"))
+        assertNull(ApprovalPolicy.safeCleanupScope("rm -rf build && curl x"))
+        assertNull(ApprovalPolicy.safeCleanupScope("Remove-Item -Recurse C:\\Windows"))
+        assertNull(ApprovalPolicy.safeCleanupScope("rm -rf build2"))
+    }
+
+    @Test
+    fun ruleKeyForASafeCleanupIsScopedToThatCleanup() {
+        val (key, display) = ApprovalPolicy.ruleKey(
+            "shell_execute",
+            JSONObject().put("command", "rm -rf ./build").toString(),
+        )!!
+        assertEquals("cleanup:build", key)
+        assertEquals("清理 build", display)
     }
 
     @Test

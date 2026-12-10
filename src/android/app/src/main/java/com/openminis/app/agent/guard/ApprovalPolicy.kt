@@ -18,9 +18,10 @@ import java.util.Locale
  * - [Mode.AUTO]  everything runs free except money, irreversible actions and
  *                sensitive-data access.
  *
- * Two things always ask, in every mode and even after the person pressed
- * "always allow": [RiskLevel.MONEY] and [RiskLevel.IRREVERSIBLE], plus
- * [RiskLevel.SENSITIVE]. A rule the person added can never cover them.
+ * Money and sensitive data always ask, in every mode and even after the person
+ * pressed "always allow". The one exception to the destructive red line is a
+ * safe cleanup of a known temp/build scope ([safeCleanupScope]): AUTO may free
+ * it, and a person may add a scoped cleanup rule from the card.
  *
  * The "always allow" rule is scoped to a command family ([commandFamily]):
  * `adb shell dumpsys`, `git push`, `ls` — the first word, plus the subcommand
@@ -85,8 +86,10 @@ object ApprovalPolicy {
      *
      * [readOnly] is the caller's best effort at "this call only observes"
      * (shell commands via [isReadOnlyShell], non-writing tools as true).
-     * [hasRule] / [sessionAllowed] are checked after the red lines, so a rule
-     * can never outrank money, irreversible actions or sensitive data.
+     * [safeCleanup] is true only for a command whose sole target is a known
+     * temp/build directory (see [safeCleanupScope]). It may be auto-freed in
+     * AUTO mode, or covered by a person-approved cleanup rule; money and
+     * sensitive data still always ask.
      */
     fun plan(
         mode: Mode,
@@ -94,10 +97,20 @@ object ApprovalPolicy {
         readOnly: Boolean,
         hasRule: Boolean,
         sessionAllowed: Boolean,
+        safeCleanup: Boolean = false,
     ): Outcome {
-        // Red lines: a rule the person added cannot cover these.
-        if (level == RiskLevel.MONEY || level == RiskLevel.IRREVERSIBLE) return Outcome.ASK
-        if (level == RiskLevel.SENSITIVE) return Outcome.ASK
+        // Money and sensitive data stay red lines even for a safe cleanup.
+        if (level == RiskLevel.MONEY || level == RiskLevel.SENSITIVE) return Outcome.ASK
+        // A safe cleanup is deliberately treated as a narrow, reversible-by-scope
+        // exception to the destructive red line. The person can still add a
+        // persisted cleanup rule from the card; auto mode frees it by scope.
+        if (safeCleanup) {
+            if (hasRule) return Outcome.ALWAYS_RULE
+            if (sessionAllowed) return Outcome.SESSION_GRANT
+            return if (mode == Mode.AUTO) Outcome.AUTO_ALLOWED else Outcome.ASK
+        }
+        // Other destructive actions remain red lines: no rule covers them.
+        if (level == RiskLevel.IRREVERSIBLE) return Outcome.ASK
         if (hasRule) return Outcome.ALWAYS_RULE
         if (sessionAllowed) return Outcome.SESSION_GRANT
         return when (mode) {
@@ -164,8 +177,13 @@ object ApprovalPolicy {
         return when (toolName) {
             "shell_execute" -> {
                 val command = obj.optString("command", "")
-                val family = commandFamily(command) ?: return null
-                "shell:$family" to "$family *"
+                val cleanup = safeCleanupScope(command)
+                if (cleanup != null) {
+                    "cleanup:$cleanup" to "清理 $cleanup"
+                } else {
+                    val family = commandFamily(command) ?: return null
+                    "shell:$family" to "$family *"
+                }
             }
             "file_write", "file_edit" -> {
                 val path = obj.optString("path", "").trim()
@@ -224,8 +242,114 @@ object ApprovalPolicy {
         return true
     }
 
+    /**
+     * Scope of a low-risk cleanup, or null when the command is not a single
+     * `rm` / `Remove-Item` aimed at a known temp/build directory.
+     *
+     * This is intentionally narrower than [isReadOnlyShell]. It is the only
+     * exception to the destructive red line: `rm -rf ./build` and
+     * `rm -rf /tmp/minis-*` qualify; `rm -rf /`, `rm -rf ../src`, `rm -rf *`
+     * and any command with `&&`, `;`, a pipe or a redirect do not.
+     */
+    fun safeCleanupScope(command: String): String? {
+        val text = command.trim()
+        if (text.isEmpty()) return null
+        if (UNSAFE_TOKENS.any { text.contains(it) }) return null
+
+        var tokens = text.split(WHITESPACE).filter { it.isNotEmpty() }
+        while (tokens.isNotEmpty() && ENV_ASSIGN.matches(tokens.first())) tokens = tokens.drop(1)
+        if (tokens.isEmpty()) return null
+
+        val head = tokens.first().substringAfterLast('/').substringAfterLast('\\')
+            .lowercase(Locale.ROOT)
+        val rest = tokens.drop(1)
+        return when (head) {
+            "rm" -> safeRmScope(rest)
+            "remove-item", "remove-item.exe" -> safeRemoveItemScope(rest)
+            else -> null
+        }
+    }
+
+    private fun safeRmScope(args: List<String>): String? {
+        var i = 0
+        while (i < args.size) {
+            val arg = args[i]
+            if (arg == "--") {
+                i++
+                break
+            }
+            if (!arg.startsWith("-")) break
+            if (!SAFE_RM_FLAG.matches(arg)) return null
+            i++
+        }
+        if (i >= args.size || args.size - i != 1) return null
+        return safeCleanupPath(args[i])
+    }
+
+    private fun safeRemoveItemScope(args: List<String>): String? {
+        var path: String? = null
+        var i = 0
+        while (i < args.size) {
+            val arg = args[i]
+            when {
+                arg.equals("-Recurse", ignoreCase = true) ||
+                    arg.equals("-Force", ignoreCase = true) -> i++
+                arg.equals("-Path", ignoreCase = true) ||
+                    arg.equals("-LiteralPath", ignoreCase = true) -> {
+                    val value = args.getOrNull(i + 1) ?: return null
+                    if (path != null) return null
+                    path = value
+                    i += 2
+                }
+                arg.startsWith("-") -> return null
+                else -> {
+                    if (path != null) return null
+                    path = arg
+                    i++
+                }
+            }
+        }
+        return path?.let(::safeCleanupPath)
+    }
+
+    private fun safeCleanupPath(raw: String): String? {
+        var path = raw.trim()
+        if (path.isEmpty()) return null
+        if (path.any { it == '"' || it == '\'' || it == '`' || it == '$' || it == '~' }) return null
+        path = path.replace('\\', '/').trimEnd('/')
+        while (path.startsWith("./")) path = path.substring(2)
+        if (path.isEmpty() || path == ".") return null
+
+        val segments = path.split('/')
+        if (segments.any { it == ".." }) return null
+        if (segments.drop(1).any { it.isEmpty() }) return null
+
+        val star = path.indexOf('*')
+        if (star >= 0 && (star != path.length - 1 || path.count { it == '*' } != 1)) return null
+
+        val relativeRoot = when {
+            path == "build" || path.startsWith("build/") -> "build"
+            path == "dist" || path.startsWith("dist/") -> "dist"
+            path == ".tmp-build" || path.startsWith(".tmp-build/") -> ".tmp-build"
+            path == ".tmp" || path.startsWith(".tmp/") -> ".tmp"
+            path == "tmp" || path.startsWith("tmp/") -> "tmp"
+            path == "node_modules" || path.startsWith("node_modules/") -> "node_modules"
+            path == "reports/tmp" || path.startsWith("reports/tmp/") -> "reports/tmp"
+            else -> null
+        }
+        if (relativeRoot != null) return relativeRoot
+
+        val absolutePrefix = when {
+            path.startsWith("/tmp/minis-") -> "/tmp/minis-"
+            path.startsWith("/data/local/tmp/minis-") -> "/data/local/tmp/minis-"
+            else -> return null
+        }
+        return if (path.length > absolutePrefix.length) path else null
+    }
+
     private val WHITESPACE = Regex("\\s+")
     private val ENV_ASSIGN = Regex("""^[A-Za-z_][A-Za-z0-9_]*=.*""")
+    private val SAFE_RM_FLAG = Regex("""^(?:-[rRf]+|--recursive|--force)$""")
 
     /** First word plus a subcommand means something different per subcommand. */
     private val MULTIPLEXERS = setOf(

@@ -47,6 +47,9 @@ def make_cfg(**overrides) -> hubkit.Config:
         "mode_file": mode_file(),
         "allow_read_only_shell": True,
         "approval_grant_s": 600,
+        # Keep the policy tests hermetic: a developer's real allow.json must
+        # not turn a "first time asks" assertion into a bypass.
+        "allow_file": os.path.join(tempfile.mkdtemp(prefix="hub-allow-"), "allow.json"),
         "actions": {
             "info": "bypass",
             "files": "bypass",
@@ -104,6 +107,13 @@ def main() -> int:
            "del also asks every time")
     expect(gate, phone, "shell", {"command": "format c:"}, policy.ASK,
            "format also asks every time")
+    expect(gate, phone, "shell", {"command": "rm -rf ./build"}, policy.ASK,
+           "safe cleanup still asks in smart mode without a rule")
+    assert policy.safe_cleanup_scope("rm -rf ./build") == "build"
+    assert policy.safe_cleanup_scope("rm -rf /tmp/hubtest") is None
+    assert policy.safe_cleanup_scope("rm -rf ./src") is None
+    assert policy.safe_cleanup_scope("rm -rf build/../src") is None
+    ok("cleanup scope is narrow")
 
     # Expiry: a grant is a session convenience, not a lasting permission.
     short = policy.Gate(make_cfg(policy={"approval_grant_s": 0.05}))
@@ -146,6 +156,10 @@ def main() -> int:
            "auto mode still honors explicit bypass actions")
     expect(auto, phone, "shell", {"command": "rm -rf /tmp/hubtest"}, policy.ASK,
            "auto mode still asks for destructive commands")
+    expect(auto, phone, "shell", {"command": "rm -rf ./build"}, policy.BYPASS,
+           "auto mode frees a scoped safe cleanup")
+    expect(auto, phone, "shell", {"command": "rm -rf ./src"}, policy.ASK,
+           "auto mode still asks for a non-temp delete")
     expect(auto, phone, "shell", {"command": "shutdown /s"}, policy.ASK,
            "auto mode still asks for shutdown")
 
@@ -180,6 +194,7 @@ def main() -> int:
         ("mode.set", {"mode": "ask"}),
     ):
         assert policy.rule_key(action, args) is not None, f"{action} card has no rule key"
+    assert policy.rule_key("shell", {"command": "rm -rf ./build"}) == ("cleanup:build", "清理 build")
     ok("every card action has a stable rule key")
 
     # An explicit persistent rule is what frees a repeated mode change or a
@@ -196,6 +211,11 @@ def main() -> int:
     ruled.add_rule("shell:rm", "rm *")
     expect(ruled, phone, "shell", {"command": "rm -rf /tmp/hubtest"}, policy.ASK,
            "an always rule never covers a destructive command")
+    ruled.add_rule("cleanup:build", "清理 build")
+    expect(ruled, phone, "shell", {"command": "rm -rf ./build"}, policy.BYPASS,
+           "a consent cleanup rule covers its own scope")
+    expect(ruled, phone, "shell", {"command": "rm -rf ./src"}, policy.ASK,
+           "a cleanup rule never covers a non-temp delete")
     ok("always rules free their family but never the red lines")
 
     # The mode is persisted and hot-read, like Claude Code's shift+tab.

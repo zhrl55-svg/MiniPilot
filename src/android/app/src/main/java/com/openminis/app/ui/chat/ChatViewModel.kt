@@ -15810,6 +15810,7 @@ class ChatViewModel(
                         com.openminis.app.agent.guard.Guard.requestApproval(
                             context, guardVerdict, sessionId = activeSessionId, toolCallId = toolId,
                             ruleKey = precheck.ruleKey, ruleDisplay = precheck.ruleDisplay,
+                            offerGrants = precheck.offerGrants,
                         )
                     } catch (ce: kotlinx.coroutines.CancellationException) {
                         // Stop / run teardown while the card waited: audit it and

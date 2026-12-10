@@ -314,6 +314,8 @@ object Guard {
         val decision: String,
         val ruleKey: String?,
         val ruleDisplay: String?,
+        /** Whether the card may offer "always allow" for this call. */
+        val offerGrants: Boolean = false,
     )
 
     /** Best effort at "this call only observes", for [ApprovalPolicy.Mode.SMART]. */
@@ -342,12 +344,20 @@ object Guard {
         val ruleKey = key?.first
         val hasRule = ruleKey != null && ApprovalPolicy.rule(context, ruleKey) != null
         val session = ruleKey != null && ApprovalPolicy.sessionAllowed(ruleKey)
+        val command = if (toolName == "shell_execute") {
+            runCatching { JSONObject(argsJson).optString("command", "") }.getOrDefault("")
+        } else {
+            ""
+        }
+        val safeCleanup = toolName == "shell_execute" &&
+            ApprovalPolicy.safeCleanupScope(command) != null
         val outcome = ApprovalPolicy.plan(
             mode = ApprovalPolicy.mode(context),
             level = verdict.level,
             readOnly = readOnlyCall(toolName, argsJson, verdict),
             hasRule = hasRule,
             sessionAllowed = session,
+            safeCleanup = safeCleanup,
         )
         val decision = when (outcome) {
             ApprovalPolicy.Outcome.AUTO_ALLOWED -> "auto_allowed"
@@ -359,7 +369,12 @@ object Guard {
             if (outcome == ApprovalPolicy.Outcome.ALWAYS_RULE) ApprovalPolicy.recordUse(context, ruleKey)
             AppLogger.info(TAG, "[guard] $decision rule=$ruleKey")
         }
-        return Precheck(outcome, decision, ruleKey, key?.second)
+        val offerGrants = ruleKey != null && key?.second != null && when (verdict.level) {
+            RiskLevel.MONEY, RiskLevel.SENSITIVE -> false
+            RiskLevel.IRREVERSIBLE -> safeCleanup
+            else -> true
+        }
+        return Precheck(outcome, decision, ruleKey, key?.second, offerGrants)
     }
 
     // ── Confirmation card ───────────────────────────────────────────────────
@@ -379,9 +394,9 @@ object Guard {
      * Show a confirmation card for [verdict] and wait.
      *
      * The card offers "allow once", and — for calls a rule may cover — "allow
-     * this kind for 10 minutes" and "always allow this kind". Money,
-     * irreversible and sensitive calls get approve/deny only: no rule may
-     * ever cover them.
+     * this kind for 10 minutes" and "always allow this kind". Money and
+     * sensitive calls get approve/deny only. Irreversible calls also do, except
+     * a safe cleanup of a known temp/build scope, which may add a cleanup rule.
      *
      * The card uses the user_ask machinery with `ownedByToolCall = false`
      * (like [com.openminis.app.hub.HubApprovals]): the approval is not the
@@ -394,14 +409,18 @@ object Guard {
         toolCallId: String,
         ruleKey: String? = null,
         ruleDisplay: String? = null,
+        /** Caller's policy answer; null keeps the legacy risk-only rule. */
+        offerGrants: Boolean? = null,
     ): ApprovalResult {
-        val offerGrants = ruleKey != null && ruleDisplay != null &&
-            verdict.level != RiskLevel.MONEY &&
-            verdict.level != RiskLevel.IRREVERSIBLE &&
-            verdict.level != RiskLevel.SENSITIVE
+        val canOfferGrants = offerGrants ?: (
+            ruleKey != null && ruleDisplay != null &&
+                verdict.level != RiskLevel.MONEY &&
+                verdict.level != RiskLevel.IRREVERSIBLE &&
+                verdict.level != RiskLevel.SENSITIVE
+            )
         val options = buildList {
             add(UserAskOption(LABEL_ONCE, "只执行这一次"))
-            if (offerGrants) {
+            if (canOfferGrants) {
                 add(UserAskOption(LABEL_SESSION, "同类操作 10 分钟内不再询问"))
                 add(UserAskOption(LABEL_ALWAYS, "写入自动批准规则，可在设置里撤销"))
             }
@@ -409,7 +428,7 @@ object Guard {
         }
         val impact = buildString {
             append(verdict.evidence.take(MAX_EVIDENCE))
-            if (offerGrants) append("\n规则：").append(ruleDisplay)
+            if (canOfferGrants) append("\n规则：").append(ruleDisplay)
         }.take(MAX_EVIDENCE + 80)
         val question = UserAskQuestion(
             type = UserAskQuestionType.OPTIONS,
@@ -436,7 +455,7 @@ object Guard {
                 "risk=${verdict.level.name} rule=${verdict.rule}",
         )
         val result = UserAskCenter.wait(ask.requestId)
-        return approvalFrom(result, ruleKey, ruleDisplay, offerGrants)
+        return approvalFrom(result, ruleKey, ruleDisplay, canOfferGrants)
     }
 
     /** Persist / activate the grant the person chose (no-op for approve-once). */

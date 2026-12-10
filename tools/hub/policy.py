@@ -29,10 +29,13 @@ DENY = "deny"
 #: - auto  : everything except destructive commands runs free.
 #:
 #: "Destructive" is the red line in every mode: shell commands that delete,
-#: format or shut down. Money-like intents (payment / transfer / checkout words
-#: in a shell command) also ask; an approval grant or an "always allow" rule
-#: never covers either. `file.put` keeps its existing action policy in auto
-#: mode (ask by default) so a remote write still needs a person.
+#: format or shut down. The one exception is a single rm/Remove-Item aimed at a
+#: known temp/build scope (`build/`, `.tmp-build/`, `/tmp/minis-*`, …): auto
+#: mode frees it, and a person may add a `cleanup:<scope>` rule from the card.
+#: Money-like intents (payment / transfer / checkout words in a shell command)
+#: also ask; an approval grant or an "always allow" rule never covers money.
+#: `file.put` keeps its existing action policy in auto mode (ask by default) so
+#: a remote write still needs a person.
 #:
 #: There is deliberately no runtime "trust everything" mode: full trust is a
 #: config decision (by_sender) a person edits on the PC, not something the
@@ -45,7 +48,7 @@ RUNTIME_MODES = (MODE_ASK, MODE_SMART, MODE_AUTO)
 MODE_ZH = {
     MODE_ASK: "每一步都询问（只读命令也询问）",
     MODE_SMART: "只读命令直放，其余询问；允许一次管同类 10 分钟",
-    MODE_AUTO: "除删除/关机、资金操作、文件写入外全部直放",
+    MODE_AUTO: "除危险删除/关机（安全清理目录除外）、资金操作、文件写入外全部直放",
 }
 
 #: Actions that are safe to answer without a person (or are protocol replies).
@@ -94,6 +97,106 @@ _DESTRUCTIVE = re.compile(
 
 def shell_is_destructive(command: str) -> bool:
     return bool(_DESTRUCTIVE.search(command or ""))
+
+
+_SAFE_CLEANUP_ROOTS = ("build", "dist", ".tmp-build", ".tmp", "tmp", "node_modules", "reports/tmp")
+
+
+def _safe_cleanup_path(raw: str) -> str | None:
+    """Normalize one cleanup target, or None when it is not a known temp/build path."""
+    path = (raw or "").strip()
+    if not path:
+        return None
+    if any(ch in path for ch in ('"', "'", "`", "$", "~")):
+        return None
+    path = path.replace("\\", "/").rstrip("/")
+    while path.startswith("./"):
+        path = path[2:]
+    if not path or path == ".":
+        return None
+    parts = path.split("/")
+    if any(part == ".." for part in parts):
+        return None
+    if any(part == "" for part in parts[1:]):
+        return None
+    star = path.find("*")
+    if star >= 0 and (star != len(path) - 1 or path.count("*") != 1):
+        return None
+    for root in _SAFE_CLEANUP_ROOTS:
+        if path == root or path.startswith(root + "/"):
+            return root
+    for prefix in ("/tmp/minis-", "/data/local/tmp/minis-"):
+        if path.startswith(prefix) and len(path) > len(prefix):
+            return path
+    return None
+
+
+def _safe_rm_scope(args: list[str]) -> str | None:
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            i += 1
+            break
+        if not arg.startswith("-"):
+            break
+        if not re.fullmatch(r"(?:-[rRf]+|--recursive|--force)", arg):
+            return None
+        i += 1
+    if i >= len(args) or len(args) - i != 1:
+        return None
+    return _safe_cleanup_path(args[i])
+
+
+def _safe_remove_item_scope(args: list[str]) -> str | None:
+    path: str | None = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        low = arg.lower()
+        if low in ("-recurse", "-force"):
+            i += 1
+        elif low in ("-path", "-literalpath"):
+            if i + 1 >= len(args) or path is not None:
+                return None
+            path = args[i + 1]
+            i += 2
+        elif arg.startswith("-"):
+            return None
+        else:
+            if path is not None:
+                return None
+            path = arg
+            i += 1
+    return _safe_cleanup_path(path) if path else None
+
+
+def safe_cleanup_scope(command: str) -> str | None:
+    """Scope of a single rm/Remove-Item aimed at a known temp/build dir.
+
+    This is the one exception to the destructive red line, and it stays narrow:
+    a single command, a single path, no shell metacharacters, no `..`, no
+    external absolute paths except `/tmp/minis-*`.
+    """
+    text = (command or "").strip()
+    if not text or any(token in text for token in UNSAFE_TOKENS):
+        return None
+    tokens = text.split()
+    while tokens and re.match(r"^[A-Za-z_]\w*=.*$", tokens[0]):
+        tokens = tokens[1:]
+    if not tokens:
+        return None
+    head = tokens[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    rest = tokens[1:]
+    if head == "rm":
+        return _safe_rm_scope(rest)
+    if head in ("remove-item", "remove-item.exe"):
+        return _safe_remove_item_scope(rest)
+    return None
+
+
+def shell_is_safe_cleanup(command: str) -> bool:
+    return safe_cleanup_scope(command) is not None
 
 
 #: A money action cannot be judged from a shell command's text alone, but the
@@ -168,7 +271,11 @@ _FIXED_RULES: dict[str, tuple[str, str]] = {
 def rule_key(action: str, args: dict[str, Any]) -> tuple[str, str] | None:
     """(key, display) of the rule an "always allow" approval would write."""
     if action == "shell":
-        family = command_family(str(args.get("command", "")))
+        command = str(args.get("command", ""))
+        cleanup = safe_cleanup_scope(command)
+        if cleanup:
+            return (f"cleanup:{cleanup}", f"清理 {cleanup}")
+        family = command_family(command)
         return (f"shell:{family}", f"{family} *") if family else None
     if action in ("file.put", "file.get"):
         path = str(args.get("path", "")).strip().replace("\\", "/").rstrip("/")
@@ -424,14 +531,22 @@ class Gate:
             return Decision(DENY, risk, f"{source} for {action!r}")
 
         red_line = None
+        safe_cleanup = False
         command = str(args.get("command", ""))
         if action == "shell":
-            # No mode, grant or rule covers destruction or a money action:
-            # these are exactly the calls that must be looked at, every time.
-            if shell_is_destructive(command):
-                red_line = "destructive shell command"
-            elif _MONEY.search(command):
+            safe_cleanup = shell_is_safe_cleanup(command)
+            # A money action is never a cleanup, even if the path is safe.
+            if _MONEY.search(command):
                 red_line = "money action in shell command"
+            elif safe_cleanup:
+                # A cleanup rule is the person's explicit consent for this
+                # scope; auto mode can also free it without a rule.
+                if rule_id and rule_id in self.rules():
+                    return Decision(BYPASS, risk, f"always allowed {rule_display}", rule_id, rule_display)
+                if mode != MODE_AUTO:
+                    red_line = "destructive shell command needs a cleanup rule"
+            elif shell_is_destructive(command):
+                red_line = "destructive shell command"
         if red_line:
             return Decision(ASK, "high", red_line)
 
@@ -441,9 +556,12 @@ class Gate:
             return Decision(BYPASS, risk, f"always allowed {rule_display}", rule_id, rule_display)
 
         if mode == MODE_AUTO:
-            # Auto frees everything except the red lines above: destructive /
-            # money shell calls always ask. Action-level policies remain a hard
-            # limit — an "auto" mode is not a config override.
+            # Auto frees everything except the red lines above. A safe cleanup
+            # is the one destructive call auto mode may free by scope; all
+            # other destructive / money shell calls still ask. Action-level
+            # policies remain a hard limit — "auto" is not a config override.
+            if safe_cleanup:
+                return Decision(BYPASS, risk, "auto mode: safe cleanup", rule_id, rule_display)
             return Decision(configured, risk, f"auto mode: {source} for {action!r}", rule_id, rule_display)
         if mode == MODE_SMART:
             if configured == BYPASS:
