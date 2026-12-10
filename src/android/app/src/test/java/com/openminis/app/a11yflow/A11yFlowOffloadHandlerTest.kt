@@ -81,11 +81,18 @@ class A11yFlowOffloadHandlerTest {
     private class FlowDriver(
         private val checkoutAmount: String = "40.00",
         start: String = "home",
+        private val multiSpec: Boolean = false,
     ) : A11yDriver {
         var acts = 0
         val intents = mutableListOf<A11yIntent>()
         private var screen = start
         private var cartCents = 0
+
+        /** 模拟 agent 在看到交接现场后自己完成加购，再回来 resume。 */
+        fun completeHandoff() {
+            screen = "store"
+            cartCents = 364
+        }
 
         private fun node(id: String, text: String, top: Int, clickable: Boolean = false) = A11yNode(
             id = id, text = text, bounds = "0,$top,1200,${top + 60}",
@@ -113,12 +120,20 @@ class A11yFlowOffloadHandlerTest {
                     A11yNode("p1", text = "可口可乐 500ml", bounds = "231,1346,523,1399", sensitive = false),
                     A11yNode("pr1", text = "¥3.64", bounds = "231,1416,355,1459", sensitive = false),
                 )
-                "store" -> listOf(
+                "store" -> listOfNotNull(
                     root(),
                     node("store", "零食有鸣批发超市", 313),
                     node("searchStore", "搜索店内商品", 472),
                     A11yNode("p1", text = "可口可乐 500ml", bounds = "612,876,1172,1008", sensitive = false),
                     A11yNode("pr1", text = "¥3.64", bounds = "612,1124,722,1184", sensitive = false),
+                    if (multiSpec) {
+                        A11yNode(
+                            "spec", text = "选规格",
+                            bounds = "930,1124,1080,1184", clickable = true, sensitive = false,
+                        )
+                    } else {
+                        null
+                    },
                     A11yNode(
                         "total", text = String.format(java.util.Locale.US, "%.2f", cartCents / 100.0),
                         bounds = "301,2442,443,2486", sensitive = false,
@@ -611,6 +626,86 @@ class A11yFlowOffloadHandlerTest {
         assertEquals(1, selected.getInt("quantity"))
         assertEquals(364, selected.getInt("cart_delta_cents"))
         assertEquals(364, data.getInt("cart_total_cents"))
+        assertTrue(driver.acts > 0)
+    }
+
+    @Test
+    fun `advisory step failure returns a handoff with the live page facts`() {
+        val driver = FlowDriver(multiSpec = true)
+        val result = run(handler(driver = driver), *orderArgs("add_to_cart"))
+
+        assertEquals(result.output, 0, result.exitCode)
+        val body = JSONObject(result.output)
+        assertTrue("交接不应再是终止性错误: $body", body.getBoolean("ok"))
+        assertFalse(body.has("error"))
+        val data = body.getJSONObject("data")
+        assertEquals("handoff", data.getString("status"))
+        assertTrue(data.getBoolean("requires_action"))
+
+        val failure = data.getJSONObject("failure")
+        assertEquals("E_FLOW_MULTI_SPEC_UNSUPPORTED", failure.getString("code"))
+        assertEquals(3, failure.getInt("step_index"))
+        assertEquals("select_product", failure.getString("op"))
+
+        val page = data.getJSONObject("page")
+        assertEquals(A11yFlowOffloadHandler.PACKAGE_NAME, page.getString("package"))
+        assertTrue("窗口标识不能为空", page.getString("window").isNotBlank())
+        assertTrue("必须带可见文本", page.getJSONArray("visible_texts").length() > 0)
+        assertTrue("必须带可交互元素", page.getJSONArray("interactive").length() > 0)
+        val specNode = (0 until page.getJSONArray("interactive").length())
+            .map { page.getJSONArray("interactive").getJSONObject(it) }
+            .first { it.optString("text") == "选规格" }
+        assertTrue("非 clickable 的选规格也必须带坐标", specNode.has("center"))
+        val specCandidate = (0 until page.getJSONArray("candidates").length())
+            .map { page.getJSONArray("candidates").getJSONObject(it) }
+            .first { it.optString("title") == "选规格" }
+        assertTrue("候选摘要也必须带坐标", specCandidate.has("center"))
+        assertEquals(
+            listOf("wait_cart_total", "extract_cart"),
+            data.getJSONArray("remaining_steps").let { steps ->
+                (0 until steps.length()).map { steps.getString(it) }
+            },
+        )
+        assertTrue(data.getJSONObject("resume").getString("token").isNotBlank())
+        assertTrue(
+            data.getJSONObject("resume").getJSONArray("argv").let { argv ->
+                (0 until argv.length()).any { argv.getString(it) == "--resume" }
+            },
+        )
+    }
+
+    @Test
+    fun `resume finishes the remaining steps with the original result shape`() {
+        val driver = FlowDriver(multiSpec = true)
+        val handler = handler(driver = driver)
+        val handoff = run(handler, *orderArgs("add_to_cart"))
+        assertEquals(handoff.output, 0, handoff.exitCode)
+        val token = JSONObject(handoff.output)
+            .getJSONObject("data").getJSONObject("resume").getString("token")
+
+        // agent 看过现场后自己完成了多规格选择与加购，然后把实际商品交回流程收尾。
+        driver.completeHandoff()
+        // 调试 RPC / 生产重入都会新建 handler；票据必须跨实例可见。
+        val resumed = run(
+            handler(driver = driver),
+            "run",
+            "--contract", A11yFlowOffloadHandler.CONTRACT_ID,
+            "--capability", "add_to_cart",
+            "--resume", token,
+            "--selection", "零食有鸣批发超市|可口可乐 500ml|364",
+            "--json",
+        )
+
+        assertEquals(resumed.output, 0, resumed.exitCode)
+        val data = JSONObject(resumed.output).getJSONObject("data")
+        assertEquals("可口可乐 500ml", data.getString("product"))
+        assertEquals(364, data.getInt("cart_total_cents"))
+        val selected = data.getJSONObject("selected")
+        assertEquals("可口可乐 500ml", selected.getString("product_title"))
+        assertEquals(364, selected.getInt("unit_price_cents"))
+        assertEquals(1, selected.getInt("quantity"))
+        assertEquals("零食有鸣批发超市", selected.getString("store_name"))
+        assertEquals(364, selected.getInt("cart_delta_cents"))
         assertTrue(driver.acts > 0)
     }
 

@@ -35,6 +35,7 @@ import pocketagent.core.contract.A11yPrimitivesParseResult
 import pocketagent.core.contract.A11yPrimitivesParser
 import pocketagent.core.contract.ContractValidator
 import pocketagent.engines.a11y.A11yDriver
+import pocketagent.engines.a11y.A11yFailureReason
 import pocketagent.engines.a11y.A11yFlowResult
 import pocketagent.engines.a11y.A11yFlowRunner
 import pocketagent.engines.a11y.A11ySnapshot
@@ -43,13 +44,17 @@ import pocketagent.engines.a11y.ExtractionResult
 import pocketagent.engines.a11y.FlowStepEvent
 import pocketagent.engines.a11y.OrderPageParser
 import pocketagent.engines.a11y.PageModel
+import pocketagent.engines.a11y.PageModelReader
 import pocketagent.engines.a11y.PrimitiveResult
 import pocketagent.engines.a11y.PrimitiveRunner
 import pocketagent.engines.a11y.ProductRef
 import pocketagent.engines.a11y.QuickAppPageExtractor
 import pocketagent.engines.a11y.ScopeGuard
+import pocketagent.engines.a11y.SelectedProduct
+import pocketagent.engines.a11y.SensitivePageGuard
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 import java.util.UUID
 
@@ -279,26 +284,50 @@ class A11yFlowOffloadHandler(
         sha: String,
         request: NativeOffloadRequest,
     ): NativeOffloadResult {
-        val runId = "a11y-" + UUID.randomUUID().toString().take(8)
+        val pending = args.resume?.let { token ->
+            val found = PENDING_HANDOFFS[token]
+            when {
+                found == null ->
+                    return failure("E_FLOW_HANDOFF_NOT_FOUND", "handoff token is unknown", exit = 4)
+                clock() > found.expiresAtEpochMs -> {
+                    PENDING_HANDOFFS.remove(token)
+                    return failure("E_FLOW_HANDOFF_EXPIRED", "handoff token has expired", exit = 4)
+                }
+                found.capability != args.capability ->
+                    return failure("E_FLOW_HANDOFF_MISMATCH", "handoff belongs to another capability", exit = 4)
+                !found.contractSha256.equals(sha, ignoreCase = true) ->
+                    return failure("E_FLOW_HANDOFF_MISMATCH", "handoff contract no longer matches", exit = 4)
+            }
+            found
+        }
+        val runId = pending?.runId ?: ("a11y-" + UUID.randomUUID().toString().take(8))
         val taskId = runId
-        val params = args.params.toMutableMap()
-        val missing = spec.requiredParams - params.keys
-        if (missing.isNotEmpty() ||
-            (params["keyword"]?.length ?: 0) > 32 ||
-            (params["product_query"]?.length ?: 0) > 64
-        ) {
-            return failure(
-                "E_FLOW_PARAM_INVALID",
-                "required params: ${spec.requiredParams.joinToString(",")}",
-                exit = 3,
-            )
-        }
         val declaredParams = capabilityParams(root, args.capability)
-        if (!declaredParams.containsAll(params.keys)) {
-            return failure("E_FLOW_PARAM_INVALID", "unknown params", exit = 3)
+        val params = (pending?.params ?: args.params).toMutableMap()
+        if (pending == null) {
+            val missing = spec.requiredParams - params.keys
+            if (missing.isNotEmpty() ||
+                (params["keyword"]?.length ?: 0) > 32 ||
+                (params["product_query"]?.length ?: 0) > 64
+            ) {
+                return failure(
+                    "E_FLOW_PARAM_INVALID",
+                    "required params: ${spec.requiredParams.joinToString(",")}",
+                    exit = 3,
+                )
+            }
+            if (!declaredParams.containsAll(params.keys)) {
+                return failure("E_FLOW_PARAM_INVALID", "unknown params", exit = 3)
+            }
+        } else if (args.params.isNotEmpty()) {
+            // 续跑只接受票据里保存的参数；额外 --param 会绕过原授权上下文。
+            return failure("E_FLOW_PARAM_INVALID", "resume does not accept params", exit = 3)
         }
-        var effectiveMaxCents: Long? = null
-        if (args.capability == "checkout_to_confirm") {
+        if (pending == null && args.selection != null) {
+            return failure("E_FLOW_PARAM_INVALID", "selection is only valid with --resume", exit = 3)
+        }
+        var effectiveMaxCents: Long? = pending?.effectiveMaxCents
+        if (args.capability == "checkout_to_confirm" && pending == null) {
             val maxYuan = params["max_amount"]?.toDoubleOrNull()
                 ?: return failure("E_FLOW_PARAM_INVALID", "max_amount must be numeric", exit = 3)
             val requestedCents = (maxYuan * 100).roundToInt().toLong()
@@ -328,6 +357,38 @@ class A11yFlowOffloadHandler(
             is A11yFlowPlanParseResult.Ok -> parsed.plan
             is A11yFlowPlanParseResult.Failed ->
                 return failure("E_FLOW_CONTRACT_INVALID", "a11y flow parse failed: ${parsed.code}", exit = 3)
+        }
+        val resumeFrom = pending?.nextStepIndex
+        if (pending != null && (resumeFrom == null || resumeFrom !in plan.steps.indices)) {
+            return failure("E_FLOW_HANDOFF_INVALID", "handoff has no remaining step", exit = 4)
+        }
+        val initialSelection = if (pending == null) null else {
+            val parsedRef = args.selection?.let {
+                ProductRef.parse(it)
+                    ?: return failure(
+                        "E_FLOW_PARAM_INVALID",
+                        "selection must be store|title|unit_price_cents",
+                        exit = 3,
+                    )
+            }
+            when {
+                parsedRef != null -> SelectedProduct(
+                    title = parsedRef.title,
+                    unitPriceCents = parsedRef.unitPriceCents,
+                    quantity = (params["quantity"]?.toIntOrNull() ?: 1).coerceIn(1, 20),
+                    storeName = parsedRef.store,
+                    freeDelivery = pending.selection?.freeDelivery,
+                    reasons = listOf("交接后由 agent 完成加购"),
+                    cartTotalBeforeCents = pending.selection?.cartTotalBeforeCents
+                        ?: pending.pageCartCents,
+                )
+                pending.selection != null -> pending.selection
+                else -> return failure(
+                    "E_FLOW_HANDOFF_SELECTION_REQUIRED",
+                    "resume requires --selection store|title|unit_price_cents",
+                    exit = 4,
+                )
+            }
         }
         val grantMax = effectiveMaxCents ?: spec.maxAmountCents
         val grant = Grant(
@@ -365,10 +426,46 @@ class A11yFlowOffloadHandler(
             stepAuthorizer = authorizer::authorizeStep,
             stepObserver = { events += it },
         )
+        // 票据在真正开始页面动作前消费，防止同一 token 被并发重放。
+        pending?.let { PENDING_HANDOFFS.remove(it.token) }
         val started = System.nanoTime()
-        val result = runner.run(PACKAGE_NAME, plan.withGestureFallbackForOrder(), params)
+        val result = runner.run(
+            PACKAGE_NAME,
+            plan.withGestureFallbackForOrder(),
+            params,
+            startIndex = resumeFrom ?: 0,
+            initialSelection = initialSelection,
+            initialCheckoutExpectedCents = pending?.checkoutExpectedCents,
+        )
         val elapsed = (System.nanoTime() - started) / 1_000_000
         if (result is A11yFlowResult.Failed) {
+            val handoff = if (plan.advisory && handoffEligible(result) &&
+                result.stepIndex + 1 < plan.steps.size
+            ) {
+                buildHandoff(
+                    runId = runId,
+                    capability = args.capability,
+                    sha = sha,
+                    plan = plan,
+                    params = params,
+                    failed = result,
+                    events = events,
+                    effectiveMaxCents = effectiveMaxCents,
+                    carriedSelection = initialSelection ?: result.selection,
+                    carriedCheckoutCents = pending?.checkoutExpectedCents,
+                    carriedCartCents = pending?.pageCartCents,
+                )
+            } else {
+                null
+            }
+            if (handoff != null) {
+                val audited = orderTrace(
+                    runId, args.capability, spec, "HANDOFF ${result.code}", 0,
+                    events, request.sessionId, handoff,
+                )
+                if (audited.exitCode != 0) return audited
+                return NativeOffloadResult(0, handoff)
+            }
             return orderTrace(runId, args.capability, spec, result.code, 4, events, request.sessionId,
                 failureJson(
                     result.code,
@@ -434,6 +531,279 @@ class A11yFlowOffloadHandler(
         }
         return NativeOffloadResult(0, transcript)
     }
+
+    /**
+     * advisory 流程的步骤失败是否允许交还 agent。
+     *
+     * 敏感页、越权、金额闸门和参数错误必须保持终止：把它们变成“接手”会
+     * 绕过安全边界。其余步骤级失败（找不到/多规格/价格不可读/超时等）都
+     * 可以在保留现场的前提下交还。
+     */
+    private fun handoffEligible(failed: A11yFlowResult.Failed): Boolean {
+        if (failed.requiresHuman) return false
+        if (failed.reason == A11yFailureReason.SENSITIVE_BLOCKED ||
+            failed.reason == A11yFailureReason.UNAUTHORIZED
+        ) {
+            return false
+        }
+        return failed.code !in TERMINAL_FAILURE_CODES
+    }
+
+    /**
+     * 生成交接响应：页面标识、可见文本、可交互元素、候选、失败步和续跑票据。
+     * 读不到安全快照时返回 null，由调用方退回原来的终止性失败。
+     */
+    private fun buildHandoff(
+        runId: String,
+        capability: String,
+        sha: String,
+        plan: A11yFlowPlan,
+        params: Map<String, String>,
+        failed: A11yFlowResult.Failed,
+        events: List<FlowStepEvent>,
+        effectiveMaxCents: Long?,
+        carriedSelection: SelectedProduct?,
+        carriedCheckoutCents: Int?,
+        carriedCartCents: Int?,
+    ): String? {
+        val snapshot = runCatching { driver.snapshot() }.getOrNull() ?: return null
+        if (snapshot.packageName != PACKAGE_NAME) return null
+        if (SensitivePageGuard.containsBlockedText(snapshot)) return null
+        val model = PageModelReader.read(snapshot)
+        if (model.sensitive) return null
+        val candidates = PageModelReader.candidates(snapshot, includeUnpriced = true)
+        val selection = carriedSelection ?: inferHandoffSelection(
+            step = plan.steps.getOrNull(failed.stepIndex),
+            params = params,
+            candidates = candidates,
+            pageCartCents = carriedCartCents ?: model.cart?.totalCents,
+        )
+        val token = runId + "-" + UUID.randomUUID().toString().take(8)
+        pruneExpiredHandoffs()
+        PENDING_HANDOFFS[token] = PendingHandoff(
+            token = token,
+            runId = runId,
+            capability = capability,
+            contractSha256 = sha,
+            params = params.toMap(),
+            nextStepIndex = failed.stepIndex + 1,
+            effectiveMaxCents = effectiveMaxCents,
+            selection = selection,
+            checkoutExpectedCents = carriedCheckoutCents ?: model.checkout?.amountCents,
+            pageCartCents = model.cart?.totalCents,
+            expiresAtEpochMs = clock() + HANDOFF_TTL_MS,
+        )
+
+        val failure = JSONObject()
+            .put("step_index", failed.stepIndex)
+            .put("op", plan.steps.getOrNull(failed.stepIndex)?.wireName ?: "unknown")
+            .put("code", failed.code)
+            .put("message", handoffMessage(failed.code, failed.reason))
+            .apply {
+                failed.reason?.let { put("reason", it.wireName) }
+                if (failed.details.isNotEmpty()) {
+                    put("details", JSONObject().apply {
+                        failed.details.forEach { (key, value) -> put(key, value) }
+                    })
+                }
+            }
+        val page = pageJson(snapshot, model, candidates)
+        val resume = JSONObject()
+            .put("token", token)
+            .put("selection_format", "store|title|unit_price_cents")
+            .put("argv", resumeArgv(capability, token, selection = null))
+            .put("argv_with_selection", resumeArgv(capability, token, selection = "<store>|<title>|<unit_price_cents>"))
+        val data = JSONObject()
+            .put("status", "handoff")
+            .put("requires_action", true)
+            .put("run_id", runId)
+            .put("contract_id", CONTRACT_ID)
+            .put("capability", capability)
+            .put("contract_sha256", sha)
+            .put("failure", failure)
+            .put("steps", stepsJson(events))
+            .put("page", page)
+            .put("remaining_steps", JSONArray(plan.steps
+                .drop(failed.stepIndex + 1)
+                .map { it.wireName }))
+            .put("resume", resume)
+            .put(
+                "instructions",
+                "契约流程在第 ${failed.stepIndex} 步（${plan.steps.getOrNull(failed.stepIndex)?.wireName}）失败，" +
+                    "控制权交还给你。请根据 page 里的页面/窗口、可见文本、可交互元素和候选，用现有工具完成剩余动作；" +
+                    "完成后调用 resume.argv 续跑。若你实际加购的商品与自动推断不同，使用 argv_with_selection，" +
+                    "把占位符替换为真实的「店铺|标题|单价分」。敏感页、越权与金额闸门失败不会交接。",
+            )
+        return JSONObject().put("ok", true).put("data", data).toString()
+    }
+
+    private fun handoffMessage(code: String, reason: A11yFailureReason?): String = when (code) {
+        "E_FLOW_MULTI_SPEC_UNSUPPORTED" -> "商品需要选择规格，契约未内置规格选择"
+        "E_FLOW_PRICE_UNREADABLE" -> "匹配到候选商品，但价格不可读"
+        "E_FLOW_SELECTION_NO_MATCH" -> "没有匹配到可加购的商品"
+        "E_FLOW_TARGET_EXHAUSTED" -> "候选商品连续操作失败"
+        "E_FLOW_ADD_CART_FAILED" -> "加购动作失败"
+        "E_FLOW_TIMEOUT" -> "等待页面或操作超时"
+        "E_FLOW_CART_UNREADABLE" -> "购物车总额不可读"
+        else -> reason?.wireName ?: "step failed"
+    }
+
+    private fun resumeArgv(capability: String, token: String, selection: String?): JSONArray = JSONArray().apply {
+        put("run")
+        put("--contract"); put(CONTRACT_ID)
+        put("--capability"); put(capability)
+        put("--resume"); put(token)
+        if (selection != null) {
+            put("--selection"); put(selection)
+        }
+        put("--json")
+    }
+
+    /**
+     * 只做“无歧义”的自动选品：唯一一个带价格的候选且标题包含查询词。
+     * 多候选或价格不可读时不猜，留给 agent 通过 --selection 明确指定。
+     */
+    private fun inferHandoffSelection(
+        step: A11yFlowStep?,
+        params: Map<String, String>,
+        candidates: List<pocketagent.engines.a11y.CandidateFact>,
+        pageCartCents: Int?,
+    ): SelectedProduct? {
+        val select = step as? A11yFlowStep.SelectProduct ?: return null
+        val query = params[select.queryParam]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val tokens = query.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val matches = candidates.filter { candidate ->
+            candidate.unitPriceCents > 0 && tokens.all { token ->
+                candidate.title.contains(token, ignoreCase = true)
+            }
+        }
+        if (matches.size != 1) return null
+        val candidate = matches.single()
+        val quantity = (params[select.quantityParam]?.toIntOrNull() ?: 1).coerceIn(1, 20)
+        return SelectedProduct(
+            title = candidate.title,
+            unitPriceCents = candidate.unitPriceCents,
+            quantity = quantity,
+            storeName = candidate.storeName,
+            freeDelivery = candidate.freeDelivery,
+            reasons = listOf("交接现场唯一匹配"),
+            cartTotalBeforeCents = pageCartCents,
+        )
+    }
+
+    /** 现场只给判断下一步所需的摘要；节点数与文本都截断，避免把整棵树塞给模型。 */
+    private fun pageJson(
+        snapshot: A11ySnapshot,
+        model: PageModel,
+        candidates: List<pocketagent.engines.a11y.CandidateFact>,
+    ): JSONObject {
+        val visible = linkedSetOf<String>()
+        for (node in snapshot.nodes) {
+            if (node.sensitive != false) continue
+            node.text.trim().takeIf { it.isNotEmpty() }?.let { visible += it }
+            node.description.trim().takeIf { it.isNotEmpty() }?.let { visible += it }
+            if (visible.size >= MAX_HANDOFF_TEXTS) break
+        }
+        val interactive = JSONArray()
+        // RPK WebView 的文本/「选规格」常暴露为 clickable=false；只收 clickable
+        // 会让 agent 看得到文字却拿不到坐标。这里收所有可命名节点并显式标注
+        // clickable，同时给出 bounds 与中心点，agent 可自己决定语义点击还是坐标点击。
+        snapshot.nodes.asSequence()
+            .filter { node ->
+                node.sensitive == false && (
+                    node.clickable || node.text.isNotBlank() ||
+                        node.description.isNotBlank() || node.resourceId.isNotBlank()
+                    )
+            }
+            .take(MAX_HANDOFF_INTERACTIVE)
+            .forEach { node ->
+                val item = JSONObject()
+                    .put("id", node.id)
+                    .put("text", node.text)
+                    .put("description", node.description)
+                    .put("resource_id", node.resourceId)
+                    .put("bounds", node.bounds)
+                    .put("clickable", node.clickable)
+                OrderPageParser.parseBounds(node.bounds)?.let { bounds ->
+                    item.put(
+                        "center",
+                        JSONObject()
+                            .put("x", (bounds[0] + bounds[2]) / 2)
+                            .put("y", (bounds[1] + bounds[3]) / 2),
+                    )
+                }
+                interactive.put(item)
+            }
+        val candidateArray = JSONArray()
+        candidates.take(MAX_HANDOFF_CANDIDATES).forEach { candidate ->
+            val node = snapshot.nodes.getOrNull(candidate.nodeIndex)
+            val item = JSONObject()
+                .put("ref", candidate.ref.wire())
+                .put("title", candidate.title)
+                .put("unit_price_cents", candidate.unitPriceCents)
+                .put("store_name", candidate.storeName)
+                .put("on_screen", candidate.onScreen)
+                .put("free_delivery", candidate.freeDelivery ?: JSONObject.NULL)
+                .put("delivery_fee_cents", candidate.deliveryFeeCents ?: JSONObject.NULL)
+                .put("min_order_cents", candidate.minOrderCents ?: JSONObject.NULL)
+            node?.let {
+                item.put("bounds", it.bounds).put("clickable", it.clickable)
+                OrderPageParser.parseBounds(it.bounds)?.let { bounds ->
+                    item.put(
+                        "center",
+                        JSONObject()
+                            .put("x", (bounds[0] + bounds[2]) / 2)
+                            .put("y", (bounds[1] + bounds[3]) / 2),
+                    )
+                }
+            }
+            candidateArray.put(item)
+        }
+        val page = JSONObject()
+            .put("package", snapshot.packageName)
+            .put("window", snapshot.window)
+            .put("screen", model.screen)
+            .put("node_count", snapshot.nodes.size)
+            .put("visible_texts", JSONArray(visible.toList()))
+            .put("interactive", interactive)
+            .put("candidates", candidateArray)
+        model.cart?.let {
+            page.put(
+                "cart",
+                JSONObject()
+                    .put("total_cents", it.totalCents)
+                    .put("min_order_gap_cents", it.minOrderGapCents ?: JSONObject.NULL),
+            )
+        }
+        model.checkout?.let {
+            page.put(
+                "checkout",
+                JSONObject()
+                    .put("amount_cents", it.amountCents ?: JSONObject.NULL)
+                    .put("sensitive", it.sensitive),
+            )
+        }
+        return page
+    }
+
+    private fun pruneExpiredHandoffs() {
+        val now = clock()
+        PENDING_HANDOFFS.entries.removeIf { it.value.expiresAtEpochMs < now }
+    }
+
+    private data class PendingHandoff(
+        val token: String,
+        val runId: String,
+        val capability: String,
+        val contractSha256: String,
+        val params: Map<String, String>,
+        val nextStepIndex: Int,
+        val effectiveMaxCents: Long?,
+        val selection: SelectedProduct?,
+        val checkoutExpectedCents: Int?,
+        val pageCartCents: Int?,
+        val expiresAtEpochMs: Long,
+    )
 
     /** 0.4.0 原语入口：一次调用一个语义动作；observe 只读，其余逐动作授权。 */
     private fun handlePrimitive(request: NativeOffloadRequest): NativeOffloadResult {
@@ -974,6 +1344,8 @@ class A11yFlowOffloadHandler(
         NativeOffloadResult(
             2,
             "usage: android-a11y-flow-cli run --contract <id> --capability <name> [--param k=v] --json\n" +
+                "       android-a11y-flow-cli run --contract <id> --capability <name> --resume <token> " +
+                "[--selection store|title|unit_price_cents] --json\n" +
                 "       android-a11y-flow-cli primitive --contract <id> --op <op> [--param k=v] --json\n",
         )
 
@@ -996,18 +1368,24 @@ class A11yFlowOffloadHandler(
         val contract: String,
         val capability: String,
         val params: Map<String, String>,
+        val resume: String? = null,
+        val selection: String? = null,
     ) {
         companion object {
             fun parse(args: List<String>): RunArgs? {
                 if (args.firstOrNull() != "run") return null
                 var contract: String? = null
                 var capability: String? = null
+                var resume: String? = null
+                var selection: String? = null
                 val params = linkedMapOf<String, String>()
                 var index = 1
                 while (index < args.size) {
                     when (val key = args[index]) {
                         "--contract" -> contract = args.getOrNull(++index)
                         "--capability" -> capability = args.getOrNull(++index)
+                        "--resume" -> resume = args.getOrNull(++index)
+                        "--selection" -> selection = args.getOrNull(++index)
                         "--param" -> {
                             val pair = args.getOrNull(++index) ?: return null
                             val sep = pair.indexOf('=')
@@ -1019,8 +1397,10 @@ class A11yFlowOffloadHandler(
                     }
                     index++
                 }
-                return if (contract.isNullOrBlank() || capability.isNullOrBlank()) null
-                else RunArgs(contract, capability, params)
+                if (contract.isNullOrBlank() || capability.isNullOrBlank()) return null
+                if (resume != null && resume.isBlank()) return null
+                if (selection != null && selection.isBlank()) return null
+                return RunArgs(contract, capability, params, resume, selection)
             }
         }
     }
@@ -1077,6 +1457,30 @@ class A11yFlowOffloadHandler(
         const val CONTRACT_SHA256 = "f5226822ecf2daba052cc3c2ee37004a8349a520285d3121679949b9885996db"
         const val LEDGER_RELATIVE_PATH = "pocket-agent/audit/ledger.jsonl"
         private const val GRANT_TTL_MS = 5 * 60 * 1000L
+        /** 交接票据只在一次真实接手窗口内有效，避免跨会话重放。 */
+        private const val HANDOFF_TTL_MS = 5 * 60 * 1000L
+        private const val MAX_HANDOFF_TEXTS = 60
+        private const val MAX_HANDOFF_INTERACTIVE = 50
+        private const val MAX_HANDOFF_CANDIDATES = 30
+
+        /**
+         * advisory 流程失败后的短期交接票据。进程内共享，保证生产单例与调试 RPC
+         * 新建的 handler 看到同一张票据；带 TTL 且单次使用。
+         */
+        private val PENDING_HANDOFFS = ConcurrentHashMap<String, PendingHandoff>()
+
+        /**
+         * 这些失败必须保持终止：敏感页/越权/金额闸门/参数错误不能变成
+         * “agent 接手”来绕过原有安全边界。
+         */
+        private val TERMINAL_FAILURE_CODES = setOf(
+            "E_FLOW_SENSITIVE_BLOCKED",
+            "E_FLOW_UNAUTHORIZED",
+            "E_FLOW_STEP_UNAUTHORIZED",
+            "E_FLOW_AMOUNT_EXCEEDED",
+            "E_FLOW_AMOUNT_MISMATCH",
+            "E_FLOW_PARAM_INVALID",
+        )
 
         /**
          * 契约 `checkout_to_confirm.max_amount` 声明的单笔上限（分）：契约描述为
