@@ -89,6 +89,18 @@ internal object PocketCapabilitySelector {
             "无",
         ),
         Advertised(
+            "cn.douban.want",
+            "mark_want",
+            "豆瓣电影标记「想看」（L2 写，必须用户确认）",
+            "params={\"subject_id\":\"1292052\"}（豆瓣条目 id，必填）",
+        ),
+        Advertised(
+            "cn.douban.want",
+            "undo_mark_want",
+            "撤销豆瓣电影「想看」（L2 写，必须用户确认）",
+            "params={\"subject_id\":\"1292052\"}（豆瓣条目 id，必填）",
+        ),
+        Advertised(
             "cn.gov.zuixin",
             "list_latest_policies",
             "中国政府网最新政策",

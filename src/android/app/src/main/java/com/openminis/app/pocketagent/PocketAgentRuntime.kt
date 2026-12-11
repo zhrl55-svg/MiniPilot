@@ -170,6 +170,14 @@ object PocketAgentRuntime {
          * back to the contract's first domain.
          */
         site: String? = null,
+        /**
+         * The same per-capability write switch the facade receives. G1 already
+         * filters unallowed write entries out of the registry; this check keeps
+         * the explicit `E_CAPABILITY_WRITE_DISABLED` wording instead of letting
+         * them look simply unregistered.
+         */
+        writePolicy: pocketagent.core.contract.WritePolicy =
+            pocketagent.core.contract.WritePolicy.DENY_ALL,
     ): SurfaceDecision {
         val contractId = contract.string("contract_id")
             ?: return deny("E_CAPABILITY_CONTEXT", "契约缺少 contract_id")
@@ -214,8 +222,13 @@ object PocketAgentRuntime {
                 ?: return deny("E_CAPABILITY_CONTEXT", "能力缺少 name")
             val actionType = capability.string("action_type")
                 ?: return deny("E_CAPABILITY_CONTEXT", "能力缺少 action_type")
-            if (actionType != "read" && actionType != "query") {
-                return deny("E_CAPABILITY_WRITE_DISABLED", "当前执行面仅开放只读能力")
+            // T-037：写能力由同一个写开关决定，不再在这里硬编码只读。
+            // 未放行的写能力仍报 E_CAPABILITY_WRITE_DISABLED；放行后才进入
+            // 授权/确认卡，由执行面登记项继续校验契约状态与哈希。
+            if (writePolicy.isSwitchable(actionType) &&
+                !writePolicy.allows(actionType, name)
+            ) {
+                return deny("E_CAPABILITY_WRITE_DISABLED", "写能力未在写开关白名单内")
             }
             val authLevel = capability.string("auth_level")
                 ?: return deny("E_CAPABILITY_CONTEXT", "能力缺少 auth_level")
@@ -287,6 +300,11 @@ object PocketAgentRuntime {
          * 测试可直接注入。
          */
         val writePolicy: pocketagent.core.contract.WritePolicy = pocketagent.core.contract.WritePolicy.DENY_ALL,
+        /**
+         * L2 写动作的用户确认接缝。默认拒绝（fail-closed）；生产实现复用
+         * 进程级审批横幅，JVM 测试注入一个立即返回的假实现。
+         */
+        val confirmWrite: suspend (CapabilityWriteConfirmation) -> Boolean = { false },
     )
 
     /**
@@ -320,6 +338,7 @@ object PocketAgentRuntime {
             writePolicy = com.openminis.app.a11yflow.WriteSwitchStore.load(context).let {
                 pocketagent.core.contract.WritePolicy(enabled = it.enabled, allow = it.allow)
             },
+            confirmWrite = { request -> CapabilityWritePrompt.confirm(request) },
         )
     }
 
@@ -406,6 +425,8 @@ object PocketAgentRuntime {
             ?: return failure("E_CAPABILITY_UNKNOWN", toolTitle, contractId)
         val capabilityName = capability.string("name")
             ?: return failure("E_CONTRACT_INVALID", toolTitle, contractId)
+        val declaredAction = capabilityActionType(capability)
+            ?: return failure("E_CAPABILITY_CONTEXT", toolTitle, contractId)
         val isTrain = contractId == PocketCapabilitySelector.TRAIN_CONTRACT_ID &&
             capabilityName == PocketCapabilitySelector.TRAIN_CAPABILITY
         if (!isTrain) {
@@ -429,7 +450,14 @@ object PocketAgentRuntime {
         val decision = if (registeredSite == null) {
             deny("E_CAPABILITY_UNREGISTERED", "$contractId/$capabilityName 未登记到执行面")
         } else {
-            precheck(executionSurface, contract, canonicalContract, capabilityName, registeredSite)
+            precheck(
+                executionSurface,
+                contract,
+                canonicalContract,
+                capabilityName,
+                registeredSite,
+                environment.writePolicy,
+            )
         }
         if (!decision.allowed) {
             val code = decision.code ?: "E_CAPABILITY_UNREGISTERED"
@@ -465,11 +493,84 @@ object PocketAgentRuntime {
         // Authorizer 决定能不能执行；审计等级忠实于契约声明。这里只覆盖
         // 审计展示用的 level，allow/requiresConfirm 仍来自授权层。
         val declaredLevel = declaredAuthLevel(capability)
-        val authorization = authorize(contractId, capabilityName, contract, paramsDigest)
-            .copy(level = declaredLevel)
-        if (!authorization.allow || authorization.requiresConfirm) {
+        val authorization = authorize(
+            contractId,
+            capabilityName,
+            contract,
+            paramsDigest,
+            declaredAction,
+        ).copy(level = declaredLevel)
+        var approvalRef = "auth:${authorization.level.name}:${authorization.reasonCode}"
+        if (!authorization.allow) {
             AppLogger.warning(TAG, "authorization refused: ${authorization.reasonCode}")
+            val deniedAudit = appendAudit(
+                ledger,
+                auditDraft(
+                    kind = AuditKind.DECISION,
+                    sessionId = sessionId,
+                    contractId = contractId,
+                    paramsDigest = paramsDigest,
+                    authLevel = authorization.level,
+                    approvalRef = approvalRef,
+                    result = "denied",
+                    beforeHash = "run:before",
+                    afterHash = "",
+                    evidenceRef = evidenceRef,
+                    scope = authorization.scope,
+                    taskId = authorization.taskId,
+                ),
+            )
+            if (deniedAudit != null) {
+                return failure("E_AUDIT_WRITE_FAILED", toolTitle, contractId)
+            }
             return failure(authorization.reasonCode, toolTitle, contractId)
+        }
+        if (authorization.requiresConfirm) {
+            val confirmed = try {
+                environment.confirmWrite(
+                    writeConfirmation(
+                        contractId = contractId,
+                        capability = capability,
+                        capabilityName = capabilityName,
+                        actionType = declaredAction,
+                        sessionId = sessionId,
+                    ),
+                )
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Exception) {
+                AppLogger.warning(
+                    TAG,
+                    "write confirmation failed: ${error.javaClass.simpleName}: ${error.message}",
+                )
+                false
+            }
+            if (!confirmed) {
+                // 拒绝/超时也是治理结论：写一条 DECISION，页面零执行。
+                approvalRef = "confirm:denied"
+                val deniedAudit = appendAudit(
+                    ledger,
+                    auditDraft(
+                        kind = AuditKind.DECISION,
+                        sessionId = sessionId,
+                        contractId = contractId,
+                        paramsDigest = paramsDigest,
+                        authLevel = authorization.level,
+                        approvalRef = approvalRef,
+                        result = "denied",
+                        beforeHash = "run:before",
+                        afterHash = "",
+                        evidenceRef = evidenceRef,
+                        scope = authorization.scope,
+                        taskId = authorization.taskId,
+                    ),
+                )
+                if (deniedAudit != null) {
+                    return failure("E_AUDIT_WRITE_FAILED", toolTitle, contractId)
+                }
+                return failure("E_USER_DENIED", toolTitle, contractId)
+            }
+            approvalRef = "confirm:approved"
         }
 
         // 5. Proxy gate: capability traffic must stay on the direct path.
@@ -542,7 +643,7 @@ object PocketAgentRuntime {
                 contractId = contractId,
                 paramsDigest = paramsDigest,
                 authLevel = authorization.level,
-                approvalRef = "auth:${authorization.level.name}:${authorization.reasonCode}",
+                approvalRef = approvalRef,
                 result = "ok",
                 beforeHash = "run:before",
                 afterHash = "",
@@ -588,7 +689,7 @@ object PocketAgentRuntime {
                     contractId = contractId,
                     paramsDigest = paramsDigest,
                     authLevel = authorization.level,
-                    approvalRef = "auth:${authorization.level.name}:${authorization.reasonCode}",
+                    approvalRef = approvalRef,
                     result = outcome.traceResult,
                     beforeHash = "trace:before",
                     afterHash = outcomeDigest(outcome),
@@ -1195,14 +1296,18 @@ object PocketAgentRuntime {
         capabilityName: String,
         contract: JsonObject,
         paramsDigest: String,
+        actionType: ActionType,
     ): AuthorizationDecision {
         val version = contract.string("version").orEmpty()
-        // Built-in minimal grant (design §5.7): read-only, global, L0.
+        // The built-in grant is scoped to this contract and this exact action.
+        // A write only reaches here after the write switch and execution
+        // surface admitted it; the Authorizer then decides whether the action
+        // needs a confirmation card (L2) or can run (read/query).
         val grants = GrantSet(
             listOf(
                 Grant(
                     contracts = setOf(contractId),
-                    actions = setOf(ActionType.READ),
+                    actions = setOf(actionType),
                     maxAmount = 0L,
                     contractVersions = mapOf(contractId to version),
                     scope = "global",
@@ -1211,7 +1316,7 @@ object PocketAgentRuntime {
         )
         val request = ActionRequest(
             contractId = contractId,
-            actionType = ActionType.READ,
+            actionType = actionType,
             paramsDigest = paramsDigest,
             nowEpochMs = System.currentTimeMillis(),
             capabilityKnown = true,
@@ -1219,6 +1324,36 @@ object PocketAgentRuntime {
             contractVersion = version,
         )
         return Authorizer.check(request, grants, RedlineList.DEFAULT)
+    }
+
+    /** Contract action_type -> strongly typed request action; unknown fails closed. */
+    private fun capabilityActionType(capability: JsonObject): ActionType? {
+        val raw = capability.string("action_type")?.trim()?.uppercase() ?: return null
+        return ActionType.entries.firstOrNull { it.name == raw }
+    }
+
+    private fun writeConfirmation(
+        contractId: String,
+        capability: JsonObject,
+        capabilityName: String,
+        actionType: ActionType,
+        sessionId: String?,
+    ): CapabilityWriteConfirmation {
+        val title = capability.string("title") ?: "执行写操作"
+        val undo = capability["undo"] as? JsonObject
+        val undoDescription = undo?.string("description")
+        val reversible = capability.boolean("reversible") == true
+        return CapabilityWriteConfirmation(
+            contractId = contractId,
+            capability = capabilityName,
+            actionType = actionType.name.lowercase(),
+            title = title,
+            summary = "将执行「$title」。这会修改你在目标站点上的状态。",
+            detail = "契约：$contractId / $capabilityName",
+            undoDescription = undoDescription,
+            reversible = reversible,
+            sessionId = sessionId,
+        )
     }
 
     // ---------------------------------------------------------------- audit
@@ -1380,6 +1515,12 @@ object PocketAgentRuntime {
     /** The registry plus the raw entries, so the registered site can be found. */
     private class Surface(
         val registry: ExecutionSurfaceRegistry,
+        /**
+         * Every entry in the file, including write entries filtered out of
+         * [registry] by the write switch. [siteFor] uses this list so the
+         * runtime can answer `E_CAPABILITY_WRITE_DISABLED` instead of the
+         * misleading "unregistered" when the switch is simply off.
+         */
         val entries: List<ExecutionSurfaceEntry>,
     ) {
         /**
@@ -1423,7 +1564,7 @@ object PocketAgentRuntime {
             val admissible = ExecutionSurfaceRegistry.admissibleEntries(entries, writePolicy)
             Surface(
                 ExecutionSurfaceRegistry(initialEntries = admissible, writePolicy = writePolicy),
-                admissible,
+                entries,
             )
         } catch (error: Exception) {
             AppLogger.warning(TAG, "execution-surface invalid: ${error.javaClass.simpleName}: ${error.message}")

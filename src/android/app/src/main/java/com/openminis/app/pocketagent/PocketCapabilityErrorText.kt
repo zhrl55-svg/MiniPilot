@@ -20,6 +20,8 @@ internal object PocketCapabilityErrorText {
         "E_CAPABILITY_UNKNOWN" to "契约里没有这个能力（或契约声明了多个能力而未指定），已拒绝执行。",
         "E_CREDENTIAL_INCOMPLETE" to "授权凭据不完整，已拒绝执行。",
         "E_AUDIT_WRITE_FAILED" to "审计写入失败，已停止执行。",
+        "E_USER_DENIED" to "你取消了这次操作，页面没有被修改。",
+        "E_CONFIRM_TIMEOUT" to "确认超时，页面没有被修改。",
 
         // Execution surface.
         "E_CAPABILITY_UNREGISTERED" to "这个能力还没有登记到执行面（或契约未随包发布），已拒绝执行。",
@@ -27,6 +29,8 @@ internal object PocketCapabilityErrorText {
         "E_CAPABILITY_WRITE_DISABLED" to "这个写能力没有在写开关白名单里放行，已拒绝执行。",
         "E_CAPABILITY_PARAMS" to "参数不完整或与契约声明不符，请按该能力的参数要求重试。",
         "E_CAPABILITY_SCRIPT" to "没能从契约生成可执行脚本。",
+        "E_NEEDS_LOGIN" to "需要你先登录豆瓣，登录后我再继续；我不会替你登录。",
+        "E_LAYOUT_DRIFT" to "豆瓣页面结构变了，找不到「想看」按钮，已停止，没有点击。",
         "E_CAPABILITY_EXECUTOR_UNAVAILABLE" to "这个能力没有可用的执行器，已拒绝执行。",
         "E_CONTRACT_INVALID" to "契约无效，已停止执行。",
 
