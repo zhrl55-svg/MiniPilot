@@ -1454,7 +1454,9 @@ class A11yFlowOffloadHandler(
         const val PACKAGE_NAME = "com.huawei.fastapp"
         const val CONTRACT_ASSET = "contracts/drafts/cn.meituan.waimai.quickapp.json"
         const val SURFACE_ASSET = "contracts/.execution-surface.json"
-        const val CONTRACT_SHA256 = "f5226822ecf2daba052cc3c2ee37004a8349a520285d3121679949b9885996db"
+        // 2026-12-11: pocket-agent T-018 将本契约重签为 Ed25519（signature 块变化），
+        // 原始字节由 14007B/f5226822 变为 14234B/4944a239。契约的 a11y_flow 与能力未改。
+        const val CONTRACT_SHA256 = "4944a23922c27577ff3122904c0d67429c542f91ed1c6254b281b5e58eee295b"
         const val LEDGER_RELATIVE_PATH = "pocket-agent/audit/ledger.jsonl"
         private const val GRANT_TTL_MS = 5 * 60 * 1000L
         /** 交接票据只在一次真实接手窗口内有效，避免跨会话重放。 */

@@ -1,5 +1,6 @@
 package com.openminis.app.a11yflow
 
+import com.openminis.app.pocketagent.ContractSignatureVerifier
 import com.openminis.app.pocketagent.PocketContractCanonicalizer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -31,6 +32,15 @@ object A11yFlowGovernance {
     const val E_CONTRACT_INVALID = "E_FLOW_CONTRACT_INVALID"
 
     private const val SIGNATURE_SCHEME = "canonical-json-sha256"
+    private const val SIGNATURE_SCHEME_ED25519 = "ed25519"
+
+    // pocket-agent 的 official Ed25519 公钥（与 contracts/ 的 key_id=pocket-official-2026 对应）。
+    // 公钥可公开；私钥只在发布者本机。轮换密钥时同步替换此处与 contracts/。
+    private val OFFICIAL_PUBLIC_KEY_PEM = """
+        -----BEGIN PUBLIC KEY-----
+        MCowBQYDK2VwAyEAGYHNsCzCkPlXX1RDlsJBmDb1HTGBgdFB+UGshSDxNS4=
+        -----END PUBLIC KEY-----
+    """.trimIndent()
 
     /**
      * 治理判定结果。[detail] 是附加到错误输出里的可读明细（JSONObject），
@@ -213,15 +223,23 @@ object A11yFlowGovernance {
     /** 返回 null 表示签名有效，否则返回问题描述。 */
     private fun verifySignature(contract: JsonObject, signature: JsonObject): String? {
         val scheme = signature.string("scheme")
-        if (scheme != SIGNATURE_SCHEME) return "scheme=${scheme ?: "missing"}"
         val signedBy = signature.string("signed_by")
         if (signedBy.isNullOrBlank()) return "signed_by 缺失"
-        val expected = signature.string("sha256")
-        if (expected.isNullOrBlank()) return "sha256 缺失"
-        val unsigned = JsonObject(contract.filterKeys { it != "signature" })
-        val actual = PocketContractCanonicalizer.sha256(PocketContractCanonicalizer.canonicalJson(unsigned))
-        if (!actual.equals(expected, ignoreCase = true)) return "内容哈希与签名不一致"
-        return null
+        return when (scheme) {
+            SIGNATURE_SCHEME_ED25519 -> {
+                val check = ContractSignatureVerifier.verify(contract, OFFICIAL_PUBLIC_KEY_PEM)
+                if (check.ok) null else "ed25519 ${check.reason}"
+            }
+            SIGNATURE_SCHEME -> {
+                // 旧 scheme 只能防篡改、不防伪造；保留以兼容未迁移契约，新契约一律 ed25519。
+                val expected = signature.string("sha256")
+                if (expected.isNullOrBlank()) return "sha256 缺失"
+                val unsigned = JsonObject(contract.filterKeys { it != "signature" })
+                val actual = PocketContractCanonicalizer.sha256(PocketContractCanonicalizer.canonicalJson(unsigned))
+                if (!actual.equals(expected, ignoreCase = true)) "内容哈希与签名不一致" else null
+            }
+            else -> "scheme=${scheme ?: "missing"}"
+        }
     }
 
     /**
