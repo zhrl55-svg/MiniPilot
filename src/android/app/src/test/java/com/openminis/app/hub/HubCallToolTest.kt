@@ -58,6 +58,12 @@ class HubCallToolTest {
         assertTrue("rules.clear" in HubCallTool.ACTIONS)
     }
 
+    /** [T-hub-message-push] The model needs a way to start a chat, not only reply. */
+    @Test
+    fun `real-time message is offered`() {
+        assertTrue("message" in HubCallTool.ACTIONS)
+    }
+
     /**
      * [T-hub-receipt] A notify may carry a machine-readable handover. A
      * broken one is refused on the phone — before anything goes on the wire

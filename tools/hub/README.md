@@ -124,7 +124,7 @@ rem 或：cscript //nologo tools\hub\install_startup.vbs
 
 | 契约条款 | 本实现 | 原因 |
 |---|---|---|
-| C4.3 账号级 push（`event{to}`） | **未实现**，只做挂 call 的 `event{id}` | ② 场景下每次审批都有 call 顶着；push 留给「PC 主动发起」的后续版本 |
+| C4.3 账号级 push（`event{to}`） | **已实现**，`approval` / `approval_result` / `message` 三个 stage | ② 场景下每次审批都有 call 顶着；`message` 是 2026-12-11 为 PC↔手机实时聊天加的 |
 | C6.1 `stop{call}` | 返回 `{stopped:false}`，绝不强杀已在跑的命令 | 强杀一个写了一半的 `rm` 比让它跑完更危险 |
 | C7.3 断线重放 | 执行器内存里去重（`_done` 保留 500 条） | 中继重启后能挡住「重连又重发」，跨进程重启挡不住 |
 | C3.2 `open` | 未实现 | 它会拉起 GUI，语义依赖桌面环境，先放着 |
@@ -165,8 +165,27 @@ rem 或：cscript //nologo tools\hub\install_startup.vbs
 - **`cmd_repr` 审计**：每条 `shell` call 的 journal 里多一个 `cmd_repr` 字段（原命令的 repr），
   手机侧 `Hub.call` / `HubClient.send` 各记一条同样的 repr —— 引号在哪一跳被吃掉，两边一对就知道。
 
+## 实时消息（2026-12-11）
+
+`message` 是账号级 `event`，不是 call：没有 15 分钟超时，也不需要对方执行动作。
+方向是双向的——PC 可以主动发，手机也可以主动发。
+
+- **relay**：`link.PUSH_STAGES` 与线上 `dev_relay.py` 都已放行 `message`；限额仍是 30 条/分钟、单条 ≤16KB。
+- **PC 端**：`executor.py` 在 `127.0.0.1:8791` 开一个 loopback 控制接口（token 在 `hub_control_token.txt`）：
+  - `GET /status` → `{device_id, connected, devices, last_peer, inbox}`
+  - `POST /send` → `{"to": "...", "text": "...", "reply": true|false}`
+  - 收到的 `message` 追加到 `pc_inbox.jsonl`，并弹 Windows Toast。
+- **手机端**：`HubChat` 收到 `stage:"message"` 后，在持久化的 `WorkBuddy` 会话里跑一轮
+  `HeadlessChatRunner`，把回复作为下一条 `message` 发回；`reply:false` 只通知、不跑 turn。
+  `hub_call` 新增 `action:"message"`，所以手机也能主动发起。
+- **PC 侧工具**：`tools/minipilot-bridge/hub_chat.py`（手动收发）与
+  `hub_reply_watch.py`（常驻代答，调本机 Claude Code CLI；默认不装，VBS 在
+  `tools/minipilot-bridge/run_auto_reply.vbs`）。
+- 实测：PC→手机 4 秒内自动回；手机→PC 后 PC 代答约 16 秒回；手机收到 `reply:false` 不重复跑 agent。
+
 ## 下一步
 
-1. 换真中继：把 `relay` 指向 Tailscale 上的实例，`api_key` 换成 `nm_…`，`executor.py` 不动。
-2. Minis 侧：`HubClient` + `Hub` + `HubService`，把 `call` 包成工具的 `hub_call`（设备名动态列进工具描述，结果回灌必须带来源标记）。
-3. 补 `event{to}` push，才能覆盖「电脑自己发起的方向」。
+1. `message` 离线队列：现在中继不持久化，手机/PC 断线期间的推送会丢。
+2. 多线程/会话：目前所有消息落在同一个「WorkBuddy」会话；需要按 `thread` 字段分会话。
+3. WorkBuddy 本体后台唤醒：PC 代答目前是 Claude Code；等 WorkBuddy 有本地唤醒 API 再换回本体。
+4. 中继鉴权与 TLS：线上仍是 dev_relay + tailscale serve，生产要换成正式中继。

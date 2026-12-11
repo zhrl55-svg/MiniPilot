@@ -41,11 +41,15 @@ import base64
 import json
 import os
 import platform
+import queue
+import secrets
 import socket
 import subprocess
 import sys
+import threading
 import time
 import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 try:
@@ -62,6 +66,17 @@ HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "hub_device.json"
 PROTO_VERSION = "0.1"
 ACTIONS = ["info", "shell", "files", "file.get", "file.put", "screen"]
+
+# [T-hub-message-push] Account-level chat messages arrive as
+# event{to, body:{stage:"message"}}. The relay forwards them; this executor
+# appends them to a local inbox and pops a Windows toast. A loopback control
+# server lets WorkBuddy *send* one without opening a second hub connection
+# (two sockets with the same key would fight over the device id).
+INBOX_PATH = HERE / "pc_inbox.jsonl"
+CONTROL_TOKEN_PATH = HERE / "hub_control_token.txt"
+CONTROL_PORT = int(os.environ.get("HUB_CONTROL_PORT", "8791"))
+CONTROL_HOST = "127.0.0.1"
+NOTIFY_SCRIPT = Path(__file__).resolve().parent / "notify.py"
 
 STARTED = time.time()
 
@@ -400,6 +415,157 @@ DISPATCH = {
 }
 
 
+# ------------------------------------------------------------ message push
+
+
+def control_token() -> str:
+    """Per-install token for the loopback send endpoint.
+
+    The endpoint binds 127.0.0.1, so the token guards against another local
+    process (or a browser page that guessed the port), not against the LAN.
+    """
+    try:
+        token = CONTROL_TOKEN_PATH.read_text(encoding="utf-8").strip()
+        if token:
+            return token
+    except OSError:
+        pass
+    token = secrets.token_urlsafe(24)
+    try:
+        CONTROL_TOKEN_PATH.write_text(token, encoding="utf-8")
+    except OSError:
+        pass
+    return token
+
+
+def append_inbox(frame: dict) -> dict:
+    """Persist one inbound event; WorkBuddy tails this file."""
+    sender = frame.get("from") or {}
+    body = frame.get("body") or {}
+    rec = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "from": {
+            "id": sender.get("id", ""),
+            "name": sender.get("name", ""),
+            "kind": sender.get("kind", ""),
+        },
+        "stage": body.get("stage", ""),
+        "id": body.get("id", ""),
+        "text": body.get("text", ""),
+        "reply_to": body.get("reply_to"),
+        "reply": body.get("reply"),
+        "error": body.get("error"),
+    }
+    try:
+        with open(INBOX_PATH, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        log("chat", f"cannot append inbox: {exc}")
+    return rec
+
+
+def popup(title: str, body: str) -> None:
+    """Best-effort desktop toast; never blocks or kills the link."""
+    if not NOTIFY_SCRIPT.exists():
+        return
+    try:
+        subprocess.Popen(
+            [sys.executable, str(NOTIFY_SCRIPT), title, body[:240]],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=NO_WINDOW,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log("chat", f"toast failed: {type(exc).__name__}: {exc}")
+
+
+class ControlHandler(BaseHTTPRequestHandler):
+    """Loopback API for the PC-side agent (WorkBuddy).
+
+    GET  /status  -> device id, connected, relay device table, inbox path
+    POST /send    -> {"to": "...", "text": "...", "reply": true|false}
+                     queues event{stage:"message"} on the live hub socket
+    """
+
+    executor = None  # type: ignore[assignment]
+
+    def log_message(self, fmt: str, *args) -> None:  # noqa: A003
+        log("control", fmt % args)
+
+    def _json(self, code: int, payload: dict) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        try:
+            self.wfile.write(raw)
+        except OSError:
+            pass
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path != "/status":
+            self._json(404, {"error": "not_found"})
+            return
+        ex = self.executor
+        self._json(200, {
+            "device_id": ex.cfg.get("device_id") if ex else "",
+            "connected": bool(ex and ex.connected),
+            "devices": list(ex.devices) if ex else [],
+            "inbox": str(INBOX_PATH),
+        })
+
+    def do_POST(self) -> None:  # noqa: N802
+        if self.path != "/send":
+            self._json(404, {"error": "not_found"})
+            return
+        if self.headers.get("X-Hub-Token") != control_token():
+            self._json(401, {"error": "bad_token"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 64 * 1024:
+            self._json(400, {"error": "bad_length"})
+            return
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            self._json(400, {"error": f"bad_json: {exc}"})
+            return
+        to = str(data.get("to") or "").strip()
+        text = str(data.get("text") or "").strip()
+        if not to or not text:
+            self._json(400, {"error": "to_and_text_required"})
+            return
+        msg_id = str(data.get("id") or f"pc-{int(time.time() * 1000)}")
+        body = {
+            "stage": "message",
+            "id": msg_id,
+            "text": text[:8000],
+            "reply": bool(data.get("reply", True)),
+        }
+        if data.get("reply_to"):
+            body["reply_to"] = str(data["reply_to"])
+        ex = self.executor
+        queued = ex.enqueue_event(to, body) if ex else False
+        self._json(202 if queued else 503, {"queued": queued, "id": msg_id})
+
+
+def start_control_server(executor: "Executor") -> None:
+    ControlHandler.executor = executor
+    try:
+        server = ThreadingHTTPServer((CONTROL_HOST, CONTROL_PORT), ControlHandler)
+    except OSError as exc:
+        log("control", f"not started on {CONTROL_HOST}:{CONTROL_PORT}: {exc}")
+        return
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, name="hub-control", daemon=True).start()
+    log("control", f"listening on http://{CONTROL_HOST}:{CONTROL_PORT}")
+
+
 # --------------------------------------------------------------- client
 
 
@@ -407,6 +573,11 @@ class Executor:
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self.ws = None
+        self.connected = False
+        self.devices: list[dict] = []
+        # Only the main recv loop touches the socket. Other threads queue
+        # frames here; a bounded queue fails loudly instead of growing.
+        self.outbox: queue.Queue = queue.Queue(maxsize=64)
 
     def hello_frame(self) -> dict:
         return {
@@ -424,21 +595,62 @@ class Executor:
     def send(self, frame: dict) -> None:
         self.ws.send(json.dumps(frame, ensure_ascii=False))
 
+    def enqueue_event(self, to: str, body: dict) -> bool:
+        """Queue an account-level event for the live socket."""
+        if not self.connected:
+            return False
+        try:
+            self.outbox.put_nowait({"type": "event", "to": to, "body": body})
+            return True
+        except queue.Full:
+            log("chat", "outbox full (64) — dropping message")
+            return False
+
+    def drain_outbox(self) -> None:
+        while True:
+            try:
+                frame = self.outbox.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                self.send(frame)
+                body = frame.get("body") or {}
+                log("chat", f"sent message {body.get('id')} to {frame.get('to')}")
+            except Exception as exc:  # noqa: BLE001
+                log("chat", f"send failed: {type(exc).__name__}: {exc}")
+                return
+
     def handle(self, frame: dict) -> None:
         kind = frame.get("type")
         if kind == "call":
             self.handle_call(frame)
+        elif kind == "event":
+            self.handle_event(frame)
         elif kind == "ping":
             self.send({"type": "pong"})
         elif kind == "devices":
-            names = [d.get("name") for d in frame.get("devices") or []]
+            self.devices = list(frame.get("devices") or [])
+            names = [d.get("name") for d in self.devices]
             log("hub", f"devices online: {names}")
         elif kind == "welcome":
+            self.devices = list(frame.get("devices") or [])
             log("hub", f"welcome, server={frame.get('server')}")
         elif kind == "error":
             log("hub", f"relay error: {frame.get('code')} {frame.get('message')}")
         else:
             log("hub", f"ignored frame type={kind}")
+
+    def handle_event(self, frame: dict) -> None:
+        body = frame.get("body") or {}
+        stage = body.get("stage") or ""
+        if stage == "message":
+            rec = append_inbox(frame)
+            text = str(rec.get("text") or "")
+            log("chat", f"message from {rec['from'].get('name') or rec['from'].get('id')}: {text[:100]!r}")
+            popup("MiniPilot", text or "(空消息)")
+        else:
+            append_inbox(frame)
+            log("hub", f"event stage={stage} from={(frame.get('from') or {}).get('name')}")
 
     def handle_call(self, frame: dict) -> None:
         call_id = str(frame.get("id") or "")
@@ -474,6 +686,7 @@ class Executor:
         relay = self.cfg["relay"]
         key = self.cfg["api_key"]
         delay = 1.0
+        start_control_server(self)
         while True:
             try:
                 log("hub", f"connecting to {relay}")
@@ -483,6 +696,7 @@ class Executor:
                     timeout=30,
                 )
                 delay = 1.0
+                self.connected = True
                 log("hub", "connected, sending hello")
                 self.send(self.hello_frame())
                 # Application-level keepalive, done the ONLY way that works:
@@ -494,24 +708,30 @@ class Executor:
                 # sits alive (a few MB of RSS) while the socket is long dead,
                 # which is exactly how this executor kept going "offline" for
                 # hours with no error in the log.
-                self.ws.settimeout(30)
+                #
+                # [T-hub-message-push] 1s, not 30s: the loopback control
+                # server can enqueue a chat message at any moment, and a 30s
+                # recv timeout would make "real-time" mean "up to 30s".
+                last_ping = time.time()
+                self.ws.settimeout(1.0)
                 while True:
                     try:
                         raw = self.ws.recv()
                     except websocket.WebSocketTimeoutException:
-                        # Nothing for 30s: keep the path warm and keep waiting.
-                        self.send({"type": "ping"})
+                        self.drain_outbox()
+                        if time.time() - last_ping >= 25:
+                            self.send({"type": "ping"})
+                            last_ping = time.time()
                         continue
                     if raw is None or raw == "":
                         raise ConnectionError("closed by peer")
-                    if raw is None:
-                        continue
                     try:
                         frame = json.loads(raw)
                     except ValueError:
                         log("hub", f"non-JSON frame ignored: {str(raw)[:120]}")
                         continue
                     self.handle(frame)
+                    self.drain_outbox()
             except KeyboardInterrupt:
                 # Ctrl+C must NOT kill the link.
                 #
@@ -519,11 +739,13 @@ class Executor:
                 # ssh session ends, and a schtasks-launched task shares that
                 # console — so a single disconnected shell used to take the
                 # executor down for good. It has to come back on its own.
+                self.connected = False
                 log("hub", "interrupted (Ctrl+C) — reconnecting")
                 time.sleep(delay)
                 delay = min(delay * 2, 60.0)
                 continue
             except Exception as exc:  # noqa: BLE001
+                self.connected = False
                 log("hub", f"link down: {type(exc).__name__}: {exc}")
                 time.sleep(delay)
                 delay = min(delay * 2, 60.0)

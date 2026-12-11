@@ -59,7 +59,7 @@ BYTES_PER_SECOND = 8 * 1024 * 1024
 #: C4.3 — account-level pushes (approval stages only).
 PUSH_PER_MINUTE = 30
 PUSH_BODY_MAX = 16 * 1024
-PUSH_STAGES = {"approval", "approval_result"}
+PUSH_STAGES = {"approval", "approval_result", "message"}
 #: C8 — the protocol's frame ceiling, advertised in welcome.server.
 DEFAULT_FRAME_LIMIT = 16 * 1024 * 1024
 #: The websocket library's own limit sits ABOVE the protocol ceiling, so an
@@ -436,6 +436,7 @@ class DirectLink(Link):
         *,
         on_attach: Callable[[Peer, Any], None] | None = None,
         on_detach: Callable[[Peer, Any], None] | None = None,
+        on_event: Callable[[Peer, dict[str, Any], str | bytes], Awaitable[None]] | None = None,
         tag: str = "link",
         version: str | None = None,
         frame_limit: int = DEFAULT_FRAME_LIMIT,
@@ -445,6 +446,7 @@ class DirectLink(Link):
         self.call_handler = handler
         self.on_attach = on_attach
         self.on_detach = on_detach
+        self.event_handler = on_event
 
     def describe_devices(self) -> list[dict[str, Any]]:
         """The one device this endpoint is — never the caller."""
@@ -464,6 +466,16 @@ class DirectLink(Link):
                 "ip": "",
             }
         ]
+
+    async def on_event(self, peer: Peer, frame: dict[str, Any], raw: str | bytes) -> None:
+        """[T-hub-message-push] Deliver an account-level event to the endpoint.
+
+        The base class drops inbound events because a relay routes them itself.
+        In direct mode this process IS the endpoint, so there is nobody else
+        to hand the frame to.
+        """
+        if self.event_handler is not None:
+            await self.event_handler(peer, frame, raw)
 
     async def route_call(self, peer: Peer, frame: dict[str, Any], call_id: str) -> None:
         target = str(self.device.get("id") or "")

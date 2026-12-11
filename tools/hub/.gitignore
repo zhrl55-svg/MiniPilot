@@ -1,5 +1,7 @@
 journal*.jsonl
 receipts*.jsonl
+pc_inbox.jsonl
+hub_control_token.txt
 mode.txt
 __pycache__/
 # 从 Startup 移出的旧启动器归档（install_startup.vbs）

@@ -163,7 +163,9 @@ notify   {title, body}                         → {}
 **C4.3 两种推送，机制不同，都要做。**
 
 - **挂 call 的**：执行侧在还有 call 顶着时，用 `event{id, body:{stage:"approval",…}}` 转发给发起方。发起方答完，`approve` 以 call 回执行侧。`[源]`
-- **账号级 push**：`event{to:"*", body:{…any_device:true}}`，无 id。用于「没有 call 顶着」的场景（定时任务、PC 自己发起的步骤）。限额：**每设备 30 条/分钟、单条 body ≤16KB**，且只有 `approval` 与 `approval_result` 两个 stage 能过，其它静默丢弃 `[源]`。
+- **账号级 push**：`event{to:"*", body:{…any_device:true}}`，无 id。用于「没有 call 顶着」的场景（定时任务、PC 自己发起的步骤）。限额：**每设备 30 条/分钟、单条 body ≤16KB**，`approval`、`approval_result` 与 `message` 三个 stage 能过，其它静默丢弃 `[源]`。
+
+> **2026-12-11 扩展**：`message` stage 是本 fork 为「WorkBuddy ↔ MiniPilot 实时聊天」加的。字段：`{stage:"message", id, text, reply?, reply_to?}`；`reply:false` 表示 FYI，接收方只落通知、不跑 agent。relay 的 `PUSH_STAGES` 已同步放行；旧客户端收到未知 stage 会静默丢弃，不会断链。
 
 > 这两条路不是二选一。只做第一条，PC 主动发起的卡片永远到不了手机；只做第二条，超限（30/min）时审批会丢。
 
@@ -365,3 +367,4 @@ A1/A2 是 ② 的最小可用闭环；A3–A6 是「敢长期开着」的门槛�
 
 - v0.1（2026-11-07）：初稿。场景 ② 定案；协议对齐 nanoMuse Hub 0.31；删去自造 `approve` 帧（改为 `call{action:"approve"}`）；更正「校验只在发起侧」为双侧判定；动作白名单按可判定性分层；新增幂等、背压、审计、验收条款。
 - v0.2（2026-11-20）：新增 C2.4 `working` 帧（PC 一受理就发，id 对齐 call）与 R 条款回执 schema（`minis.receipt/1`，两条通道）。
+- v0.3（2026-12-11）：C4.3 账号级 push 增加 `message` stage（`{id, text, reply?, reply_to?}`）。用于 PC↔手机实时对话；`reply:false` 表示只通知、不跑 agent。relay 的 `PUSH_STAGES`、PC 执行器、手机 `HubChat` 同步实现。

@@ -1,0 +1,7 @@
+.pc-cursor
+.hub-chat-cursor
+.hub-auto-cursor
+.hub-auto.lock
+hub_auto.log
+__pycache__/
+*.pyc

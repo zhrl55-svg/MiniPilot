@@ -17,6 +17,7 @@ import io
 import json
 import mimetypes
 import os
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -41,6 +42,72 @@ TAG = "executor"
 
 #: Close codes that mean "do not hammer the relay" (contract C1.5).
 REFUSING_CODES = {4001: "bad key", 4002: "bad device"}
+
+#: [T-hub-message-push] Chat messages ride the same socket as calls. The
+#: control endpoint lets WorkBuddy send one without opening a second hub
+#: connection (two sockets with one key would fight over the device id).
+_HERE = os.path.dirname(os.path.abspath(__file__))
+CONTROL_TOKEN_PATH = os.path.join(_HERE, "hub_control_token.txt")
+INBOX_PATH = os.path.join(_HERE, "pc_inbox.jsonl")
+NOTIFY_SCRIPT = os.path.join(_HERE, "notify.py")
+CONTROL_PORT = int(os.environ.get("HUB_CONTROL_PORT", "8791"))
+
+
+def control_token() -> str:
+    try:
+        with open(CONTROL_TOKEN_PATH, "r", encoding="utf-8") as fh:
+            token = fh.read().strip()
+        if token:
+            return token
+    except OSError:
+        pass
+    token = secrets.token_urlsafe(24)
+    try:
+        with open(CONTROL_TOKEN_PATH, "w", encoding="utf-8") as fh:
+            fh.write(token)
+    except OSError:
+        pass
+    return token
+
+
+def append_inbox(frame: dict[str, Any]) -> dict[str, Any]:
+    sender = frame.get("from") or {}
+    body = frame.get("body") or {}
+    rec = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "from": {
+            "id": sender.get("id", ""),
+            "name": sender.get("name", ""),
+            "kind": sender.get("kind", ""),
+        },
+        "stage": body.get("stage", ""),
+        "id": body.get("id", ""),
+        "text": body.get("text", ""),
+        "reply_to": body.get("reply_to"),
+        "reply": body.get("reply"),
+        "error": body.get("error"),
+    }
+    try:
+        with open(INBOX_PATH, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        print(f"inbox write failed: {exc}", file=sys.stderr)
+    return rec
+
+
+def popup(title: str, body: str) -> None:
+    if not os.path.exists(NOTIFY_SCRIPT):
+        return
+    try:
+        subprocess.Popen(
+            [sys.executable, NOTIFY_SCRIPT, title, body[:240]],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"toast failed: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 class Journal:
@@ -180,9 +247,12 @@ class Executor:
         self._inflight = 0
         self._detached: list[subprocess.Popen] = []
         self._stop = asyncio.Event()
+        self.last_peer_id: str = ""
+        self._control_server: asyncio.AbstractServer | None = None
 
     # ------------------------------------------------------------------ link
     async def run(self) -> int:
+        await self._start_control()
         backoff = 1.0
         while not self._stop.is_set():
             try:
@@ -228,10 +298,12 @@ class Executor:
             handler=self._handle_call,
             on_attach=self._attach_phone,
             on_detach=self._detach_phone,
+            on_event=self._on_direct_event,
             tag=TAG,
             version=f"minis-pchub/{hubkit.PROTO_VERSION}",
         )
         self.link = direct
+        await self._start_control()
         async with serve(direct.handler, host, port, max_size=link.SERVER_MAX_FRAME):
             self.log.info(
                 "listening on ws://%s:%d/v1/hub — device %s, actions %s",
@@ -242,7 +314,12 @@ class Executor:
 
     def _attach_phone(self, peer: link.Peer, socket: Any) -> None:
         self.ws = socket
+        self.last_peer_id = peer.device_id
         self.log.info("phone attached: %s (%s)", peer.name, peer.device_id)
+
+    async def _on_direct_event(self, peer: link.Peer, frame: dict[str, Any], raw: str | bytes) -> None:
+        """[T-hub-message-push] DirectLink hands events here, not to a relay."""
+        self._handle_event(frame)
 
     def _detach_phone(self, peer: link.Peer, socket: Any) -> None:
         if self.ws is socket:
@@ -312,6 +389,133 @@ class Executor:
             self._approvals.pop(approval_id, None)
         self.log.debug("pending approvals aborted: %s", why)
 
+    # ------------------------------------------------------------- chat push
+    async def _start_control(self) -> None:
+        """Loopback HTTP API for WorkBuddy (127.0.0.1 only).
+
+        GET  /status -> connected, device table, last peer, inbox path
+        POST /send   -> {"to":..., "text":..., "reply":true|false}
+        """
+        if self._control_server is not None:
+            return
+        control_token()  # materialise the token file even before the first send
+        try:
+            self._control_server = await asyncio.start_server(
+                self._control_client, "127.0.0.1", CONTROL_PORT,
+            )
+            self.log.info("control API on http://127.0.0.1:%d", CONTROL_PORT)
+        except OSError as exc:
+            self.log.warning("control API not started: %s", exc)
+
+    async def _control_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        async def reply(code: int, payload: dict[str, Any]) -> None:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            reason = {200: "OK", 202: "Accepted", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 503: "Service Unavailable"}.get(code, "OK")
+            writer.write(
+                f"HTTP/1.1 {code} {reason}\r\n"
+                "Content-Type: application/json; charset=utf-8\r\n"
+                f"Content-Length: {len(raw)}\r\nConnection: close\r\n\r\n".encode("ascii") + raw
+            )
+            await writer.drain()
+
+        try:
+            line = await asyncio.wait_for(reader.readline(), timeout=5)
+            parts = line.decode("latin-1").split()
+            if len(parts) < 2:
+                await reply(400, {"error": "bad_request"})
+                return
+            method, path = parts[0], parts[1]
+            headers: dict[str, str] = {}
+            while True:
+                h = await asyncio.wait_for(reader.readline(), timeout=5)
+                if h in (b"\r\n", b"\n", b""):
+                    break
+                k, _, v = h.decode("latin-1").partition(":")
+                headers[k.strip().lower()] = v.strip()
+
+            if method == "GET" and path == "/status":
+                await reply(200, {
+                    "device_id": self.cfg.device_id,
+                    "connected": self.ws is not None,
+                    "devices": self.devices,
+                    "last_peer": self.last_peer_id,
+                    "inbox": INBOX_PATH,
+                })
+                return
+            if method != "POST" or path != "/send":
+                await reply(404, {"error": "not_found"})
+                return
+            if headers.get("x-hub-token") != control_token():
+                await reply(401, {"error": "bad_token"})
+                return
+            try:
+                length = int(headers.get("content-length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > 64 * 1024:
+                await reply(400, {"error": "bad_length"})
+                return
+            data = json.loads((await reader.readexactly(length)).decode("utf-8"))
+            to = str(data.get("to") or self.last_peer_id or "").strip()
+            text = str(data.get("text") or "").strip()
+            if not to or not text:
+                await reply(400, {"error": "to_and_text_required"})
+                return
+            msg_id = str(data.get("id") or f"pc-{int(time.time() * 1000)}")
+            body: dict[str, Any] = {
+                "stage": "message",
+                "id": msg_id,
+                "text": text[:8000],
+                "reply": bool(data.get("reply", True)),
+            }
+            if data.get("reply_to"):
+                body["reply_to"] = str(data["reply_to"])
+            sent = await self._send_event(to, body)
+            await reply(202 if sent else 503, {"queued": sent, "id": msg_id})
+        except (asyncio.TimeoutError, ValueError, UnicodeDecodeError) as exc:
+            try:
+                await reply(400, {"error": f"bad_request: {exc}"})
+            except Exception:  # noqa: BLE001
+                pass
+        except Exception as exc:  # noqa: BLE001
+            self.log.warning("control request failed: %s", exc)
+        finally:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _send_event(self, to: str, body: dict[str, Any]) -> bool:
+        if self.ws is None:
+            return False
+        await self._send({
+            "type": "event",
+            "to": to,
+            # DirectLink has no relay to stamp the sender; the receiver needs
+            # it to address the reply. The relay overwrites/keeps the same
+            # shape when this runs through a relay instead.
+            "from": {
+                "id": self.cfg.device_id,
+                "name": self.cfg.device_name,
+                "kind": "computer",
+            },
+            "body": body,
+        })
+        self.log.info("chat message %s -> %s", body.get("id"), to)
+        return True
+
+    def _handle_event(self, frame: dict[str, Any]) -> None:
+        body = frame.get("body") or {}
+        stage = body.get("stage") or ""
+        rec = append_inbox(frame)
+        if stage == "message":
+            text = str(rec.get("text") or "")
+            self.log.info("chat message from %s: %r", (rec.get("from") or {}).get("name"), text[:100])
+            popup("MiniPilot", text or "(空消息)")
+        else:
+            self.log.info("event stage=%s from=%s", stage, (frame.get("from") or {}).get("name"))
+
     # ----------------------------------------------------------------- frames
     def _on_frame(self, raw: str | bytes) -> None:
         if len(raw) > self.frame_limit:
@@ -335,8 +539,7 @@ class Executor:
         elif kind == "error":
             self.log.warning("relay error: %s %s (id=%s)", frame.get("code"), frame.get("message"), frame.get("id"))
         elif kind == "event":
-            body = frame.get("body") or {}
-            self.log.debug("event %s from %s", body.get("stage"), (frame.get("from") or {}).get("name"))
+            self._handle_event(frame)
 
     # ------------------------------------------------------------------ calls
     async def _handle_call(self, frame: dict[str, Any]) -> None:

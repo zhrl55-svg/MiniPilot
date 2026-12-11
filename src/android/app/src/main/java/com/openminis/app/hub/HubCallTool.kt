@@ -25,7 +25,7 @@ object HubCallTool {
     /** The actions the PC side implements (contract C3.1 / C3.2). */
     val ACTIONS = listOf(
         "info", "shell", "files", "file.get", "file.put", "screen", "mode.set",
-        "rules.list", "rules.remove", "rules.clear", "notify",
+        "rules.list", "rules.remove", "rules.clear", "notify", "message",
     )
 
     fun definition(devices: List<String>): AgentToolDefinition = AgentToolDefinition(
@@ -53,7 +53,10 @@ object HubCallTool {
                     "`mode.set`: change how often that device asks for approval (`ask` every step, `smart` " +
                     "read-only free + 10-minute grants, `auto` everything except destructive commands). " +
                     "A mode change always asks the person first. " +
-                    "`notify`: pop a desktop notification on that device, with the given title and body.",
+                    "`notify`: pop a desktop notification on that device, with the given title and body. " +
+                    "`message`: send a real-time chat message to that device (args {text, reply?}); " +
+                    "the other side's agent receives it and can answer without a tool call. " +
+                    "Set reply=false for an FYI that needs no answer.",
                 enumValues = ACTIONS,
             ),
             "args" to AgentToolParam(
@@ -66,7 +69,8 @@ object HubCallTool {
                     "notify → {title?, body?, receipt?} — title/body optional, title defaults to \"minis\"; " +
                     "receipt is an optional machine-readable handover " +
                     "{re, status: working|done|blocked, summary, artifacts:[{path, sha256?, lines?}], needs:[…]} " +
-                    "that the other side can read without parsing the text.",
+                    "that the other side can read without parsing the text; " +
+                    "message → {text, reply?} — a real-time chat message (reply defaults to true).",
             ),
         ),
         required = listOf("tool_title", "device", "action", "args"),
@@ -111,6 +115,27 @@ object HubCallTool {
         }
         if (!ACTIONS.contains(action)) {
             return ToolExecutionResult("不支持的动作：$action", false)
+        }
+
+        // [T-hub-message-push] `message` is not a call — there is nothing to
+        // execute on the other side. It is an account-level event; the model
+        // gets an immediate sent/failed answer instead of a 15-minute call.
+        if (action == "message") {
+            val text = actionArgs.optString("text", "").trim()
+            if (text.isEmpty()) {
+                return ToolExecutionResult("message 需要 args.text", false)
+            }
+            val body = JSONObject()
+                .put("stage", "message")
+                .put("id", "p-${System.currentTimeMillis()}")
+                .put("text", text.take(4000))
+                .put("reply", actionArgs.optBoolean("reply", true))
+            val ok = Hub.sendEvent(device.id, body)
+            val prefix = PROVENANCE_PREFIX.format(device.name)
+            return ToolExecutionResult(
+                if (ok) prefix + "消息已实时发出" else prefix + "发送失败：hub 通道不在线",
+                ok,
+            )
         }
 
         // [T-hub-receipt] A notify may carry a machine-readable handover.

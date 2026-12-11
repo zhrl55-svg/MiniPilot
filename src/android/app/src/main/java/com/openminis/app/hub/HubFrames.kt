@@ -59,6 +59,20 @@ object HubFrames {
     fun ping(): JSONObject = JSONObject().put("type", TYPE_PING)
 
     /**
+     * [T-hub-message-push] Account-level chat message.
+     *
+     * No `id` on the frame: it is a push, not a call. The body carries its
+     * own `id` so the receiver can quote it in `reply_to`. The relay only
+     * forwards bodies whose `stage` is in PUSH_STAGES; `message` is one of
+     * them now.
+     */
+    fun event(to: String, body: JSONObject): JSONObject =
+        JSONObject()
+            .put("type", TYPE_EVENT)
+            .put("to", to)
+            .put("body", body)
+
+    /**
      * [T-hub-working] The PC acknowledged the call and is running it.
      *
      * The id is the call's own id: the phone drops a working frame whose id

@@ -196,6 +196,31 @@ object Hub {
 
     fun devices(): List<HubDevice> = deviceTable.toList()
 
+    /**
+     * [T-hub-message-push] Send an account-level event to another device.
+     *
+     * The relay routes `event{to}` without a call id, so this is the only
+     * path that works when neither side has a call in flight. Returns false
+     * when the link is down or the outbound budget is exhausted; callers
+     * must not pretend the message was delivered.
+     */
+    fun sendEvent(to: String, body: JSONObject): Boolean {
+        val target = to.trim()
+        if (target.isEmpty()) return false
+        val c = client ?: return false
+        if (status != Status.ONLINE) return false
+        val frame = HubFrames.event(target, body)
+        // DirectLink has no relay to stamp the sender; include it so the
+        // other endpoint can address a reply. A relay may add its own copy.
+        appContext?.let { ctx ->
+            frame.put("from", JSONObject()
+                .put("id", HubIdentity.deviceId(ctx))
+                .put("name", HubIdentity.deviceName(ctx))
+                .put("kind", "phone"))
+        }
+        return c.send(frame)
+    }
+
     /** True once a relay endpoint and a credential are known. */
     fun hasCredentials(context: Context): Boolean = HubIdentity.hasCredentials(context)
 
@@ -364,6 +389,17 @@ object Hub {
                 when (body.optString("stage")) {
                     "approval" -> onApproval(frame.optString("id"), body)
                     "approval_result" -> AppLogger.info(TAG, "approval result: ${body.optString("status")}")
+                    "message" -> {
+                        val from = frame.optJSONObject("from")
+                        val fromId = from?.optString("id").orEmpty()
+                        val fromName = from?.optString("name").orEmpty().ifBlank { fromId }
+                        val ctx = appContext
+                        if (ctx != null && fromId.isNotBlank()) {
+                            HubChat.onIncoming(ctx, fromId, fromName, body)
+                        } else {
+                            AppLogger.warning(TAG, "message event without a valid sender")
+                        }
+                    }
                     else -> Unit
                 }
             }

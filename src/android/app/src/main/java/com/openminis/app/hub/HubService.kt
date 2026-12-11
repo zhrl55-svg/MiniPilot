@@ -3,8 +3,10 @@ package com.openminis.app.hub
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import com.openminis.app.MainActivity
 import com.openminis.app.logging.AppLogger
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -30,11 +32,52 @@ class HubService : Service() {
     companion object {
         private const val TAG = "HubService"
         const val CHANNEL_ID = "minis_hub"
+        /** [T-hub-message-push] A WorkBuddy message is a real chat message. */
+        const val MESSAGE_CHANNEL_ID = "minis_hub_messages"
         // NOT 9002: AgentForegroundService uses 9002 for its overlay nudge
         // and cancels it when that prompt is answered — the two notifications
         // would take turns evicting each other.
         const val NOTIFICATION_ID = 9003
+        private const val MESSAGE_NOTIFICATION_BASE = 9100
         private const val ACTION_STOP = "com.openminis.app.hub.STOP"
+
+        /**
+         * [T-hub-message-push] Show one incoming chat message.
+         *
+         * The ongoing channel is IMPORTANCE_LOW on purpose (it is a status
+         * light), so a message gets its own DEFAULT channel and a real
+         * content intent. Tapping opens the app; the turn itself already ran
+         * in HubChat, so this is a record, not the trigger.
+         */
+        fun notifyMessage(context: Context, title: String, text: String) {
+            try {
+                val manager = context.getSystemService(NotificationManager::class.java) ?: return
+                val intent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val pending = PendingIntent.getActivity(
+                    context,
+                    0,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                val notification = NotificationCompat.Builder(context, MESSAGE_CHANNEL_ID)
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                    .setSmallIcon(android.R.drawable.stat_notify_chat)
+                    .setAutoCancel(true)
+                    .setContentIntent(pending)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .build()
+                manager.notify(
+                    MESSAGE_NOTIFICATION_BASE + (System.currentTimeMillis() % 800).toInt(),
+                    notification,
+                )
+            } catch (t: Throwable) {
+                AppLogger.warning(TAG, "message notification failed: ${t.message}")
+            }
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, HubService::class.java)
@@ -147,15 +190,27 @@ class HubService : Service() {
     private fun createChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "MiniPilot 远程",
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = "手机与同一账号下电脑之间的远程通道状态"
-            setShowBadge(false)
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "MiniPilot 远程",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "手机与同一账号下电脑之间的远程通道状态"
+                setShowBadge(false)
+            }
+            manager.createNotificationChannel(channel)
         }
-        manager.createNotificationChannel(channel)
+        if (manager.getNotificationChannel(MESSAGE_CHANNEL_ID) == null) {
+            val messages = NotificationChannel(
+                MESSAGE_CHANNEL_ID,
+                "WorkBuddy 消息",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = "来自电脑上 WorkBuddy 的实时消息"
+                setShowBadge(true)
+            }
+            manager.createNotificationChannel(messages)
+        }
     }
 }
