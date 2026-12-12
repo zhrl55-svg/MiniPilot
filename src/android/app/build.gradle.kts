@@ -208,6 +208,19 @@ android {
         ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"
     }
 
+    packaging {
+        resources {
+            // [2026-12-12 Ed25519 contracts] bcprov-jdk18on (Ed25519 for
+            // minSdk 26, see pocket-agent docs/38) and jspecify both ship a
+            // multi-release OSGI manifest at this path. Nothing on Android
+            // reads it — the conflict only surfaced once BouncyCastle entered
+            // the graph, and mergeJavaResource fails closed rather than
+            // picking one arbitrarily. Drop it; the BC class files under
+            // META-INF/versions/9 are untouched.
+            excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+        }
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
@@ -221,9 +234,22 @@ android {
         getByName("androidTest") {
             assets.srcDirs("../data/schemas")
         }
-        // perf shares the debug-only assets (debug-server skill bundle).
+        // perf shares the debug-only assets (debug-server skill bundle) and the
+        // debug-only sources. The source half matters: `perf` is documented as
+        // "the debug variant minus android:debuggable" and keeps DEV_TOOLS, so
+        // the debug server can invoke `debug.a11yflow.exec` — but without
+        // src/debug/java the A11yFlowDebugReceiver that grants the offload
+        // permission for it is missing, and every real-device flow replay dies
+        // on E_FLOW_PERMISSION_DENIED with no way to authorize short of tapping
+        // through Settings. Only one file lives there, so nothing debug-only
+        // leaks in.
         getByName("perf") {
             assets.srcDirs("$projectDir/src/debug/assets")
+            java.srcDirs("$projectDir/src/debug/java")
+            // The receiver is declared in the debug manifest, so the class alone
+            // is not enough — without this the component never merges into the
+            // perf APK and `am broadcast` silently reaches nobody (result=0).
+            manifest.srcFile("$projectDir/src/debug/AndroidManifest.xml")
         }
     }
 

@@ -133,6 +133,16 @@ object DebugMethodRegistry {
             example = ex("limit" to 120),
         ),
         MethodSpec(
+            name = "debug.offload.permission",
+            description = "[T-a11y-flow-real-device] DEBUG-only: read or write an offload tool's permission level. Needed because `a11y_flow_cli` defaults to NOT_ALLOWED and the Permissions screen renders only a11y_cli / shizuku_cli — there is no UI path to authorize an a11y flow replay on a real device. Omit `level` to read; the reply is always the post-write value read back from storage.",
+            params = listOf(
+                ParamSpec("tool", "string", required = true, description = "Offload tool name, e.g. a11y_flow_cli."),
+                ParamSpec("level", "string", required = false, description = "BYPASS | ASK_ONCE | NOT_ALLOWED. Omit to read the current level."),
+            ),
+            returns = "{tool, level}",
+            example = ex("tool" to "a11y_flow_cli", "level" to "BYPASS"),
+        ),
+        MethodSpec(
             name = "debug.systemSettings.write",
             description = "[T-android-settings-direct-write] DEBUG-only: write a system setting (global/secure/system) with readback verification. Tiers: Shizuku -> direct WRITE_SECURE_SETTINGS -> detached shell helper (for non-public Settings.System keys when Shizuku is stopped). Returns {ok, backend, namespace, key, expected, actual}; a blank/mismatched readback is reported as ok=false (never a silent success).",
             params = listOf(

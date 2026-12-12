@@ -272,6 +272,15 @@ class DebugRPCHandler(private val context: Context) {
                 }
                 handleA11yFlowSnapshot(params)
             }
+            // 读写 offload 工具权限（a11y_flow_cli 等）。真机验收时需要把
+            // `a11y_flow_cli` 从默认的 NOT_ALLOWED 抬到 BYPASS，而权限页只渲染
+            // a11y_cli / shizuku_cli 两项，a11y_flow_cli 在 UI 上没有入口。
+            "debug.offload.permission" -> {
+                if (!BuildConfig.DEV_TOOLS) {
+                    throw RPCException(-32601, "Method not found: $method. Call 'rpc.discover' to list available methods.")
+                }
+                handleOffloadPermission(params)
+            }
             // [T-android-settings-direct-write] Verified system-settings write/read
             // through SystemSettingsBridge (Shizuku first, direct WRITE_SECURE_SETTINGS
             // fallback). Lets harnesses prove the fallback works with Shizuku stopped.
@@ -1405,11 +1414,34 @@ class DebugRPCHandler(private val context: Context) {
     }
 
     /**
+     * [T-a11y-flow-real-device] 读写 offload 工具权限。`a11y_flow_cli` 默认
+     * NOT_ALLOWED，而权限页只渲染 a11y_cli / shizuku_cli 两项 —— 真机上没有
+     * 任何 UI 能授权它，a11y flow 回放必然死在 E_FLOW_PERMISSION_DENIED。
+     * 传 level 则写，省略则只读；返回值是写完后的实际值，不信任入参。
+     */
+    private fun handleOffloadPermission(params: JSONObject): JSONObject {
+        val tool = params.optString("tool")
+        if (tool.isBlank()) throw RPCException(-32602, "tool is required")
+        val raw = params.optString("level")
+        if (raw.isNotBlank()) {
+            val level = com.openminis.app.offload.OffloadPermissionManager.PermissionLevel.entries
+                .firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                ?: throw RPCException(
+                    -32602,
+                    "level must be BYPASS, ASK_ONCE or NOT_ALLOWED (got '$raw')",
+                )
+            com.openminis.app.offload.OffloadPermissionManager.setLevel(tool, level)
+        }
+        return JSONObject()
+            .put("tool", tool)
+            .put("level", com.openminis.app.offload.OffloadPermissionManager.getLevel(tool).name)
+    }
+
+    /**
      * 诊断 RPC：把 a11y 流程实际看到的快照原样导出（窗口列表 + 前 N 个节点）。
      * 真机验收时用来判断 RPK 页面内容卡在 `service.windows` 还是 mapper 过滤。
      */
-    private fun handleA11yFlowSnapshot(params: JSONObject): JSONObject {
-        val limit = params.optInt("limit", 80).coerceIn(1, 500)
+    private fun handleA11yFlowSnapshot(params: JSONObject): JSONObject {        val limit = params.optInt("limit", 80).coerceIn(1, 500)
         val service = com.openminis.app.accessibility.MinisAccessibilityService.getInstance()
         val windows = JSONArray()
         service?.windowInfos()?.forEach { windows.put(JSONObject(it)) }
