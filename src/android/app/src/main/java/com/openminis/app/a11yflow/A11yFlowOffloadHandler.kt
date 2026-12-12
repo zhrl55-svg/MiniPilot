@@ -1167,8 +1167,9 @@ class A11yFlowOffloadHandler(
      * 写动作的授权依据：在页面动作之前落一条 DECISION。
      *
      * 之前成功的写只留 TRACE，账本能证明"谁被拒过"，却回答不了"这次写凭
-     * 什么被批准"。写开关是执行前快照，所以快照本身要落账；审计写不进去
-     * 就直接拒绝执行 —— 宁可不动，也不留一次无法解释的写入。
+     * 什么被批准"。依据来自两处：对话入口传进来的 user-request:<cap>，或
+     * 直连 CLI 的 cli-request@<cap>。审计写不进去就直接拒绝执行 —— 宁可
+     * 不动，也不留一次无法解释的写入。
      */
     private fun orderDecision(
         runId: String,
@@ -1179,8 +1180,11 @@ class A11yFlowOffloadHandler(
         contractSha256: String,
         sessionId: String?,
     ): NativeOffloadResult? {
-        val basis = switchSnapshot.basis
-            ?: ("write-switch@" + switchSnapshot.allow.sorted().joinToString("+"))
+        // 对话入口会把用户当场的一句话作为 basis 传进来（user-request:<cap>）。
+        // 直连 CLI / 调试入口没有那张卡：依据是操作者显式发起了这条 capability
+        // 调用，写 cli-request@<cap>。绝不回退到 write-switch@ —— 写开关已删除，
+        // 账本里出现它等于声称一个不存在的批准来源。
+        val basis = switchSnapshot.basis ?: ("cli-request@" + capability)
         val draft = AuditDraft(
             ts = clock(),
             sessionId = sessionId ?: "a11y-flow",

@@ -685,6 +685,40 @@ class A11yFlowOffloadHandlerTest {
     }
 
     @Test
+    fun `cli write ledger names the real approval basis`() {
+        val audit = mutableListOf<AuditDraft>()
+        val result = run(
+            handler(driver = FlowDriver(), audit = { audit += it }),
+            *orderArgs("add_to_cart"),
+        )
+
+        assertEquals(result.output, 0, result.exitCode)
+        val decisions = audit.filter { it.auditKind == pocketagent.auth.AuditKind.DECISION }
+        assertEquals(1, decisions.size)
+        // 写开关已删除，账本不能再声称由它批准；CLI 的依据就是这条调用本身。
+        assertEquals("cli-request@add_to_cart", decisions.single().approvalRef)
+        assertFalse(decisions.single().approvalRef.orEmpty().contains("write-switch"))
+    }
+
+    @Test
+    fun `caller supplied user request basis survives into the ledger`() {
+        val audit = mutableListOf<AuditDraft>()
+        val result = run(
+            handler(
+                driver = FlowDriver(),
+                audit = { audit += it },
+                writeSwitch = WriteSwitch(enabled = true, basis = "user-request:add_to_cart"),
+            ),
+            *orderArgs("add_to_cart"),
+        )
+
+        assertEquals(result.output, 0, result.exitCode)
+        val decisions = audit.filter { it.auditKind == pocketagent.auth.AuditKind.DECISION }
+        assertEquals(1, decisions.size)
+        assertEquals("user-request:add_to_cart", decisions.single().approvalRef)
+    }
+
+    @Test
     fun `advisory step failure returns a handoff with the live page facts`() {
         val driver = FlowDriver(multiSpec = true)
         val result = run(handler(driver = driver), *orderArgs("add_to_cart"))
