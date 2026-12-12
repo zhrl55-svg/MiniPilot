@@ -53,9 +53,11 @@ object PocketCapabilityTool {
      * drifting away from the selector's own advertisement.
      */
     private val DESCRIPTION: String = buildString {
-        append("Read-only pocket capabilities. Omit contract_id for 12306 train queries; ")
+        append("Pocket capabilities: read/query run directly; fill/trade capabilities are writes ")
+        append("and stop for the user's confirmation before touching the target app. ")
+        append("Omit contract_id for 12306 train queries; ")
         append("otherwise set contract_id (and capability when the contract has more than one ")
-        append("read/query capability) plus params. Available capabilities:\n")
+        append("capability) plus params. Available capabilities:\n")
         PocketCapabilitySelector.ADVERTISED.forEachIndexed { index, advertised ->
             if (index > 0) append('\n')
             append("- ").append(advertised.contractId).append('/').append(advertised.capability)

@@ -44,6 +44,37 @@ internal object PocketCapabilityErrorText {
         "E_ASSERTION_FAILED" to "这次返回的结果没有通过契约校验，已停止使用这份数据。",
         "E_NETWORK_UNREACHABLE" to "连不上目标站点，请检查网络；境外站点需要先开启代理后重试。",
         "E_UNEXPECTED" to "这次没查成：未知错误。",
+
+        // a11y 流程（真机上驱动目标 App）。每一句都要回答同一个问题：
+        // **你的东西被动了没有。**「未知错误（错误码 …）」答不了这个，
+        // 用户只能自己去购物车里数一遍。
+        "E_FLOW_PERMISSION_DENIED" to "无障碍流程没有授权，已拒绝执行，什么都没动。",
+        "E_FLOW_CONTRACT_MISMATCH" to "设备上的契约版本和这次请求对不上，已拒绝执行，什么都没动。",
+        "E_FLOW_CONTRACT_NOT_DELIVERABLE" to "这份契约处于降级状态，写操作已停用，什么都没动。",
+        "E_FLOW_ADDRESS_MISSING" to "还没有设置收货地址，先补地址再下单，什么都没动。",
+        "E_FLOW_PARAM_INVALID" to "参数不符合契约要求，已拒绝执行，什么都没动。",
+        "E_FLOW_STEP_UNAUTHORIZED" to "这一步不在授权范围内，已停止，什么都没动。",
+        "E_FLOW_SENSITIVE_BLOCKED" to "页面出现了支付/验证等敏感环节，我停下了，请你亲自处理。",
+        "E_FLOW_SELECTION_NO_MATCH" to "搜索结果里没有你要的那件商品，没有点击。",
+        "E_FLOW_SELECTION_AMBIGUOUS" to "搜到多件相似商品，我不敢替你挑，没有点击。",
+        "E_FLOW_SELECTION_OUT_OF_STOCK" to "这件商品没货了，没有点击。",
+        "E_FLOW_SELECTION_OVER_BUDGET" to "这件商品超出你给的金额上限，没有点击。",
+        "E_FLOW_SELECTION_MIN_ORDER" to "这家店有起送门槛，这一单凑不够，没有点击。",
+        "E_FLOW_SELECTION_MISSING" to "流程跑完却没有选中商品，请核对目标 App。",
+        "E_FLOW_PRICE_UNREADABLE" to "页面上读不到这件商品的价格，我没敢点。",
+        "E_FLOW_CART_UNREADABLE" to "购物车金额读不到，我停下来了，请你核对购物车。",
+        "E_FLOW_CART_DELTA_MISMATCH" to "加进购物车的数量比预期多，已停止，请你核对购物车。",
+        "E_FLOW_ADD_CART_FAILED" to "点了加购但页面没有反应，请核对购物车。",
+        "E_FLOW_MULTI_SPEC_UNSUPPORTED" to "这件商品要先选规格，我还不会替你选，没有点击。",
+        "E_FLOW_AMOUNT_UNREADABLE" to "确认页金额读不到，我没有提交订单。",
+        "E_FLOW_AMOUNT_EXCEEDED" to "应付金额超过你给的额度，没有提交订单。",
+        "E_FLOW_AMOUNT_MISMATCH" to "金额和预期不一致，没有提交订单。",
+        "E_FLOW_TAP_NOT_FOUND" to "页面上找不到要点的按钮，什么都没做。",
+        "E_FLOW_TAP_NOT_CLICKABLE" to "按钮在，但点不动，什么都没做。",
+        "E_FLOW_INPUT_FAILED" to "输入框没有接受文字，什么都没做。",
+        "E_FLOW_TIMEOUT" to "流程超时了，请核对目标 App 现在的状态。",
+        "E_FLOW_DRIVER_ERROR" to "无障碍驱动异常，请核对目标 App 的状态。",
+        "E_FLOW_EVIDENCE_WRITE_FAILED" to "证据写不进本地，动作已停止。",
     )
 
     fun human(code: String?, contractId: String?): String {

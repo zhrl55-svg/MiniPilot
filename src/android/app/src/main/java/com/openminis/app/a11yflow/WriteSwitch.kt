@@ -22,6 +22,15 @@ import java.io.File
 data class WriteSwitch(
     val enabled: Boolean = false,
     val allow: Set<String> = emptySet(),
+    /**
+     * 账本里该怎么写这次放行的依据。只影响**措辞**，不影响权限：
+     * 能不能执行仍然只看 [enabled] 与 [allow]。
+     *
+     * 存在的理由：用户当场点「允许」触发的一次性授权借用同一个开关对象，
+     * 账本却写成 `write-switch@add_to_cart` —— 事后读起来像"后台开关一直是
+     * 开着的"，而事实是有人当场同意了这一件。留痕可以简略，不能失真。
+     */
+    val basis: String? = null,
 ) {
     fun isSwitchable(actionType: String): Boolean =
         actionType.lowercase() !in setOf("read", "query", "undo")

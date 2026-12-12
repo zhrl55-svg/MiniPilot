@@ -186,6 +186,13 @@ object Routes {
     fun chatFiles(sessionId: String, path: String? = null) =
         if (path == null) "chat_files/$sessionId" else "chat_files/$sessionId?path=${android.net.Uri.encode(path)}"
     /** [T-agent-transcript-page] Full-screen read-only agent (child) transcript. */
+    /**
+     * 今日卡：把账本翻译成"今天它替我做了什么"。
+     *
+     * 放在聊天的 "..." 菜单里，因为它是对话的**结果**，不是设置项 ——
+     * 设置里已经有给排查用的 Capability Audit，这一屏是给用户看的。
+     */
+    const val POCKET_TODAY = "pocket_today"
     const val AGENT_TRANSCRIPT = "agent_transcript/{sessionId}"
     fun agentTranscript(sessionId: String) = "agent_transcript/$sessionId"
     const val MEMORY = "memory"
@@ -1636,6 +1643,12 @@ fun AppNavigation(
             val sessionId = backStackEntry.arguments?.getString("sessionId") ?: return@composable
             com.openminis.app.ui.chat.AgentTranscriptScreen(
                 sessionId = sessionId,
+                onBack = { navController.safePopBackStack() },
+            )
+        }
+
+        composable(Routes.POCKET_TODAY) {
+            com.openminis.app.ui.settings.PocketTodayScreen(
                 onBack = { navController.safePopBackStack() },
             )
         }

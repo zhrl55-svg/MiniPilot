@@ -235,6 +235,9 @@ class PocketCapabilitySelectorTest {
             if (status != "deliverable") return@mapNotNull null
             val cid = (obj["contract_id"] as? JsonPrimitive)?.content ?: return@mapNotNull null
             val cap = (obj["capability"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+            // primitive:* 是流程内部的动作原语，不是模型可见的能力：
+            // 广告它们等于把"点一下加减号"这种细节摆到模型面前。
+            if (cap.startsWith("primitive:")) return@mapNotNull null
             "$cid/$cap"
         }.toSet()
         val advertised = PocketCapabilitySelector.ADVERTISED

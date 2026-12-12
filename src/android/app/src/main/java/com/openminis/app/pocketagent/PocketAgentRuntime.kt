@@ -301,6 +301,16 @@ object PocketAgentRuntime {
          */
         val writePolicy: pocketagent.core.contract.WritePolicy = pocketagent.core.contract.WritePolicy.DENY_ALL,
         /**
+         * 本次 a11y 执行实际生效的写开关。一次性授权时必须带本次的能力名，
+         * 否则设备侧仍按常驻开关拒绝 —— 那样"用户点了允许"就只是界面动画。
+         */
+        val a11yWriteSwitch: com.openminis.app.a11yflow.WriteSwitch? = null,
+        /**
+         * 账本上的授权依据。null 时退回授权器的判定串。用户当场授权时写成
+         * `user-confirm:once:<capability>`，这样事后能分清"谁批的"。
+         */
+        val approvalNote: String? = null,
+        /**
          * L2 写动作的用户确认接缝。默认拒绝（fail-closed）；生产实现复用
          * 进程级审批横幅，JVM 测试注入一个立即返回的假实现。
          */
@@ -327,18 +337,101 @@ object PocketAgentRuntime {
         context: Context,
         argsJson: String,
         sessionId: String?,
-    ): ToolExecutionResult = runGoverned(argsJson, sessionId) {
-        RuntimeEnvironment(
-            contractText = null,
-            surfaceText = readAsset(context, SURFACE_ASSET),
-            ledger = ledgerFor(context),
-            appContext = context.applicationContext,
-            contractTexts = { id -> readAsset(context, CONTRACT_ASSET_TEMPLATE.format(id)) },
-            httpFetcher = OkHttpFetcher(),
-            writePolicy = com.openminis.app.a11yflow.WriteSwitchStore.load(context).let {
-                pocketagent.core.contract.WritePolicy(enabled = it.enabled, allow = it.allow)
-            },
-            confirmWrite = { request -> CapabilityWritePrompt.confirm(request) },
+    ): ToolExecutionResult {
+        // 写能力没有常驻放行时，问用户本人，而不是要求他先去开一个调试开关。
+        val grant = oneShotGrant(context, argsJson, sessionId)
+        return runGoverned(argsJson, sessionId) {
+            RuntimeEnvironment(
+                contractText = null,
+                surfaceText = readAsset(context, SURFACE_ASSET),
+                ledger = ledgerFor(context),
+                appContext = context.applicationContext,
+                contractTexts = { id -> readAsset(context, CONTRACT_ASSET_TEMPLATE.format(id)) },
+                httpFetcher = OkHttpFetcher(),
+                writePolicy = grant.policy,
+                a11yWriteSwitch = grant.writeSwitch,
+                approvalNote = grant.approvalRef,
+                // 用户刚在授权卡上点了「允许」：同一件事不再问第二遍。
+                confirmWrite = if (grant.oneShot) {
+                    { _ -> true }
+                } else {
+                    { request -> CapabilityWritePrompt.confirm(request) }
+                },
+            )
+        }
+    }
+
+    /** 一次调用的授权结果。`oneShot` 为真表示用户当场同意了这一件。 */
+    private data class Grant(
+        val policy: pocketagent.core.contract.WritePolicy,
+        val writeSwitch: com.openminis.app.a11yflow.WriteSwitch,
+        val oneShot: Boolean,
+        val approvalRef: String?,
+    )
+
+    /**
+     * 解析这次调用是不是写、是否已被常驻开关放行；不是就当场问一次。
+     *
+     * 失败关闭：参数解析不了、契约读不到、能力没声明，一律**不问**，直接返回
+     * 常驻策略 —— 后面的治理链会照常拒绝并落账，不会因为"没看懂"就给授权。
+     * 用户拒绝或超时同样如此：零页面动作，且拒绝本身会写进账本。
+     */
+    private suspend fun oneShotGrant(
+        context: Context,
+        argsJson: String,
+        sessionId: String?,
+    ): Grant {
+        val standing = com.openminis.app.a11yflow.WriteSwitchStore.load(context)
+        val policy = pocketagent.core.contract.WritePolicy(enabled = standing.enabled, allow = standing.allow)
+        val unchanged = Grant(policy, standing, oneShot = false, approvalRef = null)
+
+        val args = PocketCapabilitySelector.parse(argsJson) ?: return unchanged
+        val capabilityName = args.capabilityName ?: return unchanged
+        val contract = runCatching {
+            val text = readAsset(context, CONTRACT_ASSET_TEMPLATE.format(args.contractId))
+                ?: return unchanged
+            Json.parseToJsonElement(text).jsonObject
+        }.getOrNull() ?: return unchanged
+        val capability = (contract["capabilities"] as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }
+            ?.firstOrNull { it.string("name") == capabilityName } ?: return unchanged
+
+        val actionType = capability.string("action_type") ?: return unchanged
+        val write = com.openminis.app.a11yflow.WriteSwitch.DENY_ALL
+        if (!write.isSwitchable(actionType)) return unchanged
+        if (standing.allows(actionType, capabilityName)) return unchanged
+
+        // reversible 只有在契约给出处置方式时才算数：声明 true 却没有任何
+        // undo 块，界面就不能说"可以撤回"，否则撤销按钮会写一条假的回滚。
+        val undo = capability["undo"] as? JsonObject
+        val reversible = capability.boolean("reversible") == true && undo != null
+        val title = capability.string("title") ?: "执行写操作"
+        val agreed = CapabilityGrantPrompt.ask(
+            CapabilityGrantPrompt.Request(
+                contractId = args.contractId,
+                capability = capabilityName,
+                actionType = actionType,
+                title = "要在我手机上「${title}」吗？",
+                summary = "这一步会修改你在目标站点上的状态，且只做这一次。",
+                undoDescription = undo?.string("description"),
+                reversible = reversible,
+                sessionId = sessionId,
+            ),
+        )
+        if (!agreed) return unchanged
+
+        return Grant(
+            policy = pocketagent.core.contract.WritePolicy(
+                enabled = true,
+                allow = standing.allow + capabilityName,
+            ),
+            writeSwitch = com.openminis.app.a11yflow.WriteSwitch(
+                enabled = true,
+                allow = standing.allow + capabilityName,
+                basis = "user-confirm:once:$capabilityName",
+            ),
+            oneShot = true,
+            approvalRef = "user-confirm:once:$capabilityName",
         )
     }
 
@@ -500,7 +593,8 @@ object PocketAgentRuntime {
             paramsDigest,
             declaredAction,
         ).copy(level = declaredLevel)
-        var approvalRef = "auth:${authorization.level.name}:${authorization.reasonCode}"
+        var approvalRef = environment.approvalNote
+            ?: "auth:${authorization.level.name}:${authorization.reasonCode}"
         if (!authorization.allow) {
             AppLogger.warning(TAG, "authorization refused: ${authorization.reasonCode}")
             val deniedAudit = appendAudit(
@@ -511,6 +605,8 @@ object PocketAgentRuntime {
                     contractId = contractId,
                     paramsDigest = paramsDigest,
                     authLevel = authorization.level,
+                    actionType = declaredAction ?: ActionType.READ,
+                    reversible = capability.boolean("reversible") == true,
                     approvalRef = approvalRef,
                     result = "denied",
                     beforeHash = "run:before",
@@ -556,6 +652,8 @@ object PocketAgentRuntime {
                         contractId = contractId,
                         paramsDigest = paramsDigest,
                         authLevel = authorization.level,
+                        actionType = declaredAction ?: ActionType.READ,
+                        reversible = capability.boolean("reversible") == true,
                         approvalRef = approvalRef,
                         result = "denied",
                         beforeHash = "run:before",
@@ -570,11 +668,12 @@ object PocketAgentRuntime {
                 }
                 return failure("E_USER_DENIED", toolTitle, contractId)
             }
-            approvalRef = "confirm:approved"
+            approvalRef = environment.approvalNote ?: "confirm:approved"
         }
 
         // 5. Proxy gate: capability traffic must stay on the direct path.
-        if (environment.proxyActive()) {
+        // a11y 走的是本机无障碍绑定，不出网，代理与它无关。
+        if (environment.proxyActive() && !isA11yCapability(contract, capability)) {
             AppLogger.warning(TAG, "browser proxy is active; refusing to execute")
             return failure("E_PROXY_ACTIVE", toolTitle, contractId)
         }
@@ -643,6 +742,8 @@ object PocketAgentRuntime {
                 contractId = contractId,
                 paramsDigest = paramsDigest,
                 authLevel = authorization.level,
+                actionType = declaredAction ?: ActionType.READ,
+                reversible = capability.boolean("reversible") == true,
                 approvalRef = approvalRef,
                 result = "ok",
                 beforeHash = "run:before",
@@ -668,6 +769,7 @@ object PocketAgentRuntime {
         var runError: String? = null
         val assertionFailures = mutableListOf<String>()
         val unstableNotes = mutableListOf<String>()
+        var writeOutput: String? = null
         for (plan in plans) {
             val outcome = plan.run()
             if (!outcome.executed) {
@@ -681,6 +783,17 @@ object PocketAgentRuntime {
                 )
             }
 
+            if (outcome.selfAudited) {
+                // 设备侧已经写过 TRACE；这里只把它的结论收上来。
+                outcome.rows?.let { rows.addAll(it) }
+                outcome.supplement?.let { writeOutput = it }
+                if (outcome.items == null) {
+                    failedRuns++
+                    runError = outcome.code
+                }
+                continue
+            }
+
             val traceFailure = appendAudit(
                 ledger,
                 auditDraft(
@@ -689,6 +802,8 @@ object PocketAgentRuntime {
                     contractId = contractId,
                     paramsDigest = paramsDigest,
                     authLevel = authorization.level,
+                    actionType = declaredAction ?: ActionType.READ,
+                    reversible = capability.boolean("reversible") == true,
                     approvalRef = approvalRef,
                     result = outcome.traceResult,
                     beforeHash = "trace:before",
@@ -731,6 +846,8 @@ object PocketAgentRuntime {
                         contractId = contractId,
                         paramsDigest = paramsDigest,
                         authLevel = authorization.level,
+                        actionType = declaredAction ?: ActionType.READ,
+                        reversible = capability.boolean("reversible") == true,
                         approvalRef = "assertions:${outcome.assertionCount}",
                         result = if (outcome.assertionFailures.isEmpty()) "ok" else "failed",
                         beforeHash = "assertion:before",
@@ -772,7 +889,7 @@ object PocketAgentRuntime {
         // network failure, not contract drift: name it that way instead of
         // pointing at the page's selectors. Only zero-data runs pay the probe,
         // and a probe that itself fails never changes the verdict.
-        if (items.isEmpty() && rows.isEmpty()) {
+        if (items.isEmpty() && rows.isEmpty() && writeOutput == null) {
             val target = runCatching { contractHost(contract) }.getOrNull()
             if (target != null) {
                 val reachable = runCatching { environment.hostReachable(target.first, target.second) }
@@ -814,6 +931,14 @@ object PocketAgentRuntime {
             ""
         } else {
             "\n" + unstableNotes.distinct().joinToString("\n")
+        }
+        // 写能力的结果不是表格，是"改成了什么"。引擎已经渲染好，直接用。
+        writeOutput?.let { text ->
+            return ToolExecutionResult(
+                output = text + unstableNote,
+                success = true,
+                toolTitle = toolTitle,
+            )
         }
         return if (isTrain) {
             val train = args.train ?: return failure("E_CAPABILITY_PARAMS", toolTitle, contractId)
@@ -932,10 +1057,17 @@ object PocketAgentRuntime {
         val matchCount: Int? = null,
         /** Whether this run belongs to the 12306 ticket capability. */
         val train: Boolean = false,
+        /**
+         * 引擎自己已经把 DECISION/TRACE 写进账本（a11y 走设备侧 orderTrace）。
+         * 上游不再补写一条，否则一件事在账本里出现两条轨迹。
+         */
+        val selfAudited: Boolean = false,
+        /** 引擎已经渲染好人能读的结论（写能力用它，不走 items 表格）。 */
+        val supplement: String? = null,
     )
 
     /** Engine kinds this host can execute. */
-    private enum class EngineKind { WEBVIEW, HTTP }
+    private enum class EngineKind { WEBVIEW, HTTP, A11Y }
 
     private data class SelectedEngine(val kind: EngineKind, val engine: JsonObject)
 
@@ -977,6 +1109,9 @@ object PocketAgentRuntime {
         for (name in names) {
             val engine = engines[name] as? JsonObject ?: return null
             val type = engine.string("type")
+            // a11y：宿主用无障碍绑定驱动目标 App/快应用，没有网络，也没有
+            // 第二套权限模型 —— 它的治理在执行面与设备侧各有一道。
+            if (type == "a11y") return SelectedEngine(EngineKind.A11Y, engine)
             if (type == null || type == "webview") return SelectedEngine(EngineKind.WEBVIEW, engine)
             if (type == "http" && PocketCapabilityHttpEngine.isUsable(engine)) {
                 return SelectedEngine(EngineKind.HTTP, engine)
@@ -1064,6 +1199,22 @@ object PocketAgentRuntime {
                 )
             }
 
+            EngineKind.A11Y -> {
+                val appContext = environment.appContext
+                    ?: return ExecutionOutcome(
+                        executed = false,
+                        code = "E_CAPABILITY_EXECUTOR_UNAVAILABLE",
+                    )
+                a11yOutcome(
+                    context = appContext,
+                    contractId = contract.string("contract_id").orEmpty(),
+                    capability = capability,
+                    capabilityName = capabilityName,
+                    params = params,
+                    environment = environment,
+                )
+            }
+
             EngineKind.HTTP -> {
                 val fetcher = environment.httpFetcher
                     ?: return ExecutionOutcome(
@@ -1107,6 +1258,104 @@ object PocketAgentRuntime {
                 }
             }
         }
+    }
+
+    /** 契约声明 a11y 引擎？只用于决定是否跳过与网络有关的闸门。 */
+    private fun isA11yCapability(contract: JsonObject, capability: JsonObject): Boolean {
+        val engines = contract["engines"] as? JsonObject ?: return false
+        val declared = (capability["engines"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        if (declared != null && declared.isNotEmpty()) {
+            return declared.any { (engines[it] as? JsonObject)?.string("type") == "a11y" }
+        }
+        return engines.values.any { (it as? JsonObject)?.string("type") == "a11y" }
+    }
+
+    /**
+     * a11y 引擎：在同一进程里驱动设备侧的无障碍流程。
+     *
+     * 走的是 [com.openminis.app.a11yflow.A11yFlowOffloadHandler] —— 和调试 RPC
+     * 同一个入口、同一份契约 pin、同一套设备侧治理。区别只有一个：写开关由
+     * 本次授权传入，而不是读常驻文件，这样"用户当场同意"才真的能生效。
+     *
+     * 设备侧自己会写 DECISION/TRACE（orderTrace），所以这里标记 selfAudited，
+     * 上游不再重复记一遍 —— 账本里一件事只该有一条轨迹。
+     */
+    private suspend fun a11yOutcome(
+        context: Context,
+        contractId: String,
+        capability: JsonObject,
+        capabilityName: String,
+        params: JsonObject,
+        environment: RuntimeEnvironment,
+    ): ExecutionOutcome = withContext(Dispatchers.IO) {
+        val argv = mutableListOf(
+            "a11y-flow-cli", "run",
+            "--contract", contractId,
+            "--capability", capabilityName,
+        )
+        params.forEach { (key, value) ->
+            val text = (value as? JsonPrimitive)?.contentOrNull ?: value.toString()
+            argv += "--param"
+            argv += "$key=$text"
+        }
+        argv += "--json"
+
+        val output = try {
+            com.openminis.app.a11yflow.A11yFlowOffloadHandler(context, environment.a11yWriteSwitch)
+                .handle(
+                    com.openminis.app.sandbox.NativeOffloadRequest(
+                        pid = -1,
+                        argv = argv,
+                        env = emptyMap(),
+                        cwd = "/",
+                        sessionId = "pocket-runtime",
+                    ),
+                )
+                .output
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            AppLogger.warning(
+                TAG,
+                "$capabilityName a11y run failed: ${error.javaClass.simpleName}: ${error.message}",
+            )
+            return@withContext ExecutionOutcome(
+                executed = true,
+                code = "E_UNEXPECTED",
+                traceResult = "failed",
+                selfAudited = true,
+            )
+        }
+
+        val envelope = runCatching { Json.parseToJsonElement(output).jsonObject }.getOrNull()
+            ?: return@withContext ExecutionOutcome(
+                executed = true,
+                code = "E_RESULT_PARSE",
+                traceResult = "failed",
+                selfAudited = true,
+            )
+        if (envelope["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+            val code = (envelope["error"] as? JsonObject)?.string("code") ?: "E_RESULT_PARSE"
+            AppLogger.warning(TAG, "$capabilityName a11y refused: $code")
+            return@withContext ExecutionOutcome(
+                executed = true,
+                code = code,
+                traceResult = "failed",
+                selfAudited = true,
+            )
+        }
+        val data = envelope["data"] as? JsonObject
+        ExecutionOutcome(
+            executed = true,
+            items = JsonArray(emptyList()),
+            selfAudited = true,
+            supplement = PocketCapabilityWriteFormatter.format(
+                contractId = contractId,
+                capabilityName = capabilityName,
+                data = data,
+                undoDescription = (capability["undo"] as? JsonObject)?.string("description"),
+            ),
+        )
     }
 
     private fun executionOutcome(
@@ -1408,18 +1657,25 @@ object PocketAgentRuntime {
         evidenceRef: String?,
         scope: String = "global",
         taskId: String? = null,
+        /**
+         * 这条记录对应的真实动作。以前这里写死 READ：**写进账本的加购也是
+         * READ**，于是事后谁也分不清一条记录有没有改过目标站点。账本连
+         * "这是读还是写"都答不出来，就不用谈追责了。
+         */
+        actionType: ActionType = ActionType.READ,
+        reversible: Boolean = false,
     ): AuditDraft = AuditDraft(
         ts = System.currentTimeMillis(),
         sessionId = sessionId?.takeIf { it.isNotBlank() } ?: DEFAULT_SESSION_ID,
         contractId = contractId,
-        actionType = ActionType.READ,
+        actionType = actionType,
         paramsDigest = paramsDigest,
         beforeHash = beforeHash,
         afterHash = afterHash,
         authLevel = authLevel,
         approvalRef = approvalRef,
         result = result,
-        reversible = false,
+        reversible = reversible,
         evidenceRef = evidenceRef,
         auditKind = kind,
         scope = scope,
@@ -1781,4 +2037,4 @@ private fun probeTcpReachable(host: String, port: Int): Boolean = try {
 private const val LOCAL_TOOL_TOKEN = "pocket-capability-in-process"
 
 /** Extra wait after BrowserRun's own overall budget before we give up. */
-private const val CALLBACK_GRACE_MS = 5_000L
+private const val CALLBACK_GRACE_MS = 5_000L

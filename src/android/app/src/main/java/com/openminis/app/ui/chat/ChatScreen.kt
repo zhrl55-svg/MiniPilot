@@ -701,6 +701,8 @@ fun ChatScreen(
      *  (no trailing newline — the user reviews and presses Enter manually).
      *  Wired to the top-right Terminal button on a shell_execute ToolDetailSheet. */
     onOpenTerminalWithCommand: (command: String) -> Unit = {},
+    /** 今日卡：今天这台手机上替你做了什么、改了没有、能不能收回。 */
+    onOpenPocketToday: () -> Unit = {},
     /** [T-p2-agent-series] Open the full-screen read-only transcript of an
      *  agent's child session (from the tool sheet's chat-bubble button). */
     onOpenAgentTranscript: (childSessionId: String) -> Unit = {},
@@ -3642,6 +3644,19 @@ fun ChatScreen(
                                 },
                                 leadingIcon = {
                                     MenuItemIcon(Icons.Default.Search)
+                                },
+                            )
+                            MinisMenuDivider()
+                            // 今日卡放在"清空对话"之上：它回答的是"它替我做了什么"，
+                            // 是日常要看的东西，不是维护动作。
+                            DropdownMenuItem(
+                                text = { Text("今天替你做的事") },
+                                onClick = {
+                                    showChatMenu = false
+                                    onOpenPocketToday()
+                                },
+                                leadingIcon = {
+                                    MenuItemIcon(Icons.Outlined.History)
                                 },
                             )
                             MinisMenuDivider()

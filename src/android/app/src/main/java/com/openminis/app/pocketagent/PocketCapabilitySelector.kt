@@ -184,6 +184,27 @@ internal object PocketCapabilitySelector {
             "X 首页时间线（登录态，凭据不离开 WebView）",
             "无；先在 App 内置浏览器登录 x.com",
         ),
+        // 真机上唯一的写能力。它不是在"读网页"，而是在目标 App 里改状态，
+        // 所以执行前必须由用户当场点一次允许 —— 广告出来只是让模型知道
+        // 这条路存在，放不放行不在这里决定。
+        Advertised(
+            "cn.meituan.waimai.quickapp",
+            "browse_offers",
+            "美团外卖首页/搜索商品（只读）",
+            "params={\"keyword\":\"可乐\"}（可选搜索词）",
+        ),
+        Advertised(
+            "cn.meituan.waimai.quickapp",
+            "add_to_cart",
+            "美团外卖搜索指定商品并加入购物车（L2 写，执行前用户当场确认一次）",
+            "params={\"keyword\":\"可乐\",\"product_query\":\"百事可乐 330ml\",\"quantity\":\"1\"}",
+        ),
+        Advertised(
+            "cn.meituan.waimai.quickapp",
+            "checkout_to_confirm",
+            "美团外卖结算并停在确认页（L2 写，不提交订单；max_amount 为金额上限，单位元）",
+            "params={\"keyword\":\"可乐\",\"product_query\":\"百事可乐 330ml\",\"max_amount\":\"50\"}",
+        ),
     )
 
     /** 12306's own slots; only present for the legacy/12306 call shape. */

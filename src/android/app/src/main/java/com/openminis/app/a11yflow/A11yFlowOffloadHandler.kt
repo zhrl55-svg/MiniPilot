@@ -102,7 +102,12 @@ class A11yFlowOffloadHandler(
     private val channelLimitCents: () -> Long? = { null },
 ) : NativeOffloadHandler {
 
-    constructor(context: Context) : this(
+    /**
+     * @param writeSwitch 本次调用的写开关。为 null 时读常驻开关（调试 RPC 的
+     * 老路径）。治理运行时会把「用户当场点的那一下」作为一次性授权传进来，
+     * 这样一次写不再依赖一个后台常驻开关先被谁打开。
+     */
+    constructor(context: Context, writeSwitch: WriteSwitch? = null) : this(
         driver = MinisA11yDriver(context),
         gate = { OffloadGate.allow(TOOL_PERMISSION, TOOL_NAME, it) },
         contractLoader = { context.assets.open(CONTRACT_ASSET).readBytes() },
@@ -120,7 +125,7 @@ class A11yFlowOffloadHandler(
             File(context.filesDir, LEDGER_RELATIVE_PATH).takeIf { it.isFile }?.readLines().orEmpty()
         },
         surfaceLoader = { readSurfaceAsset(context) },
-        writeSwitchLoader = { WriteSwitchStore.load(context) },
+        writeSwitchLoader = { writeSwitch ?: WriteSwitchStore.load(context) },
     )
 
     override fun handle(request: NativeOffloadRequest): NativeOffloadResult {
@@ -1171,7 +1176,8 @@ class A11yFlowOffloadHandler(
         contractSha256: String,
         sessionId: String?,
     ): NativeOffloadResult? {
-        val basis = "write-switch@" + switchSnapshot.allow.sorted().joinToString("+")
+        val basis = switchSnapshot.basis
+            ?: ("write-switch@" + switchSnapshot.allow.sorted().joinToString("+"))
         val draft = AuditDraft(
             ts = clock(),
             sessionId = sessionId ?: "a11y-flow",
