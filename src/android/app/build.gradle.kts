@@ -371,9 +371,9 @@ val pocketContractsDir = providers.gradleProperty("pocketContractsDir")
     .getOrElse(rootProject.file("../../../pocket-agent/contracts"))
 val requiredPocketContracts = listOf(
     ".execution-surface.json",
-    "drafts/cn.meituan.waimai.quickapp.json",
+    "cn.meituan.waimai.quickapp.json",
 )
-val meituanContractRel = "drafts/cn.meituan.waimai.quickapp.json"
+val meituanContractRel = "cn.meituan.waimai.quickapp.json"
 val contractPinSource = layout.projectDirectory.file(
     "src/main/java/com/openminis/app/a11yflow/A11yFlowOffloadHandler.kt",
 )
@@ -501,7 +501,7 @@ for (buildType in listOf("debug", "release", "perf")) {
                 }
                 return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
             }
-            val meituanEntry = "assets/contracts/drafts/cn.meituan.waimai.quickapp.json"
+            val meituanEntry = "assets/contracts/cn.meituan.waimai.quickapp.json"
             val inputFiles = inputs.files.files
             val apk = inputFiles.firstOrNull { it.name == "app-github-$buildType.apk" }
                 ?: throw org.gradle.api.GradleException("APK is not a task input")

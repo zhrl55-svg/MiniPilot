@@ -31,7 +31,7 @@ class A11yFlowOffloadHandlerTest {
     private val contractBytes: ByteArray by lazy {
         val root = System.getProperty("pocket.contracts.dir")
             ?: "D:/pocket-agent/contracts"
-        File(root, "drafts/cn.meituan.waimai.quickapp.json").readBytes()
+        File(root, "cn.meituan.waimai.quickapp.json").readBytes()
     }
 
     @Test
