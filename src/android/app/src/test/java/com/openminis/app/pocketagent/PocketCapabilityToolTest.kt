@@ -78,7 +78,9 @@ class PocketCapabilityToolTest {
             )
             assertTrue(
                 "description must explain params for ${advertised.contractId}",
-                description.contains(advertised.params),
+                // 模板已经写了 "Params: "，表里的 "params=" 前缀会被去掉后再拼，
+                // 否则模型读到的是 "Params: params={...}"。
+                description.contains(advertised.params.removePrefix("params=")),
             )
         }
         assertTrue(description.contains(advertisedTrain().contractId))
@@ -91,6 +93,35 @@ class PocketCapabilityToolTest {
     fun `legacy alias is dispatch only and differs from the advertised name`() {
         assertEquals("train_12306", PocketCapabilityTool.LEGACY_ALIAS)
         assertFalse(PocketCapabilityTool.NAME == PocketCapabilityTool.LEGACY_ALIAS)
+    }
+
+    @Test
+    fun `description groups capabilities by area`() {
+        val description = PocketCapabilityTool.definition().description
+
+        listOf("交通:", "购物:", "内容:", "数据:").forEach {
+            assertTrue("missing area header: $it", description.contains(it))
+        }
+        // 每条能力都必须落在某个分组下：分组漏了，等于这条广告没发出去。
+        PocketCapabilitySelector.ADVERTISED.forEach {
+            assertTrue(
+                "not advertised: ${it.contractId}/${it.capability}",
+                description.contains("${it.contractId}/${it.capability}"),
+            )
+        }
+    }
+
+    @Test
+    fun `description never ships a concrete entity as a sample value`() {
+        val description = PocketCapabilityTool.definition().description
+
+        // 这些值真的写进过广告表。模型会把示例当答案抄，于是"参数全对"
+        // 是自己造出来的命中率 —— 换一个商品就露馅。示例只能是形状。
+        listOf("百事可乐", "1292052", "101010100", "100325791293").forEach {
+            assertFalse("leaked sample value: $it", description.contains(it))
+        }
+        assertTrue(description.contains("<品牌+规格>"))
+        assertTrue(description.contains("never reuse a sample"))
     }
 
     @Test

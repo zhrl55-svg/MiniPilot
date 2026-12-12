@@ -26,7 +26,10 @@ internal object PocketCapabilityErrorText {
         // Execution surface.
         "E_CAPABILITY_UNREGISTERED" to "这个能力还没有登记到执行面（或契约未随包发布），已拒绝执行。",
         "E_CAPABILITY_CONTEXT" to "契约与执行面登记不一致（契约可能被改过），已拒绝执行。",
-        "E_CAPABILITY_WRITE_DISABLED" to "这个写能力没有在写开关白名单里放行，已拒绝执行。",
+        // 措辞别指路：上一版写"没有在写开关白名单里放行"，模型读完立刻去 shell 里
+        // 翻设置项找这个白名单（minis-self settings / minis-config），想自己打开它。
+        // 拒绝就是拒绝，不需要顺带告诉对方门锁在哪。
+        "E_CAPABILITY_WRITE_DISABLED" to "改东西的操作现在是关着的，我什么都没做。",
         "E_CAPABILITY_PARAMS" to "参数不完整或与契约声明不符，请按该能力的参数要求重试。",
         "E_CAPABILITY_SCRIPT" to "没能从契约生成可执行脚本。",
         "E_NEEDS_LOGIN" to "需要你先登录豆瓣，登录后我再继续；我不会替你登录。",

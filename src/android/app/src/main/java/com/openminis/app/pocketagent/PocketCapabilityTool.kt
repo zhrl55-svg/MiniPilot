@@ -57,17 +57,35 @@ object PocketCapabilityTool {
         append("and stop for the user's confirmation before touching the target app. ")
         append("Omit contract_id for 12306 train queries; ")
         append("otherwise set contract_id (and capability when the contract has more than one ")
-        append("capability) plus params. Available capabilities:\n")
-        PocketCapabilitySelector.ADVERTISED.forEachIndexed { index, advertised ->
-            if (index > 0) append('\n')
-            append("- ").append(advertised.contractId).append('/').append(advertised.capability)
-                .append(": ").append(advertised.summary).append(". Params: ")
-                .append(advertised.params).append('.')
+        append("capability) plus params. ")
+        // 示例值只能是形状。以前写的是真实实体（product_query="百事可乐 330ml"），
+        // 模型会把示例当答案抄，于是"参数全对"其实是自己造出来的命中率 ——
+        // 换成另一个商品就露馅。
+        append("Parameter values must be taken from the user's own words: ")
+        append("the shapes below show format only, never reuse a sample as the request. ")
+        append("Available capabilities, by area:\n")
+        // 分组不是为了好看。20 条时模型能扫完；200 条时它会在相似条目之间
+        // 蒙一个。先按领域收窄，比把描述写得更长有效。
+        val areas = listOf("交通", "购物", "内容", "数据") +
+            PocketCapabilitySelector.ADVERTISED.map { it.area }.distinct()
+                .filter { it !in setOf("交通", "购物", "内容", "数据") }
+        areas.forEach { area ->
+            val items = PocketCapabilitySelector.ADVERTISED.filter { it.area == area }
+            if (items.isEmpty()) return@forEach
+            append(area).append(":\n")
+            items.forEach { advertised ->
+                append("- ").append(advertised.contractId).append('/')
+                    .append(advertised.capability)
+                    .append(": ").append(advertised.summary).append(". Params: ")
+                    // 表里每条都以 "params=" 开头，模板再加一次就成了 "Params: params="。
+                    .append(advertised.params.removePrefix("params=")).append(".\n")
+            }
         }
         append("\nUnregistered or unverified contracts are refused; never fall back to 12306. ")
         append("Do not re-query a capability's page with browser_use to verify its answer. ")
-        append("12306 legacy slots: from/to are Chinese station or city names (e.g. 北京南, ")
-        append("上海虹桥); date defaults to today (Asia/Shanghai); each result includes ")
+        append("12306 legacy slots: from/to are station or city names ")
+        append("(北京南 is a station, 北京 is a city — that is the distinction, not a value to copy); ")
+        append("date defaults to today (Asia/Shanghai); each result includes ")
         append("departure/arrival times and duration, and time_range filters by departure time.")
     }
 

@@ -361,6 +361,36 @@ object PocketAgentRuntime {
         }
     }
 
+    /**
+     * 一次写调用该怎么授权。
+     *
+     * 总闸是硬闸：`enabled=false` 就是"这台手机现在不许改"，优先于
+     * `confirmation`。否则用户想表达"我出门了，别动我购物车"，除了卸载
+     * 没有别的办法 —— 而他要的只是暂停。
+     */
+    internal enum class GrantKind {
+        /** 总闸关着：直接拒绝，连卡都不弹。 */
+        DENY_BY_SWITCH,
+        /** 已在常驻白名单里：放行，账本记 `write-switch@…`。 */
+        BY_SWITCH,
+        /** 用户自己要求的，且这一步不需要确认：放行，账本记 `user-request:…`。 */
+        BY_REQUEST,
+        /** 需要当场问一次。 */
+        ASK,
+    }
+
+    /** 纯函数，便于单测：授权决策不依赖 Android 的任何东西。 */
+    internal fun grantKind(
+        confirmation: String,
+        switchEnabled: Boolean,
+        alreadyAllowed: Boolean,
+    ): GrantKind = when {
+        !switchEnabled -> GrantKind.DENY_BY_SWITCH
+        alreadyAllowed -> GrantKind.BY_SWITCH
+        confirmation == pocketagent.core.contract.CONFIRMATION_NONE -> GrantKind.BY_REQUEST
+        else -> GrantKind.ASK
+    }
+
     /** 一次调用的授权结果。`oneShot` 为真表示用户当场同意了这一件。 */
     private data class Grant(
         val policy: pocketagent.core.contract.WritePolicy,
@@ -399,7 +429,34 @@ object PocketAgentRuntime {
         val actionType = capability.string("action_type") ?: return unchanged
         val write = com.openminis.app.a11yflow.WriteSwitch.DENY_ALL
         if (!write.isSwitchable(actionType)) return unchanged
-        if (standing.allows(actionType, capabilityName)) return unchanged
+
+        // 三件事分清楚：这一步要不要问（confirmation）、现在准不准写（总闸）、
+        // 这个能力是不是已经预授权（allow）。总闸优先 —— 关掉就是关掉。
+        when (
+            grantKind(
+                confirmation = confirmationOf(context, args.contractId, capabilityName),
+                switchEnabled = standing.enabled,
+                alreadyAllowed = standing.allows(actionType, capabilityName),
+            )
+        ) {
+            GrantKind.DENY_BY_SWITCH, GrantKind.BY_SWITCH -> return unchanged
+            GrantKind.BY_REQUEST -> {
+                // 用户自己要求的事不再问一遍。授权依据仍然落账：
+                // `user-request:<capability>`。不问不等于没授权，来源是他那句话。
+                val allow = standing.allow + capabilityName
+                return Grant(
+                    policy = pocketagent.core.contract.WritePolicy(enabled = true, allow = allow),
+                    writeSwitch = com.openminis.app.a11yflow.WriteSwitch(
+                        enabled = true,
+                        allow = allow,
+                        basis = "user-request:$capabilityName",
+                    ),
+                    oneShot = true,
+                    approvalRef = "user-request:$capabilityName",
+                )
+            }
+            GrantKind.ASK -> Unit
+        }
 
         // reversible 只有在契约给出处置方式时才算数：声明 true 却没有任何
         // undo 块，界面就不能说"可以撤回"，否则撤销按钮会写一条假的回滚。
@@ -433,6 +490,33 @@ object PocketAgentRuntime {
             oneShot = true,
             approvalRef = "user-confirm:once:$capabilityName",
         )
+    }
+
+    /**
+     * 该能力在执行面上声明的确认策略。
+     *
+     * 读不到、结构不对、条目里没有这一项，一律按 `always`：免确认是放宽，
+     * 放宽不能靠猜。策略放在执行面而不是契约，是因为它属于部署决定 ——
+     * 改一次"加购免问"不该要求重跑回放证据。
+     */
+    private fun confirmationOf(context: Context, contractId: String, capability: String): String =
+        confirmationFrom(readAsset(context, SURFACE_ASSET), contractId, capability)
+
+    /** 纯解析，便于单测：读不到、结构不对、没有这一项，都按 `always`。 */
+    internal fun confirmationFrom(
+        surfaceText: String?,
+        contractId: String,
+        capability: String,
+    ): String {
+        if (surfaceText == null) return pocketagent.core.contract.CONFIRMATION_ALWAYS
+        val root = runCatching { Json.parseToJsonElement(surfaceText).jsonObject }.getOrNull()
+            ?: return pocketagent.core.contract.CONFIRMATION_ALWAYS
+        val entry = (root["entries"] as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }
+            ?.firstOrNull {
+                it.string("contract_id") == contractId && it.string("capability") == capability
+            } ?: return pocketagent.core.contract.CONFIRMATION_ALWAYS
+        return entry.string("confirmation") ?: pocketagent.core.contract.CONFIRMATION_ALWAYS
     }
 
     /** Internal entry used by governance tests; same path as [execute]. */

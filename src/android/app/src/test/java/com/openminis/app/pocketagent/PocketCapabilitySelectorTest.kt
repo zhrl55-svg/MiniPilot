@@ -248,4 +248,34 @@ class PocketCapabilitySelectorTest {
             deliverable - advertised,
         )
     }
+
+    @Test
+    fun `advertised params never exceed what the contract accepts`() {
+        // 真机撞出来的：广告写着 browse_offers 收 {"keyword":"<搜索词>"}，
+        // 契约里 browse_offers 的 params 是 null。模型照着广告传 keyword，
+        // 被子句按"能力未声明参数"拒掉 —— 广告把模型引到了一条死路。
+        //
+        // 上面那条测试只保证"每条能力都出现"，不保证"出现时说的是对的"。
+        val dir = System.getProperty("pocket.contracts.dir")
+            ?: error("pocket.contracts.dir must be set by the Gradle test task")
+        val paramKey = Regex("\"([A-Za-z0-9_]+)\"\\s*:")
+        PocketCapabilitySelector.ADVERTISED.forEach { advertised ->
+            val file = File(dir, "${advertised.contractId}.json")
+            assertTrue("advertised contract missing: ${file.name}", file.exists())
+            val contract = Json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject
+            val capability = (contract["capabilities"] as? JsonArray)
+                ?.mapNotNull { it as? JsonObject }
+                ?.firstOrNull { it["name"]?.jsonPrimitive?.content == advertised.capability }
+                ?: return@forEach  // 12306 等不在契约里，另有测试覆盖
+            val declared = (capability["params"] as? JsonObject)?.keys.orEmpty()
+            val shown = paramKey.findAll(advertised.params)
+                .map { it.groupValues[1] }.toSet()
+            assertEquals(
+                "advertises params the contract rejects: " +
+                    "${advertised.contractId}/${advertised.capability}",
+                emptySet<String>(),
+                shown - declared,
+            )
+        }
+    }
 }
