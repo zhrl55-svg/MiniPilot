@@ -129,6 +129,7 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
 """
         private const val JOURNAL_HELP = "journal tail [--limit N] | clear\n"
         private const val TAP_HELP = "tap node <id> | tap xy <x> <y> | tap text <s> | tap id <res>\n"
+        private const val MAX_EDITABLE_DEPTH = 40
         private const val INPUT_HELP = "input text <s> [--node id] [--clear|--append] | input clear | input key BACK|HOME|RECENTS|NOTIFICATIONS\n"
         private const val SCROLL_HELP = "scroll node <id> [--direction up|down|left|right] [--times n] | scroll xy <x> <y> | scroll to-text <s>\n"
         private const val GESTURE_HELP = "gesture swipe <x1> <y1> <x2> <y2> | gesture pinch <cx> <cy> [--scale f] | gesture path \"x,y:x,y\"\n"
@@ -870,9 +871,31 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         args.get("node")?.let { id -> return svc.nodeRegistry.get(id) }
         for (root in svc.rootNodes()) {
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            if (focused != null) return focused
+            if (focused != null && focused.isEditable) return focused
         }
-        return null
+        // 华为快应用里的输入框常常不报 FOCUS_INPUT（EditText 被容器包了一层），
+        // 于是 input text 一律 ACTION_SET_TEXT failed。退回"树里唯一的可编辑节点"，
+        // 与流程驱动 writeText(target=null) 用的是同一条规则。
+        // 这条退路在契约降级观察时是刚需：没有它，只能看不能动。
+        val editables = mutableListOf<AccessibilityNodeInfo>()
+        for (root in svc.rootNodes()) collectEditable(root, editables, 0)
+        return editables.singleOrNull()
+    }
+
+    private fun collectEditable(
+        node: AccessibilityNodeInfo,
+        out: MutableList<AccessibilityNodeInfo>,
+        depth: Int,
+    ) {
+        if (depth > MAX_EDITABLE_DEPTH || out.size > 1) return
+        if (node.isEditable && node.isVisibleToUser) {
+            out += node
+            return
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectEditable(child, out, depth + 1)
+        }
     }
 
     // ── scroll ───────────────────────────────────────────────────────────
