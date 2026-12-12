@@ -71,10 +71,11 @@ object A11yFlowGovernance {
         capability: String,
         surfaceText: String?,
         writePolicy: WritePolicy = WritePolicy.DENY_ALL,
+        allowDegradedReadOnly: Boolean = false,
     ): Verdict {
         val root = runCatching { Json.parseToJsonElement(contractJson).jsonObject }.getOrNull()
             ?: return Verdict(false, E_CONTRACT_INVALID, "契约不是合法 JSON", null)
-        return evaluate(root, contractId, capability, surfaceText, writePolicy)
+        return evaluate(root, contractId, capability, surfaceText, writePolicy, allowDegradedReadOnly)
     }
 
     fun evaluate(
@@ -83,26 +84,9 @@ object A11yFlowGovernance {
         capability: String,
         surfaceText: String?,
         writePolicy: WritePolicy = WritePolicy.DENY_ALL,
+        allowDegradedReadOnly: Boolean = false,
     ): Verdict {
         val reasons = mutableListOf<String>()
-
-        val status = contract.string("status").orEmpty()
-        val deliverable = status == "deliverable"
-        if (!deliverable) {
-            reasons += "status=$status（要求 deliverable）"
-        }
-
-        val signature = contract["signature"] as? JsonObject
-        val signatureProblem = when {
-            signature == null -> "missing"
-            else -> verifySignature(contract, signature)
-        }
-        if (signatureProblem != null) {
-            reasons += when (signatureProblem) {
-                "missing" -> "signature 缺失（契约未签署）"
-                else -> "signature 校验失败：$signatureProblem"
-            }
-        }
 
         val cap = (contract["capabilities"] as? JsonArray)
             .orEmpty()
@@ -131,6 +115,29 @@ object A11yFlowGovernance {
         }
         val declaredActionType = cap?.string("action_type") ?: primitiveSpec?.string("action_type")
         val declaredAuthLevel = cap?.string("auth_level") ?: primitiveSpec?.string("auth_level")
+
+        val status = contract.string("status").orEmpty()
+        val deliverable = status == "deliverable"
+        // 降级观察：只读能力在显式开关下可以在 degraded 契约上执行。
+        // 降级要暂停的是写，不是看 —— 观察是修契约的唯一入口。
+        val readOnlyRequest = declaredActionType?.lowercase() in setOf("read", "query")
+        val degradedObservation =
+            allowDegradedReadOnly && readOnlyRequest && status == "degraded"
+        if (!deliverable && !degradedObservation) {
+            reasons += "status=$status（要求 deliverable）"
+        }
+
+        val signature = contract["signature"] as? JsonObject
+        val signatureProblem = when {
+            signature == null -> "missing"
+            else -> verifySignature(contract, signature)
+        }
+        if (signatureProblem != null) {
+            reasons += when (signatureProblem) {
+                "missing" -> "signature 缺失（契约未签署）"
+                else -> "signature 校验失败：$signatureProblem"
+            }
+        }
 
         val surface = surfaceText?.let { runCatching { parseSurface(it, writePolicy) }.getOrNull() }
         val surfaceProblem: String = when {
@@ -195,7 +202,7 @@ object A11yFlowGovernance {
         if (reasons.isEmpty()) return Verdict.allow()
 
         val code = when {
-            !deliverable -> E_NOT_DELIVERABLE
+            !deliverable && !degradedObservation -> E_NOT_DELIVERABLE
             signatureProblem == "missing" -> E_UNSIGNED
             signatureProblem != null -> E_SIGNATURE_INVALID
             surfaceText == null || surface == null -> E_SURFACE_UNAVAILABLE

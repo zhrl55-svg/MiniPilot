@@ -83,9 +83,11 @@ class A11yFlowOffloadHandler(
      */
     private val surfaceLoader: () -> String? = { null },
     /** 治理判定；默认 [A11yFlowGovernance.evaluate]（未签/未登记一律拒绝）。 */
-    private val governance: (String, String, String, String?, pocketagent.core.contract.WritePolicy) -> A11yFlowGovernance.Verdict =
-        { contractJson, contractId, capability, surfaceText, policy ->
-            A11yFlowGovernance.evaluate(contractJson, contractId, capability, surfaceText, policy)
+    private val governance: (String, String, String, String?, pocketagent.core.contract.WritePolicy, Boolean) -> A11yFlowGovernance.Verdict =
+        { contractJson, contractId, capability, surfaceText, policy, allowDegradedReadOnly ->
+            A11yFlowGovernance.evaluate(
+                contractJson, contractId, capability, surfaceText, policy, allowDegradedReadOnly,
+            )
         },
     /**
      * 写能力开关（G1 的宿主前置闸）。默认关闭、白名单为空；判断发生在治理门
@@ -164,7 +166,10 @@ class A11yFlowOffloadHandler(
         // 治理门（B 阶段收紧）：未签署 / 非 deliverable / 未登记执行面一律拒绝，
         // 判断在 pin、契约校验之后，任何页面动作之前；拒绝原因按维度可区分。
         // 治理门读到的是同一个写开关：未放行的写条目视为未登记，只读条目不受影响。
-        val verdict = governance(text, args.contract, args.capability, surfaceLoader(), writeSwitch.toPolicy())
+        val verdict = governance(
+            text, args.contract, args.capability, surfaceLoader(), writeSwitch.toPolicy(),
+            args.allowDegradedReadOnly,
+        )
         if (!verdict.allowed) {
             return governanceFailure(verdict, request.sessionId, sha)
         }
@@ -925,7 +930,10 @@ class A11yFlowOffloadHandler(
         ) {
             return switchFailure(capability, capSpec, spec.actionType, request.sessionId)
         }
-        val verdict = governance(text, args.contract, capability, surfaceLoader(), writeSwitch.toPolicy())
+        val verdict = governance(
+            text, args.contract, capability, surfaceLoader(), writeSwitch.toPolicy(),
+            args.allowDegradedReadOnly,
+        )
         if (!verdict.allowed) return governanceFailure(verdict, request.sessionId, sha)
 
         val runId = "a11y-" + UUID.randomUUID().toString().take(8)
@@ -1434,6 +1442,8 @@ class A11yFlowOffloadHandler(
         val params: Map<String, String>,
         val resume: String? = null,
         val selection: String? = null,
+        /** degraded 契约上的只读观察；写能力一律不受此开关影响。 */
+        val allowDegradedReadOnly: Boolean = false,
     ) {
         companion object {
             fun parse(args: List<String>): RunArgs? {
@@ -1442,6 +1452,7 @@ class A11yFlowOffloadHandler(
                 var capability: String? = null
                 var resume: String? = null
                 var selection: String? = null
+                var allowDegradedReadOnly = false
                 val params = linkedMapOf<String, String>()
                 var index = 1
                 while (index < args.size) {
@@ -1450,6 +1461,7 @@ class A11yFlowOffloadHandler(
                         "--capability" -> capability = args.getOrNull(++index)
                         "--resume" -> resume = args.getOrNull(++index)
                         "--selection" -> selection = args.getOrNull(++index)
+                        "--allow-degraded-readonly" -> allowDegradedReadOnly = true
                         "--param" -> {
                             val pair = args.getOrNull(++index) ?: return null
                             val sep = pair.indexOf('=')
@@ -1464,7 +1476,7 @@ class A11yFlowOffloadHandler(
                 if (contract.isNullOrBlank() || capability.isNullOrBlank()) return null
                 if (resume != null && resume.isBlank()) return null
                 if (selection != null && selection.isBlank()) return null
-                return RunArgs(contract, capability, params, resume, selection)
+                return RunArgs(contract, capability, params, resume, selection, allowDegradedReadOnly)
             }
         }
     }
@@ -1473,18 +1485,22 @@ class A11yFlowOffloadHandler(
         val contract: String,
         val op: String,
         val params: Map<String, String>,
+        /** degraded 契约上的只读观察；写原语一律不受此开关影响。 */
+        val allowDegradedReadOnly: Boolean = false,
     ) {
         companion object {
             fun parse(args: List<String>): PrimitiveArgs? {
                 if (args.firstOrNull() != "primitive") return null
                 var contract: String? = null
                 var op: String? = null
+                var allowDegradedReadOnly = false
                 val params = linkedMapOf<String, String>()
                 var index = 1
                 while (index < args.size) {
                     when (val key = args[index]) {
                         "--contract" -> contract = args.getOrNull(++index)
                         "--op" -> op = args.getOrNull(++index)
+                        "--allow-degraded-readonly" -> allowDegradedReadOnly = true
                         "--param" -> {
                             val pair = args.getOrNull(++index) ?: return null
                             val sep = pair.indexOf('=')
@@ -1497,7 +1513,7 @@ class A11yFlowOffloadHandler(
                     index++
                 }
                 return if (contract.isNullOrBlank() || op.isNullOrBlank()) null
-                else PrimitiveArgs(contract, op, params)
+                else PrimitiveArgs(contract, op, params, allowDegradedReadOnly)
             }
         }
     }

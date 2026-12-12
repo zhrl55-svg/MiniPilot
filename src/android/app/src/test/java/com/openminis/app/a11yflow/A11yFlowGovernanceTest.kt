@@ -70,6 +70,7 @@ class A11yFlowGovernanceTest {
         contractJson: String,
         authLevel: String = "L0",
         actionType: String = "read",
+        contractStatus: String = "deliverable",
     ): String = buildJsonObject {
         put("schema_version", 1)
         put("entries", buildJsonArray {
@@ -79,7 +80,7 @@ class A11yFlowGovernanceTest {
                 put("capability", CAPABILITY)
                 put("auth_level", authLevel)
                 put("action_type", actionType)
-                put("contract_status", "deliverable")
+                put("contract_status", contractStatus)
                 put("evidence_hash", HASH)
                 put("replay_evidence_hash", HASH)
                 put("reviewed", true)
@@ -89,8 +90,43 @@ class A11yFlowGovernanceTest {
         })
     }.toString()
 
-    private fun evaluate(contractJson: String, surfaceText: String?) =
-        A11yFlowGovernance.evaluate(contractJson, CONTRACT_ID, CAPABILITY, surfaceText)
+    private fun evaluate(
+        contractJson: String,
+        surfaceText: String?,
+        allowDegradedReadOnly: Boolean = false,
+    ) = A11yFlowGovernance.evaluate(
+        contractJson, CONTRACT_ID, CAPABILITY, surfaceText,
+        WritePolicy.DENY_ALL, allowDegradedReadOnly,
+    )
+
+    @Test
+    fun `degraded read-only observation is admitted only with the explicit flag`() {
+        // 降级暂停的是写，不是看：观察是修契约的唯一入口。
+        val contractJson = signed(contract(status = "degraded"))
+        val surfaceText = surface(contractJson, contractStatus = "degraded")
+
+        val refused = evaluate(contractJson, surfaceText)
+        assertFalse(refused.allowed)
+        assertEquals(A11yFlowGovernance.E_NOT_DELIVERABLE, refused.code)
+
+        val allowed = evaluate(contractJson, surfaceText, allowDegradedReadOnly = true)
+        assertTrue(
+            allowed.code + ":" + allowed.message,
+            allowed.allowed,
+        )
+    }
+
+    @Test
+    fun `degraded write stays refused even with the observation flag`() {
+        // 开关只放开只读；写能力在降级契约上仍然一律拒绝。
+        val contractJson = signed(contract(status = "degraded", actionType = "fill", authLevel = "L2"))
+        val surfaceText = surface(
+            contractJson, authLevel = "L2", actionType = "fill", contractStatus = "degraded",
+        )
+        val verdict = evaluate(contractJson, surfaceText, allowDegradedReadOnly = true)
+        assertFalse(verdict.allowed)
+        assertEquals(A11yFlowGovernance.E_NOT_DELIVERABLE, verdict.code)
+    }
 
     @Test
     fun `draft unsigned contract is rejected as not deliverable and reports every dimension`() {

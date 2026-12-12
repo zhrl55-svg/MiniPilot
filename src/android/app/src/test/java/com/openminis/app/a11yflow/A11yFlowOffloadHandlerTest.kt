@@ -1,8 +1,15 @@
 package com.openminis.app.a11yflow
 
+import com.openminis.app.pocketagent.PocketContractCanonicalizer
 import com.openminis.app.sandbox.NativeOffloadRequest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,6 +40,11 @@ class A11yFlowOffloadHandlerTest {
             ?: "D:/pocket-agent/contracts"
         File(root, "cn.meituan.waimai.quickapp.json").readBytes()
     }
+
+    private fun contractStatus(): String? = runCatching {
+        Json.parseToJsonElement(String(contractBytes, Charsets.UTF_8))
+            .jsonObject["status"]?.jsonPrimitive?.content
+    }.getOrNull()
 
     @Test
     fun `contract source bytes match the pinned sha256`() {
@@ -215,8 +227,8 @@ class A11yFlowOffloadHandlerTest {
         surface: String? = null,
         // 关注流程本身的用例跳过治理判定；治理本身由 A11yFlowGovernanceTest
         // 和下面的 governance-gate 用例覆盖，生产默认始终是真实评估器。
-        governance: (String, String, String, String?, pocketagent.core.contract.WritePolicy) -> A11yFlowGovernance.Verdict =
-            { _, _, _, _, _ -> A11yFlowGovernance.Verdict.allow() },
+        governance: (String, String, String, String?, pocketagent.core.contract.WritePolicy, Boolean) -> A11yFlowGovernance.Verdict =
+            { _, _, _, _, _, _ -> A11yFlowGovernance.Verdict.allow() },
         // 测试默认放行写开关，以便覆盖治理门/订单流程本身；生产默认永远是
         // App 配置里的“关 + 空白名单”，由下面的 write-switch 用例单独钉住。
         writeSwitch: WriteSwitch = WriteSwitch(
@@ -287,8 +299,17 @@ class A11yFlowOffloadHandlerTest {
     // 真实资产 A3 后已登记 add_to_cart / checkout_to_confirm；本用例用**空执行面**
     // 钉住「已签署、已 deliverable，但能力未登记」仍被治理门拒绝的维度。
     // draft/未签字样的用例由 A11yFlowGovernanceTest 用合成契约覆盖。
+    //
+    // 这条用例吃的是仓库里的真实字节（并且必须与 pin 一致），所以"deliverable"
+    // 是前提而不是它能控制的变量：库存里的契约一旦被 mark_degraded，这里就
+    // 只剩 E_FLOW_CONTRACT_NOT_DELIVERABLE 可说。用 assumeTrue 把它变成"前提不成立
+    // 就跳过"，而不是让一个治理门用例替目标站点的健康状况背锅。
     @Test
     fun `signed deliverable unregistered contract is rejected by the execution surface`() {
+        assumeTrue(
+            "契约当前不是 deliverable（降级/草稿），该维度由 A11yFlowGovernanceTest 覆盖",
+            contractStatus() == "deliverable",
+        )
         val audit = mutableListOf<AuditDraft>()
         val driver = FakeDriver(home)
         val surface = """{"schema_version":1,"entries":[]}"""
@@ -298,7 +319,9 @@ class A11yFlowOffloadHandlerTest {
                 driver = driver,
                 audit = { audit += it },
                 surface = surface,
-                governance = A11yFlowGovernance::evaluate,
+                governance = { c, id, cap, surface, policy, allowDegraded ->
+                    A11yFlowGovernance.evaluate(c, id, cap, surface, policy, allowDegraded)
+                },
             ),
             "run",
             "--contract", A11yFlowOffloadHandler.CONTRACT_ID,
@@ -323,6 +346,31 @@ class A11yFlowOffloadHandlerTest {
     }
 
     @Test
+    fun `allow-degraded-readonly reaches governance instead of being swallowed by the parser`() {
+        // 这条钉的是一个真实踩过的坑：RunArgs.parse 认了 --allow-degraded-readonly
+        // 却没把它塞进 RunArgs，于是 args.allowDegradedReadOnly 永远读到默认 false，
+        // 真机上表现为"开关加了没用"。参数对象的构造点必须一起改。
+        var seen: Boolean? = null
+        val result = run(
+            handler(
+                governance = { _, _, _, _, _, allowDegraded ->
+                    seen = allowDegraded
+                    A11yFlowGovernance.Verdict.allow()
+                },
+            ),
+            "run",
+            "--contract", A11yFlowOffloadHandler.CONTRACT_ID,
+            "--capability", "add_to_cart",
+            "--param", "keyword=cola",
+            "--param", "product_query=可口可乐 500ml",
+            "--allow-degraded-readonly",
+            "--json",
+        )
+        assertTrue("flag must reach governance", seen == true)
+        assertEquals(0, result.exitCode)
+    }
+
+    @Test
     fun `governance denial writes no evidence and does not touch the driver`() {
         var evidence = 0
         val driver = FakeDriver(home)
@@ -330,7 +378,7 @@ class A11yFlowOffloadHandlerTest {
             handler(
                 driver = driver,
                 evidence = { _, _ -> evidence++ },
-                governance = { _, _, _, _, _ ->
+                governance = { _, _, _, _, _, _ ->
                     A11yFlowGovernance.Verdict(
                         allowed = false,
                         code = "E_CAPABILITY_UNREGISTERED",
@@ -550,7 +598,9 @@ class A11yFlowOffloadHandlerTest {
         ).readText(Charsets.UTF_8)
         val handler = handler(
             surface = surface,
-            governance = A11yFlowGovernance::evaluate,
+            governance = { c, id, cap, surface, policy, allowDegraded ->
+                    A11yFlowGovernance.evaluate(c, id, cap, surface, policy, allowDegraded)
+                },
             writeSwitch = WriteSwitch(enabled = true, allow = setOf("add_to_cart")),
         )
 
