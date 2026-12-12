@@ -1289,7 +1289,7 @@ class BrowserUseManager(
                 val wrapped = """
                     (async function(){
                         try {
-                            var __r__ = (async function(){ $script })();
+                            var __r__ = (async function(){ return await eval(${JSONObject.quote(script)}); })();
                             var __v__ = await __r__;
                             if (__v__ === undefined || __v__ === null) {
                                 __minis__.resolve($callId, String(__v__));
