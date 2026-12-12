@@ -240,7 +240,7 @@ class A11yFlowOffloadHandlerTest {
     ) = A11yFlowOffloadHandler(
         driver = driver,
         gate = { gate },
-        contractLoader = { bytes },
+        contractLoader = { _ -> bytes },
         addressLoader = { address },
         auditWriter = audit,
         evidenceWriter = evidence,
@@ -269,7 +269,7 @@ class A11yFlowOffloadHandlerTest {
         val handler = A11yFlowOffloadHandler(
             driver = FakeDriver(home),
             gate = { false },
-            contractLoader = { loads++; contractBytes },
+            contractLoader = { _ -> loads++; contractBytes },
             addressLoader = { "测试小区" },
             auditWriter = {},
             evidenceWriter = { _, _ -> },
@@ -665,6 +665,25 @@ class A11yFlowOffloadHandlerTest {
         assertEquals(
             "E_FLOW_AMOUNT_EXCEEDED",
             JSONObject(result.output).getJSONObject("error").getString("code"),
+        )
+    }
+
+    @Test
+    fun `non meituan contract id is loaded instead of being pinned out`() {
+        // 执行侧曾经只认 cn.meituan.waimai.quickapp；这里用同一份契约换 id，
+        // 证明 id 不再被写死在 handler 里（能力表也由契约声明推导）。
+        val other = JSONObject(String(contractBytes, Charsets.UTF_8))
+            .put("contract_id", "cn.jd.quickapp")
+            .toString().toByteArray(Charsets.UTF_8)
+        val result = run(
+            handler(bytes = other),
+            "run", "--contract", "cn.jd.quickapp",
+            "--capability", "browse_offers", "--json",
+        )
+
+        assertFalse(
+            "非美团契约不应被单契约钉死拒绝: ${result.output}",
+            result.output.contains("E_FLOW_CONTRACT_MISMATCH"),
         )
     }
 

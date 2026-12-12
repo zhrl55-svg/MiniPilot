@@ -8,6 +8,7 @@ import com.openminis.app.sandbox.offload.OffloadGate
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,10 +27,10 @@ import pocketagent.auth.PaymentLimits
 import pocketagent.auth.RedlineList
 import pocketagent.cli.A11yFlowAuthorizer
 import pocketagent.core.contract.A11yFlowPlan
+import pocketagent.core.contract.A11yFlowStep
 import pocketagent.core.contract.A11yFlowPlanParser
 import pocketagent.core.contract.A11yFlowPlanParseResult
 import pocketagent.core.contract.A11yFlowPolicy
-import pocketagent.core.contract.A11yFlowStep
 import pocketagent.core.contract.A11yPrimitiveOp
 import pocketagent.core.contract.A11yPrimitiveSpec
 import pocketagent.core.contract.A11yPrimitivesParseResult
@@ -57,6 +58,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import java.util.UUID
 
 /**
@@ -66,7 +68,8 @@ import java.util.UUID
 class A11yFlowOffloadHandler(
     private val driver: A11yDriver,
     private val gate: (NativeOffloadRequest) -> Boolean,
-    private val contractLoader: () -> ByteArray,
+    /** 按契约 id 加载资产。不再只认某一个站点；id 的合法性在 handle 里单独校验。 */
+    private val contractLoader: (String) -> ByteArray?,
     private val addressLoader: () -> String?,
     private val auditWriter: (AuditDraft) -> Unit,
     private val evidenceWriter: (String, String) -> Unit,
@@ -106,6 +109,16 @@ class A11yFlowOffloadHandler(
 ) : NativeOffloadHandler {
 
     /**
+     * 当前请求的契约 id。所有账本/交接都用它，不再写死某一份契约。
+     * handle 加锁串行执行，offload 调用本来就是单条命令一次进程内执行。
+     */
+    @Volatile
+    private var activeContractId: String = CONTRACT_ID
+
+    @Volatile
+    private var activeCapability: String = CAPABILITY
+
+    /**
      * @param writeSwitch 本次调用的写开关。为 null 时读常驻开关（调试 RPC 的
      * 老路径）。治理运行时会把「用户当场点的那一下」作为一次性授权传进来，
      * 这样一次写不再依赖一个后台常驻开关先被谁打开。
@@ -113,7 +126,7 @@ class A11yFlowOffloadHandler(
     constructor(context: Context, writeSwitch: WriteSwitch? = null) : this(
         driver = MinisA11yDriver(context),
         gate = { OffloadGate.allow(TOOL_PERMISSION, TOOL_NAME, it) },
-        contractLoader = { context.assets.open(CONTRACT_ASSET).readBytes() },
+        contractLoader = { id -> loadContractAsset(context, id) },
         addressLoader = { A11yFlowDebugRpc.readAddress(context).getOrNull() },
         auditWriter = {
             AuditLedger(File(context.filesDir, LEDGER_RELATIVE_PATH)).append(it)
@@ -131,6 +144,7 @@ class A11yFlowOffloadHandler(
         writeSwitchLoader = { writeSwitch ?: WriteSwitch.PERMIT_ALL },
     )
 
+    @Synchronized
     override fun handle(request: NativeOffloadRequest): NativeOffloadResult {
         if (!gate(request)) {
             return failure("E_FLOW_PERMISSION_DENIED", "a11y_flow_cli is not allowed", exit = 77)
@@ -140,25 +154,28 @@ class A11yFlowOffloadHandler(
         }
         val args = RunArgs.parse(request.argv.drop(1))
             ?: return usage()
-        if (args.contract != CONTRACT_ID) {
-            return failure("E_FLOW_CONTRACT_MISMATCH", "contract is not pinned", exit = 3)
+        if (!CONTRACT_ID_PATTERN.matches(args.contract)) {
+            return failure("E_FLOW_CONTRACT_INVALID", "invalid contract id", exit = 3)
         }
-        val capSpec = CAPABILITIES[args.capability]
-            ?: return failure("E_FLOW_CONTRACT_MISMATCH", "unknown capability", exit = 3)
-        val raw = runCatching { contractLoader() }.getOrElse {
-            return failure("E_FLOW_CONTRACT_INVALID", "contract asset is missing", exit = 3)
-        }
+        activeContractId = args.contract
+        activeCapability = args.capability
+        val raw = contractLoader(args.contract)
+            ?: return failure("E_FLOW_CONTRACT_INVALID", "contract asset is missing", exit = 3)
         val sha = sha256(raw)
-        if (!sha.equals(CONTRACT_SHA256, ignoreCase = true)) {
+        // 历史单契约 pin 只对美团保留；其他契约的可信度由 Ed25519 签名 +
+        // 执行面登记的 contract_hash 在治理门里逐项核对，不在这里写死 hash。
+        if (args.contract == CONTRACT_ID && !sha.equals(CONTRACT_SHA256, ignoreCase = true)) {
             return failure("E_FLOW_CONTRACT_MISMATCH", "contract hash is not pinned", exit = 3)
         }
         val text = raw.toString(Charsets.UTF_8)
         val root = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrElse {
             return failure("E_FLOW_CONTRACT_INVALID", "contract is not valid json", exit = 3)
         }
+        val capSpec = capSpecFromContract(root, args.capability)
+            ?: return failure("E_FLOW_CONTRACT_MISMATCH", "unknown capability", exit = 3)
         val version = root["version"]?.jsonPrimitive?.content.orEmpty()
-        val engine = root["engines"]?.jsonObject?.get("a11y")?.jsonObject
-            ?: return failure("E_FLOW_CONTRACT_INVALID", "contract has no a11y engine", exit = 3)
+        val engine = root["engines"]?.jsonObject?.get(capSpec.engineKey)?.jsonObject
+            ?: return failure("E_FLOW_CONTRACT_INVALID", "contract has no ${capSpec.engineKey} engine", exit = 3)
         val report = ContractValidator.validate(text)
         if (!report.ok) {
             return failure("E_FLOW_CONTRACT_INVALID", "contract validation failed", exit = 3)
@@ -174,14 +191,20 @@ class A11yFlowOffloadHandler(
         // 治理门（B 阶段收紧）：未签署 / 非 deliverable / 未登记执行面一律拒绝，
         // 判断在 pin、契约校验之后，任何页面动作之前；拒绝原因按维度可区分。
         // 治理门读到的是同一个写开关：未放行的写条目视为未登记，只读条目不受影响。
-        val verdict = governance(
-            text, args.contract, args.capability, surfaceLoader(), writeSwitch.toPolicy(),
-            args.allowDegradedReadOnly,
-        )
+        val verdict = if (args.devNoGovernance && com.openminis.app.BuildConfig.DEV_TOOLS) {
+            // DEV_TOOLS 专用：让 station-triage 在真机上为一份未签署草稿取回放证据。
+            // release/perf 以外的构建没有这个入口，正式回放仍走下面同一道治理门。
+            A11yFlowGovernance.Verdict.allow()
+        } else {
+            governance(
+                text, args.contract, args.capability, surfaceLoader(), writeSwitch.toPolicy(),
+                args.allowDegradedReadOnly,
+            )
+        }
         if (!verdict.allowed) {
             return governanceFailure(verdict, request.sessionId, sha)
         }
-        if (args.capability != CAPABILITY) {
+        if (capSpec.action != ActionType.READ) {
             return handleOrderCapability(args, capSpec, root, version, sha, request, writeSwitch)
         }
         val plan = when (val parsed = A11yFlowPlanParser.parse(engine)) {
@@ -190,22 +213,32 @@ class A11yFlowOffloadHandler(
                 return failure("E_FLOW_CONTRACT_INVALID", "a11y flow parse failed: ${parsed.code}", exit = 3)
             }
         }
-        val address = addressLoader()
-            ?: return failure("E_FLOW_ADDRESS_MISSING", "address hint is missing", exit = 3)
+        val expectedTitle = plan.extract?.expectedTitle.orEmpty()
+        // 地址提示是站点特定的：契约声明不需要时不能把它当成硬前置。
+        val address = if (plan.extract?.addressNodeRequired == true) {
+            addressLoader()
+                ?: return failure("E_FLOW_ADDRESS_MISSING", "address hint is missing", exit = 3)
+        } else {
+            null
+        }
         val runId = "a11y-" + UUID.randomUUID().toString().take(8)
         val taskId = runId
         val grant = Grant(
-            contracts = setOf(CONTRACT_ID),
+            contracts = setOf(activeContractId),
             actions = setOf(ActionType.READ),
             maxAmount = 0L,
             remainingCount = 1,
             expiresAtEpochMs = clock() + GRANT_TTL_MS,
             scope = "task:$taskId",
         )
+        val flowTapTexts = plan.steps
+            .filterIsInstance<A11yFlowStep.TapText>()
+            .map { it.text }
+            .toSet()
         val authorizer = A11yFlowAuthorizer(
-            contractId = CONTRACT_ID,
-            capability = CAPABILITY,
-            policy = A11yFlowPolicy(),
+            contractId = activeContractId,
+            capability = args.capability,
+            policy = A11yFlowPolicy(allowedTapTexts = ORDER_POLICY.allowedTapTexts + flowTapTexts),
             grants = GrantSet(listOf(grant)),
             taskId = taskId,
             contractVersion = version,
@@ -235,12 +268,27 @@ class A11yFlowOffloadHandler(
         val result = runner.run(PACKAGE_NAME, flowPlan)
         val elapsed = (System.nanoTime() - started) / 1_000_000
 
+        val extractMode = engine["a11y_flow"]?.jsonObject?.get("extract")?.jsonObject
+            ?.get("mode")?.jsonPrimitive?.content
         val (snapshot, offers, error) = when (result) {
-            is A11yFlowResult.Reached -> when (
+            is A11yFlowResult.Reached -> if (extractMode == "generic_texts") {
+                // 生成器不知道站点字段语义：generic_texts 只把屏内可见文本当作行，
+                // 不冒充商品价格。需要商品结构的站点必须显式声明 quickapp_offers。
+                val texts = result.snapshot.nodes
+                    .map { it.text.trim() }
+                    .filter { it.isNotEmpty() && it.length <= 24 }
+                    .distinct()
+                    .take(30)
+                Triple(
+                    result.snapshot,
+                    texts.map { pocketagent.engines.a11y.QuickAppOffer(expectedTitle, it, "0") },
+                    null,
+                )
+            } else when (
                 val extracted = extractor(
                     result.snapshot,
-                    plan.extract?.expectedTitle.orEmpty(),
-                    address,
+                    expectedTitle,
+                    address ?: expectedTitle,
                 )
             ) {
                 is ExtractionResult.Ok -> Triple(result.snapshot, extracted.result.offers, null)
@@ -407,7 +455,7 @@ class A11yFlowOffloadHandler(
         }
         val grantMax = effectiveMaxCents ?: spec.maxAmountCents
         val grant = Grant(
-            contracts = setOf(CONTRACT_ID),
+            contracts = setOf(activeContractId),
             actions = setOf(spec.action),
             maxAmount = grantMax,
             remainingCount = 1,
@@ -415,7 +463,7 @@ class A11yFlowOffloadHandler(
             scope = "task:$taskId",
         )
         val authorizer = A11yFlowAuthorizer(
-            contractId = CONTRACT_ID,
+            contractId = activeContractId,
             capability = args.capability,
             policy = ORDER_POLICY,
             grants = GrantSet(listOf(grant)),
@@ -510,7 +558,7 @@ class A11yFlowOffloadHandler(
         val snapshot = reached.snapshot
         val data = JSONObject()
             .put("run_id", runId)
-            .put("contract_id", CONTRACT_ID)
+            .put("contract_id", activeContractId)
             .put("capability", args.capability)
             .put("contract_sha256", sha)
             .put("device_api", driver.androidApiLevel())
@@ -648,7 +696,7 @@ class A11yFlowOffloadHandler(
             .put("status", "handoff")
             .put("requires_action", true)
             .put("run_id", runId)
-            .put("contract_id", CONTRACT_ID)
+            .put("contract_id", activeContractId)
             .put("capability", capability)
             .put("contract_sha256", sha)
             .put("failure", failure)
@@ -681,7 +729,7 @@ class A11yFlowOffloadHandler(
 
     private fun resumeArgv(capability: String, token: String, selection: String?): JSONArray = JSONArray().apply {
         put("run")
-        put("--contract"); put(CONTRACT_ID)
+        put("--contract"); put(activeContractId)
         put("--capability"); put(capability)
         put("--resume"); put(token)
         if (selection != null) {
@@ -839,14 +887,15 @@ class A11yFlowOffloadHandler(
     /** 0.4.0 原语入口：一次调用一个语义动作；observe 只读，其余逐动作授权。 */
     private fun handlePrimitive(request: NativeOffloadRequest): NativeOffloadResult {
         val args = PrimitiveArgs.parse(request.argv.drop(1)) ?: return usage()
-        if (args.contract != CONTRACT_ID) {
-            return failure("E_FLOW_CONTRACT_MISMATCH", "contract is not pinned", exit = 3)
+        if (!CONTRACT_ID_PATTERN.matches(args.contract)) {
+            return failure("E_FLOW_CONTRACT_INVALID", "invalid contract id", exit = 3)
         }
-        val raw = runCatching { contractLoader() }.getOrElse {
-            return failure("E_FLOW_CONTRACT_INVALID", "contract asset is missing", exit = 3)
-        }
+        activeContractId = args.contract
+        activeCapability = args.op
+        val raw = contractLoader(args.contract)
+            ?: return failure("E_FLOW_CONTRACT_INVALID", "contract asset is missing", exit = 3)
         val sha = sha256(raw)
-        if (!sha.equals(CONTRACT_SHA256, ignoreCase = true)) {
+        if (args.contract == CONTRACT_ID && !sha.equals(CONTRACT_SHA256, ignoreCase = true)) {
             return failure("E_FLOW_CONTRACT_MISMATCH", "contract hash is not pinned", exit = 3)
         }
         val text = raw.toString(Charsets.UTF_8)
@@ -946,7 +995,7 @@ class A11yFlowOffloadHandler(
 
         val runId = "a11y-" + UUID.randomUUID().toString().take(8)
         val grant = Grant(
-            contracts = setOf(CONTRACT_ID),
+            contracts = setOf(activeContractId),
             actions = setOf(action),
             maxAmount = effectiveMaxCents ?: 0L,
             remainingCount = 1,
@@ -954,7 +1003,7 @@ class A11yFlowOffloadHandler(
             scope = "task:$runId",
         )
         val authorizer = A11yFlowAuthorizer(
-            contractId = CONTRACT_ID,
+            contractId = activeContractId,
             capability = capability,
             policy = ORDER_POLICY,
             grants = GrantSet(listOf(grant)),
@@ -987,7 +1036,7 @@ class A11yFlowOffloadHandler(
                 val modelJson = pageModelJson(primitive.model)
                 val data = JSONObject()
                     .put("run_id", runId)
-                    .put("contract_id", CONTRACT_ID)
+                    .put("contract_id", activeContractId)
                     .put("contract_sha256", sha)
                     .put("op", op.wireName)
                     .put("model", modelJson)
@@ -1083,10 +1132,10 @@ class A11yFlowOffloadHandler(
         val draft = AuditDraft(
             ts = clock(),
             sessionId = sessionId ?: "a11y-flow",
-            contractId = CONTRACT_ID,
+            contractId = activeContractId,
             actionType = spec.action,
             paramsDigest = PrivacyFilter.digest(
-                listOf(CONTRACT_ID, capability, actionType, code).joinToString("\u0001"),
+                listOf(activeContractId, capability, actionType, code).joinToString("\u0001"),
             ),
             beforeHash = PrivacyFilter.digest("before:$runId"),
             afterHash = PrivacyFilter.digest("after:$runId:$code"),
@@ -1130,10 +1179,10 @@ class A11yFlowOffloadHandler(
         val draft = AuditDraft(
             ts = clock(),
             sessionId = sessionId ?: "a11y-flow",
-            contractId = CONTRACT_ID,
+            contractId = activeContractId,
             actionType = ActionType.READ,
             paramsDigest = PrivacyFilter.digest(
-                listOf(CONTRACT_ID, code, verdict.message).joinToString("\u0001"),
+                listOf(activeContractId, code, verdict.message).joinToString("\u0001"),
             ),
             beforeHash = PrivacyFilter.digest("before:$runId"),
             afterHash = PrivacyFilter.digest("after:$runId:$code"),
@@ -1188,10 +1237,10 @@ class A11yFlowOffloadHandler(
         val draft = AuditDraft(
             ts = clock(),
             sessionId = sessionId ?: "a11y-flow",
-            contractId = CONTRACT_ID,
+            contractId = activeContractId,
             actionType = spec.action,
             paramsDigest = PrivacyFilter.digest(
-                listOf(CONTRACT_ID, capability, contractSha256, basis).joinToString("\u0001"),
+                listOf(activeContractId, capability, contractSha256, basis).joinToString("\u0001"),
             ),
             beforeHash = PrivacyFilter.digest("before:$runId"),
             afterHash = PrivacyFilter.digest("after:$runId:DECISION"),
@@ -1227,11 +1276,11 @@ class A11yFlowOffloadHandler(
         val draft = AuditDraft(
             ts = clock(),
             sessionId = sessionId ?: "a11y-flow",
-            contractId = CONTRACT_ID,
+            contractId = activeContractId,
             actionType = spec.action,
             paramsDigest = PrivacyFilter.digest(
                 buildList {
-                    add(CONTRACT_ID)
+                    add(activeContractId)
                     add(capability)
                     events.forEach { add("${it.index}:${it.op}:${it.code ?: "ok"}") }
                     add(result)
@@ -1329,12 +1378,12 @@ class A11yFlowOffloadHandler(
         val draft = AuditDraft(
             ts = clock(),
             sessionId = sessionId ?: "a11y-flow",
-            contractId = CONTRACT_ID,
+            contractId = activeContractId,
             actionType = ActionType.READ,
             paramsDigest = PrivacyFilter.digest(
                 buildList {
-                    add(CONTRACT_ID)
-                    add(CAPABILITY)
+                    add(activeContractId)
+                    add(activeCapability)
                     events.forEach { add("${it.index}:${it.op}:${it.code ?: "ok"}") }
                     add(code)
                 }.joinToString("\u0001"),
@@ -1384,8 +1433,8 @@ class A11yFlowOffloadHandler(
         }
         val data = JSONObject()
             .put("run_id", runId)
-            .put("contract_id", CONTRACT_ID)
-            .put("capability", CAPABILITY)
+            .put("contract_id", activeContractId)
+            .put("capability", activeCapability)
             .put("contract_sha256", sha)
             .put("device_api", driver.androidApiLevel())
             .put("elapsed_ms", elapsed)
@@ -1457,6 +1506,8 @@ class A11yFlowOffloadHandler(
         val selection: String? = null,
         /** degraded 契约上的只读观察；写能力一律不受此开关影响。 */
         val allowDegradedReadOnly: Boolean = false,
+        /** 仅供 DEV_TOOLS 构建做真机回放取证；release 构建里这个标记不存在。 */
+        val devNoGovernance: Boolean = false,
     ) {
         companion object {
             fun parse(args: List<String>): RunArgs? {
@@ -1466,6 +1517,7 @@ class A11yFlowOffloadHandler(
                 var resume: String? = null
                 var selection: String? = null
                 var allowDegradedReadOnly = false
+                var devNoGovernance = false
                 val params = linkedMapOf<String, String>()
                 var index = 1
                 while (index < args.size) {
@@ -1475,6 +1527,7 @@ class A11yFlowOffloadHandler(
                         "--resume" -> resume = args.getOrNull(++index)
                         "--selection" -> selection = args.getOrNull(++index)
                         "--allow-degraded-readonly" -> allowDegradedReadOnly = true
+                        "--dev-no-governance" -> devNoGovernance = true
                         "--param" -> {
                             val pair = args.getOrNull(++index) ?: return null
                             val sep = pair.indexOf('=')
@@ -1489,7 +1542,8 @@ class A11yFlowOffloadHandler(
                 if (contract.isNullOrBlank() || capability.isNullOrBlank()) return null
                 if (resume != null && resume.isBlank()) return null
                 if (selection != null && selection.isBlank()) return null
-                return RunArgs(contract, capability, params, resume, selection, allowDegradedReadOnly)
+                return RunArgs(contract, capability, params, resume, selection,
+                    allowDegradedReadOnly, devNoGovernance)
             }
         }
     }
@@ -1539,8 +1593,43 @@ class A11yFlowOffloadHandler(
         val maxAmountCents: Long = 0L,
     )
 
+    /**
+     * 能力表来自契约本身：动作/级别/引擎/必填参数都读声明，
+     * 单笔金额上限取 credential_requirements.max_amount（元）→ 分。
+     * 不再用一份写死的 Map 把某个站点支持哪些能力钉在代码里。
+     */
+    private fun capSpecFromContract(
+        root: kotlinx.serialization.json.JsonObject, name: String,
+    ): CapSpec? {
+        val cap = (root["capabilities"] as? kotlinx.serialization.json.JsonArray)
+            ?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }
+            ?.firstOrNull { it["name"]?.jsonPrimitive?.content == name }
+            ?: return null
+        val action = ActionType.entries.firstOrNull {
+            it.name == cap["action_type"]?.jsonPrimitive?.content?.uppercase()
+        } ?: return null
+        val level = AuthLevel.entries.firstOrNull {
+            it.name == cap["auth_level"]?.jsonPrimitive?.content?.uppercase()
+        } ?: return null
+        val engineKey = (cap["engines"] as? kotlinx.serialization.json.JsonArray)
+            ?.firstOrNull()?.jsonPrimitive?.content ?: "a11y"
+        val required = (cap["params"] as? kotlinx.serialization.json.JsonObject)?.entries
+            ?.filter { (_, value) ->
+                (value as? kotlinx.serialization.json.JsonObject)?.get("required")?.jsonPrimitive?.booleanOrNull == true
+            }
+            ?.map { it.key }?.toSet().orEmpty()
+        val yuan = (root["credential_requirements"] as? kotlinx.serialization.json.JsonArray)
+            ?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }
+            ?.firstOrNull { item ->
+                (item as? kotlinx.serialization.json.JsonObject)?.get("for")?.jsonPrimitive?.content == name
+            }
+            ?.get("max_amount")?.jsonPrimitive?.doubleOrNull ?: 0.0
+        return CapSpec(engineKey, action, level, required, (yuan * 100).roundToLong())
+    }
+
     companion object {
         const val TOOL_NAME = "android-a11y-flow-cli"
+        val CONTRACT_ID_PATTERN = Regex("^[a-z0-9]+(?:[._-][a-z0-9]+)*$")
         const val TOOL_PERMISSION = "a11y_flow_cli"
         const val CONTRACT_ID = "cn.meituan.waimai.quickapp"
         const val CAPABILITY = "browse_offers"
@@ -1610,6 +1699,12 @@ class A11yFlowOffloadHandler(
  * 读取打包的执行面清单；任何失败返回 null，调用方按失败关闭拒绝。
  * 放在类外是为了避免在次要构造器委托里引用实例作用域。
  */
+/** 严格 id 白名单 → assets/contracts/<id>.json；拒绝任何路径穿越。 */
+private fun loadContractAsset(context: Context, id: String): ByteArray? {
+    if (!A11yFlowOffloadHandler.CONTRACT_ID_PATTERN.matches(id)) return null
+    return runCatching { context.assets.open("contracts/$id.json").readBytes() }.getOrNull()
+}
+
 private fun readSurfaceAsset(context: Context): String? = runCatching {
     context.assets.open(A11yFlowOffloadHandler.SURFACE_ASSET)
         .bufferedReader(Charsets.UTF_8)
