@@ -223,14 +223,14 @@ internal object PocketCapabilitySelector {
             "add_to_cart",
             "购物",
             "美团外卖搜索指定商品并加入购物车（L2 写，执行前用户当场确认一次）",
-            "params={\"keyword\":\"<商品大类>\",\"product_query\":\"<品牌+规格>\",\"quantity\":\"1\"}（三个值都取自用户这句话；规格写法如 500ml、330ml/罐、500ml*3瓶）",
+            "params={\"keyword\":\"<搜索词=用户说的商品名>\",\"product_query\":\"<品牌+规格>\",\"quantity\":\"1\"}（keyword 必须是具体的商品名，不要退成「饮料」「零食」这类大类——大类搜出来是店铺列表，选不中单品；规格写法如 500ml、330ml/罐、500ml*3瓶）",
         ),
         Advertised(
             "cn.meituan.waimai.quickapp",
             "checkout_to_confirm",
             "购物",
             "美团外卖结算并停在确认页（L2 写，不提交订单；max_amount 为金额上限，单位元）",
-            "params={\"keyword\":\"<商品大类>\",\"product_query\":\"<品牌+规格>\",\"max_amount\":\"<金额上限，元>\"}",
+            "params={\"keyword\":\"<搜索词=用户说的商品名>\",\"product_query\":\"<品牌+规格>\",\"max_amount\":\"<金额上限，元>\"}（keyword 同上，必须是具体商品名，不用大类）",
         ),
     )
 
