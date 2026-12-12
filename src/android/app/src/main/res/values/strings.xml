@@ -979,11 +979,15 @@
          row when system Settings need attention. -->
     <string name="perm_tool_a11y_cli">android-a11y-cli</string>
     <string name="perm_tool_shizuku_cli">android-shizuku-cli</string>
+    <string name="perm_tool_a11y_flow_cli">android-a11y-flow-cli</string>
     <string name="perm_section_a11y">Accessibility</string>
+    <string name="perm_section_a11y_flow">Contract flows</string>
     <string name="perm_section_shizuku">Shizuku</string>
     <string name="perm_a11y_section_footer">android-a11y-cli lets the Agent read on-screen UI structure, perform taps and gestures, and watch system events. Both rows below must be set: pick an Agent permission and enable the Accessibility service in system Settings.</string>
+    <string name="perm_a11y_flow_section_footer">android-a11y-flow-cli runs the built-in pinned contracts (currently cn.meituan.waimai.quickapp) instead of driving the screen step by step. It uses the same Accessibility service as android-a11y-cli, and every write capability additionally requires the per-capability write switch — this row only decides whether the Agent may invoke the CLI at all. Off by default.</string>
     <string name="perm_shizuku_section_footer">android-shizuku-cli grants the Agent privileged Android APIs (package install, settings put, force-stop, …) via the Shizuku service authorized over wireless ADB or root. Both rows below must be set.</string>
     <string name="perm_a11y_cli_description">Lets the Agent read screen UI, tap, type, and watch events</string>
+    <string name="perm_a11y_flow_cli_description">Runs pinned a11y contracts such as Meituan add-to-cart</string>
     <string name="perm_shizuku_cli_description">Privileged Android APIs via the Shizuku service</string>
     <string name="perm_a11y_open_settings">Open Accessibility Settings</string>
     <string name="perm_system_authorization">System authorization</string>

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import com.openminis.app.icons.outlined.Accessibility
+import com.openminis.app.icons.outlined.Router
 import com.openminis.app.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
@@ -195,6 +196,30 @@ fun OffloadPermissionScreen(
                 )
             }
         }
+
+        // [2026-12-12 a11y-flow-cli] Third integration card. `a11y_flow_cli`
+        // defaults to NOT_ALLOWED and, until this card existed, had no UI path
+        // at all: the auto-loop skips the INTEGRATIONS category and only
+        // a11y_cli / shizuku_cli had hand-written cards, so a real-device
+        // contract replay could only be authorized through a debug RPC. The
+        // default stays NOT_ALLOWED — this card is the user-facing way to opt
+        // in, not a silent grant. It reuses the a11y system status because the
+        // CLI drives the same Accessibility service; the per-capability write
+        // switch is a separate gate documented in the footer.
+        IntegrationSection(
+            iconVector = Icons.Outlined.Router,
+            iconTint = Color(0xFF0A84FF),
+            sectionHeaderRes = R.string.perm_section_a11y_flow,
+            sectionFooterRes = R.string.perm_a11y_flow_section_footer,
+            toolName = "a11y_flow_cli",
+            descriptionRes = R.string.perm_a11y_flow_cli_description,
+            systemReady = a11yEnabled,
+            systemStatusTitleRes =
+                if (a11yEnabled) R.string.perm_a11y_system_ready
+                else R.string.perm_a11y_system_disabled,
+            systemActionTitleRes = R.string.perm_a11y_open_settings,
+            onSystemAction = { openAccessibilitySettings(context) },
+        )
 
         IntegrationSection(
             iconVector = Icons.Outlined.Shield,
@@ -457,6 +482,7 @@ private fun toolTitleRes(toolName: String): Int = when (toolName) {
     "contacts" -> R.string.perm_tool_contacts
     "photos" -> R.string.perm_tool_photos
     "a11y_cli" -> R.string.perm_tool_a11y_cli
+    "a11y_flow_cli" -> R.string.perm_tool_a11y_flow_cli
     "shizuku_cli" -> R.string.perm_tool_shizuku_cli
     else -> 0
 }
