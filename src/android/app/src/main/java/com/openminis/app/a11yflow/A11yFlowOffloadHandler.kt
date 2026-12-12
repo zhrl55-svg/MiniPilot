@@ -6,6 +6,7 @@ import com.openminis.app.sandbox.NativeOffloadRequest
 import com.openminis.app.sandbox.NativeOffloadResult
 import com.openminis.app.sandbox.offload.OffloadGate
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONArray
@@ -168,7 +169,7 @@ class A11yFlowOffloadHandler(
             return governanceFailure(verdict, request.sessionId, sha)
         }
         if (args.capability != CAPABILITY) {
-            return handleOrderCapability(args, capSpec, root, version, sha, request)
+            return handleOrderCapability(args, capSpec, root, version, sha, request, writeSwitch)
         }
         val plan = when (val parsed = A11yFlowPlanParser.parse(engine)) {
             is A11yFlowPlanParseResult.Ok -> parsed.plan
@@ -283,6 +284,7 @@ class A11yFlowOffloadHandler(
         version: String,
         sha: String,
         request: NativeOffloadRequest,
+        writeSwitch: WriteSwitch,
     ): NativeOffloadResult {
         val pending = args.resume?.let { token ->
             val found = PENDING_HANDOFFS[token]
@@ -418,6 +420,19 @@ class A11yFlowOffloadHandler(
                 emptyList(), request.sessionId,
                 failureJson("E_FLOW_UNAUTHORIZED", "capability authorization was denied", null))
         }
+        // 授权依据先落账，再动页面。写开关是执行前快照（运行中收紧不会停
+        // 已经出发的流程），所以"进入时的开关状态"必须记下来，否则事后看
+        // 到一条成功的写，无法解释它凭什么被放行。
+        val reversible = contractCapabilityReversible(root, args.capability)
+        orderDecision(
+            runId = runId,
+            capability = args.capability,
+            spec = spec,
+            reversible = reversible,
+            switchSnapshot = writeSwitch,
+            contractSha256 = sha,
+            sessionId = request.sessionId,
+        )?.let { return it }
 
         val events = mutableListOf<FlowStepEvent>()
         val runner = A11yFlowRunner(
@@ -521,7 +536,10 @@ class A11yFlowOffloadHandler(
         } else {
             "OK selected=${selection.title} x${selection.quantity} delta=${selection.cartDeltaCents}"
         }
-        val audited = orderTrace(runId, args.capability, spec, traceResult, 0, events, request.sessionId, transcript)
+        val audited = orderTrace(
+            runId, args.capability, spec, traceResult, 0, events, request.sessionId, transcript,
+            reversible = reversible,
+        )
         if (audited.exitCode != 0) return audited
         runCatching { evidenceWriter(runId, transcript) }.getOrElse {
             return NativeOffloadResult(
@@ -1129,6 +1147,51 @@ class A11yFlowOffloadHandler(
     }
 
     /** 订单能力的 TRACE 审计：记录真实动作类型/级别与结果（金额编码在 result 中）。 */
+    /**
+     * 写动作的授权依据：在页面动作之前落一条 DECISION。
+     *
+     * 之前成功的写只留 TRACE，账本能证明"谁被拒过"，却回答不了"这次写凭
+     * 什么被批准"。写开关是执行前快照，所以快照本身要落账；审计写不进去
+     * 就直接拒绝执行 —— 宁可不动，也不留一次无法解释的写入。
+     */
+    private fun orderDecision(
+        runId: String,
+        capability: String,
+        spec: CapSpec,
+        reversible: Boolean,
+        switchSnapshot: WriteSwitch,
+        contractSha256: String,
+        sessionId: String?,
+    ): NativeOffloadResult? {
+        val basis = "write-switch@" + switchSnapshot.allow.sorted().joinToString("+")
+        val draft = AuditDraft(
+            ts = clock(),
+            sessionId = sessionId ?: "a11y-flow",
+            contractId = CONTRACT_ID,
+            actionType = spec.action,
+            paramsDigest = PrivacyFilter.digest(
+                listOf(CONTRACT_ID, capability, contractSha256, basis).joinToString("\u0001"),
+            ),
+            beforeHash = PrivacyFilter.digest("before:$runId"),
+            afterHash = PrivacyFilter.digest("after:$runId:DECISION"),
+            authLevel = spec.level,
+            approvalRef = basis,
+            result = "OK",
+            reversible = reversible,
+            auditKind = AuditKind.DECISION,
+            scope = "task",
+            taskId = runId,
+        )
+        val audited = runCatching { auditWriter(draft) }.isSuccess
+        if (!audited) {
+            return NativeOffloadResult(
+                5,
+                failureJson("E_AUDIT_WRITE_FAILED", "audit ledger could not be written", null),
+            )
+        }
+        return null
+    }
+
     private fun orderTrace(
         runId: String,
         capability: String,
@@ -1138,6 +1201,7 @@ class A11yFlowOffloadHandler(
         events: List<FlowStepEvent>,
         sessionId: String?,
         output: String,
+        reversible: Boolean = false,
     ): NativeOffloadResult {
         val draft = AuditDraft(
             ts = clock(),
@@ -1155,9 +1219,9 @@ class A11yFlowOffloadHandler(
             beforeHash = PrivacyFilter.digest("before:$runId"),
             afterHash = PrivacyFilter.digest("after:$runId:$result"),
             authLevel = spec.level,
-            approvalRef = null,
+            approvalRef = "decision:$runId",
             result = result,
-            reversible = false,
+            reversible = reversible,
             auditKind = AuditKind.TRACE,
             scope = "task",
             taskId = runId,
@@ -1456,7 +1520,7 @@ class A11yFlowOffloadHandler(
         const val SURFACE_ASSET = "contracts/.execution-surface.json"
         // 2026-12-11: pocket-agent T-018 将本契约重签为 Ed25519（signature 块变化），
         // 原始字节由 14007B/f5226822 变为 14234B/4944a239。契约的 a11y_flow 与能力未改。
-        const val CONTRACT_SHA256 = "ba524c4b51907e71ef050163f824909f2b2b9d52dbd3cfd7ab74d476049b1964"
+        const val CONTRACT_SHA256 = "6cbc97cd5fb465a3152a677e9a7cb8badb994df78e90483f5f816592e684f01a"
         const val LEDGER_RELATIVE_PATH = "pocket-agent/audit/ledger.jsonl"
         private const val GRANT_TTL_MS = 5 * 60 * 1000L
         /** 交接票据只在一次真实接手窗口内有效，避免跨会话重放。 */
@@ -1522,3 +1586,17 @@ private fun readSurfaceAsset(context: Context): String? = runCatching {
         .bufferedReader(Charsets.UTF_8)
         .use { it.readText() }
 }.getOrNull()
+
+/**
+ * 契约里该能力声明的可逆性。读不到、类型不对或能力不存在都按不可逆处理：
+ * 账本宁可少给一次撤销许可，也不能凭空给。
+ */
+internal fun contractCapabilityReversible(
+    root: kotlinx.serialization.json.JsonObject,
+    capability: String,
+): Boolean {
+    val caps = root["capabilities"] as? kotlinx.serialization.json.JsonArray ?: return false
+    val cap = caps.mapNotNull { it as? kotlinx.serialization.json.JsonObject }
+        .firstOrNull { it["name"]?.jsonPrimitive?.content == capability } ?: return false
+    return cap["reversible"]?.jsonPrimitive?.booleanOrNull == true
+}

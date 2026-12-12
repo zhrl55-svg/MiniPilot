@@ -23,7 +23,7 @@ internal object PocketAuditDebugMethods {
                 DebugMethodRegistry.ParamSpec("limit", "int", false, 20, "Maximum number of latest records to return (0..500)."),
                 DebugMethodRegistry.ParamSpec("since", "long", false, null, "Only include records with ts >= this epoch-millisecond timestamp."),
             ),
-            returns = "{count, todayCount, latest:[{seq,ts,kind,level,capability,actionType,result,hash}], chain:{ok,count,brokenAt,detail?}, ledgerPath}",
+            returns = "{count, todayCount, latest:[{seq,ts,kind,level,capability,actionType,result,reversible,approvalRef,taskId,undoRef,evidenceRef,hash}], chain:{ok,count,brokenAt,detail?}, ledgerPath}",
             example = JSONObject().put("limit", 5),
         ),
     )
@@ -62,6 +62,15 @@ internal object PocketAuditDebugMethods {
                     put("capability", record.contractId)
                     put("actionType", record.actionType.name)
                     put("result", record.result)
+                    // 这五个字段才是"这条记录凭什么成立"的答案：可逆性决定能否撤销，
+                    // approvalRef 指向授权依据（写开关快照 / 上一条 DECISION），
+                    // taskId 把一次任务的多条记录串起来。之前只回 hash，等于只给
+                    // 指纹不给内容，人工审计时无法判断一次写入是否被授权过。
+                    put("reversible", record.reversible)
+                    put("approvalRef", record.approvalRef ?: JSONObject.NULL)
+                    put("taskId", record.taskId ?: JSONObject.NULL)
+                    put("undoRef", record.undoRef ?: JSONObject.NULL)
+                    put("evidenceRef", record.evidenceRef ?: JSONObject.NULL)
                     put("hash", record.recordHash)
                 }
             }))
