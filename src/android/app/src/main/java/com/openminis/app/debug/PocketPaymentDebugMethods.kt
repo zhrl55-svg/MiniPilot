@@ -2,8 +2,6 @@ package com.openminis.app.debug
 
 import android.content.Context
 import com.openminis.app.BuildConfig
-import com.openminis.app.a11yflow.WriteSwitch
-import com.openminis.app.a11yflow.WriteSwitchStore
 import com.openminis.app.accessibility.A11yWebAccessibility
 import com.openminis.app.accessibility.A11yWebAccessibilityStore
 import com.openminis.app.accessibility.MinisAccessibilityService
@@ -13,10 +11,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * A 阶段（写开关 / 任务支付方式）的调试入口，DEV_TOOLS 限定。
+ * 调试入口（任务支付方式 / Web 无障碍），DEV_TOOLS 限定。
+ *
+ * 这里的 `debug.pocket.writeSwitch` 已经删除：普通写能力不再由用户开关控制，
+ * 用户说"加一瓶可乐"就是授权；要确认的是付款那一步，由执行面的 `confirmation`
+ * 决定。留着一个能改的开关，只会让人以为它还在拦什么。
  *
  * 这些方法只暴露**宿主自己的配置与卡片**，不执行能力、不碰契约：
- *  - `debug.pocket.writeSwitch`：读/写逐能力写开关（默认关）；
  *  - `debug.pocket.payment.get`：读取任务级支付方式（scope=task:<id>）；
  *  - `debug.pocket.payment.prompt`：在 App 根级弹出支付方式卡片（默认只到付款页），
  *    复用 [com.openminis.app.ui.chat.LocalActionApprovalCenter]；
@@ -27,23 +28,11 @@ import org.json.JSONObject
  */
 internal object PocketPaymentDebugMethods {
 
-    private const val METHOD_SWITCH = "debug.pocket.writeSwitch"
     private const val METHOD_PAYMENT_GET = "debug.pocket.payment.get"
     private const val METHOD_PAYMENT_PROMPT = "debug.pocket.payment.prompt"
     private const val METHOD_WEB_A11Y = "debug.pocket.webAccessibility"
 
     val specs: List<DebugMethodRegistry.MethodSpec> = listOf(
-        DebugMethodRegistry.MethodSpec(
-            name = METHOD_SWITCH,
-            description = "[A-stage] Read or replace the host per-capability write switch (default off, empty allow). " +
-                "Writes are refused with E_CAPABILITY_WRITE_DISABLED before governance; nothing here registers an execution surface.",
-            params = listOf(
-                DebugMethodRegistry.ParamSpec("enabled", "boolean", false, null, "Set the switch. Omit to only read."),
-                DebugMethodRegistry.ParamSpec("allow", "[string]", false, null, "Per-capability whitelist; requires `enabled`."),
-            ),
-            returns = "{enabled, allow:[...], path}",
-            example = JSONObject().put("enabled", true).put("allow", JSONArray().put("add_to_cart")),
-        ),
         DebugMethodRegistry.MethodSpec(
             name = METHOD_PAYMENT_GET,
             description = "[A-stage] Read the task-scoped payment preference (scope=task:<task_id>). " +
@@ -83,29 +72,11 @@ internal object PocketPaymentDebugMethods {
             throw RPCException(-32601, "Method not found: $method. Call 'rpc.discover' to list available methods.")
         }
         return when (method) {
-            METHOD_SWITCH -> writeSwitch(context, params)
             METHOD_PAYMENT_GET -> paymentGet(context, params)
             METHOD_PAYMENT_PROMPT -> paymentPrompt(context, params)
             METHOD_WEB_A11Y -> webAccessibility(context, params)
             else -> throw RPCException(-32601, "Method not found: $method")
         }
-    }
-
-    private fun writeSwitch(context: Context, params: JSONObject): JSONObject {
-        if (params.has("enabled") || params.has("allow")) {
-            val enabled = params.optBoolean("enabled", false)
-            val allow = params.optJSONArray("allow")?.let { array ->
-                (0 until array.length()).mapNotNull { index -> array.optString(index).trim().takeIf(String::isNotEmpty) }.toSet()
-            }.orEmpty()
-            WriteSwitchStore.save(context, WriteSwitch(enabled = enabled, allow = allow))
-        }
-        return switchJson(WriteSwitchStore.load(context), WriteSwitchStore.file(context).absolutePath)
-    }
-
-    /** 测试用：应用一次读写并返回生效的开关。 */
-    internal fun writeSwitchForTest(context: Context, params: JSONObject = JSONObject()): WriteSwitch {
-        writeSwitch(context, params)
-        return WriteSwitchStore.load(context)
     }
 
     private fun webAccessibility(context: Context, params: JSONObject): JSONObject {
@@ -131,11 +102,6 @@ internal object PocketPaymentDebugMethods {
         webAccessibility(context, params)
         return A11yWebAccessibilityStore.load(context)
     }
-
-    private fun switchJson(switch: WriteSwitch, path: String): JSONObject = JSONObject()
-        .put("enabled", switch.enabled)
-        .put("allow", JSONArray(switch.allow.sorted()))
-        .put("path", path)
 
     private fun paymentGet(context: Context, params: JSONObject): JSONObject {
         val taskId = params.optString("task_id").trim()

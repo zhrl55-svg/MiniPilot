@@ -321,8 +321,7 @@ class DebugRPCHandler(private val context: Context) {
             }
             // [T-034/N2] Read-only governed audit view for external verification.
             "debug.pocket.audit" -> PocketAuditDebugMethods.dispatch(context, method, params)
-            // [A-stage] Write switch and task-scoped payment preference.
-            "debug.pocket.writeSwitch",
+            // [A-stage] Task-scoped payment preference and Web accessibility runtime.
             "debug.pocket.payment.get",
             "debug.pocket.payment.prompt",
             "debug.pocket.webAccessibility" -> PocketPaymentDebugMethods.dispatch(context, method, params)

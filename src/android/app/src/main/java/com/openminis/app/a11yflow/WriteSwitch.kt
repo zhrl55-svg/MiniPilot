@@ -21,6 +21,10 @@ import java.io.File
  */
 data class WriteSwitch(
     val enabled: Boolean = false,
+    /**
+     * 空集合表示"不限能力"，不是"一个都不许" —— 两者靠 [enabled] 区分。
+     * 见 [PERMIT_ALL]。
+     */
     val allow: Set<String> = emptySet(),
     /**
      * 账本里该怎么写这次放行的依据。只影响**措辞**，不影响权限：
@@ -36,10 +40,19 @@ data class WriteSwitch(
         actionType.lowercase() !in setOf("read", "query", "undo")
 
     fun allows(actionType: String, capability: String): Boolean =
-        !isSwitchable(actionType) || (enabled && capability in allow)
+        !isSwitchable(actionType) || (enabled && (allow.isEmpty() || capability in allow))
 
     companion object {
         val DENY_ALL = WriteSwitch()
+
+        /**
+         * 普通写能力不再需要一个用户可关的开关。
+         *
+         * 用户说"加一瓶可乐"就是授权；真正该问的是付款那一步，那由执行面的
+         * `confirmation` 决定，不在这里。这个常量让治理门只回答"这次调用有没有
+         * 被批准"，而不是"用户有没有打开某个后台开关"。
+         */
+        val PERMIT_ALL = WriteSwitch(enabled = true)
 
         fun fromJson(text: String?): WriteSwitch {
             if (text.isNullOrBlank()) return DENY_ALL
@@ -64,31 +77,3 @@ data class WriteSwitch(
 fun WriteSwitch.toPolicy(): pocketagent.core.contract.WritePolicy =
     pocketagent.core.contract.WritePolicy(enabled = enabled, allow = allow)
 
-object WriteSwitchStore {
-
-    const val RELATIVE_PATH = "pocket-agent/execution/write-switch.json"
-
-    fun file(context: Context): File = File(context.filesDir, RELATIVE_PATH)
-
-    fun load(context: Context): WriteSwitch = load(file(context))
-
-    fun load(file: File): WriteSwitch {
-        if (!file.isFile) return WriteSwitch.DENY_ALL
-        return WriteSwitch.fromJson(runCatching { file.readText(Charsets.UTF_8) }.getOrNull())
-    }
-
-    /** 原子写入；调用方是调试 RPC（DEV_TOOLS）或未来的设置页。 */
-    fun save(context: Context, switch: WriteSwitch) {
-        val target = file(context)
-        target.absoluteFile.parentFile?.mkdirs()
-        val document = JSONObject()
-            .put("enabled", switch.enabled)
-            .put("allow", JSONArray(switch.allow.sorted()))
-        val temp = File(target.parentFile, "${target.name}.tmp")
-        temp.writeText(document.toString() + "\n", Charsets.UTF_8)
-        if (!temp.renameTo(target)) {
-            target.delete()
-            check(temp.renameTo(target)) { "write-switch.json rename failed" }
-        }
-    }
-}

@@ -93,7 +93,10 @@ class A11yFlowOffloadHandler(
      * 写能力开关（G1 的宿主前置闸）。默认关闭、白名单为空；判断发生在治理门
      * 之前、任何页面动作之前。默认从 App 私有目录读取，测试可注入。
      */
-    private val writeSwitchLoader: () -> WriteSwitch = { WriteSwitch.DENY_ALL },
+    // 普通写能力不再有"用户开关"这一层：能走到这里的调用，授权已经在
+    // 运行时决定过了（用户要求，或用户当场确认）。治理门只回答"这次调用
+    // 有没有被批准"，不再回答"用户有没有打开某个后台开关"。
+    private val writeSwitchLoader: () -> WriteSwitch = { WriteSwitch.PERMIT_ALL },
     /**
      * 支付渠道免密单笔限额（分）。null 表示本次动作不经过免密支付（例如
      * checkout_to_confirm 只到确认页）。宿主暂未接入真实渠道读取，保留 seam；
@@ -125,7 +128,7 @@ class A11yFlowOffloadHandler(
             File(context.filesDir, LEDGER_RELATIVE_PATH).takeIf { it.isFile }?.readLines().orEmpty()
         },
         surfaceLoader = { readSurfaceAsset(context) },
-        writeSwitchLoader = { writeSwitch ?: WriteSwitchStore.load(context) },
+        writeSwitchLoader = { writeSwitch ?: WriteSwitch.PERMIT_ALL },
     )
 
     override fun handle(request: NativeOffloadRequest): NativeOffloadResult {

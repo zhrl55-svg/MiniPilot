@@ -102,33 +102,12 @@ class PocketCapabilityConfirmationTest {
     }
 
     @Test
-    fun `switch off denies even a no-confirmation capability`() {
-        // 总闸是硬闸。否则"我现在不许它写"这个意思没法表达：用户出门了，
-        // 想让这台手机安静一会儿，只能卸载。
-        assertEquals(
-            PocketAgentRuntime.GrantKind.DENY_BY_SWITCH,
-            PocketAgentRuntime.grantKind(
-                pocketagent.core.contract.CONFIRMATION_NONE, switchEnabled = false,
-                alreadyAllowed = false,
-            ),
-        )
-        assertEquals(
-            PocketAgentRuntime.GrantKind.DENY_BY_SWITCH,
-            PocketAgentRuntime.grantKind(
-                pocketagent.core.contract.CONFIRMATION_ALWAYS, switchEnabled = false,
-                alreadyAllowed = true,
-            ),
-        )
-    }
-
-    @Test
-    fun `no-confirmation capability skips the card but still records the request`() {
+    fun `a plain write needs no card`() {
+        // 用户说"加一瓶可乐"就是授权。普通写不再被一个后台布尔值拦一次，
+        // 也没有"逐能力白名单"这回事了。
         assertEquals(
             PocketAgentRuntime.GrantKind.BY_REQUEST,
-            PocketAgentRuntime.grantKind(
-                pocketagent.core.contract.CONFIRMATION_NONE, switchEnabled = true,
-                alreadyAllowed = false,
-            ),
+            PocketAgentRuntime.grantKind(pocketagent.core.contract.CONFIRMATION_NONE),
         )
     }
 
@@ -136,28 +115,11 @@ class PocketCapabilityConfirmationTest {
     fun `money-touching capabilities still ask`() {
         assertEquals(
             PocketAgentRuntime.GrantKind.ASK,
-            PocketAgentRuntime.grantKind(
-                pocketagent.core.contract.CONFIRMATION_ALWAYS, switchEnabled = true,
-                alreadyAllowed = false,
-            ),
+            PocketAgentRuntime.grantKind(pocketagent.core.contract.CONFIRMATION_ALWAYS),
         )
         assertEquals(
             PocketAgentRuntime.GrantKind.ASK,
-            PocketAgentRuntime.grantKind(
-                pocketagent.core.contract.CONFIRMATION_BEFORE_COMMIT, switchEnabled = true,
-                alreadyAllowed = false,
-            ),
-        )
-    }
-
-    @Test
-    fun `pre-allowed capability skips the card`() {
-        assertEquals(
-            PocketAgentRuntime.GrantKind.BY_SWITCH,
-            PocketAgentRuntime.grantKind(
-                pocketagent.core.contract.CONFIRMATION_ALWAYS, switchEnabled = true,
-                alreadyAllowed = true,
-            ),
+            PocketAgentRuntime.grantKind(pocketagent.core.contract.CONFIRMATION_BEFORE_COMMIT),
         )
     }
 }

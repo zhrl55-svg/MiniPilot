@@ -362,34 +362,25 @@ object PocketAgentRuntime {
     }
 
     /**
-     * 一次写调用该怎么授权。
+     * 一次写调用怎么处理：放行，还是问一句。
      *
-     * 总闸是硬闸：`enabled=false` 就是"这台手机现在不许改"，优先于
-     * `confirmation`。否则用户想表达"我出门了，别动我购物车"，除了卸载
-     * 没有别的办法 —— 而他要的只是暂停。
+     * 只有两态 —— 不再有"总闸"和"逐能力白名单"。用户说"加一瓶可乐"就是授权，
+     * 普通操作不该再被拦；要花掉钱的那一步（`before_commit`）才问。
      */
     internal enum class GrantKind {
-        /** 总闸关着：直接拒绝，连卡都不弹。 */
-        DENY_BY_SWITCH,
-        /** 已在常驻白名单里：放行，账本记 `write-switch@…`。 */
-        BY_SWITCH,
         /** 用户自己要求的，且这一步不需要确认：放行，账本记 `user-request:…`。 */
         BY_REQUEST,
-        /** 需要当场问一次。 */
+        /** 需要当场问一次（付款、提交、删除这类）。 */
         ASK,
     }
 
     /** 纯函数，便于单测：授权决策不依赖 Android 的任何东西。 */
-    internal fun grantKind(
-        confirmation: String,
-        switchEnabled: Boolean,
-        alreadyAllowed: Boolean,
-    ): GrantKind = when {
-        !switchEnabled -> GrantKind.DENY_BY_SWITCH
-        alreadyAllowed -> GrantKind.BY_SWITCH
-        confirmation == pocketagent.core.contract.CONFIRMATION_NONE -> GrantKind.BY_REQUEST
-        else -> GrantKind.ASK
-    }
+    internal fun grantKind(confirmation: String): GrantKind =
+        if (confirmation == pocketagent.core.contract.CONFIRMATION_NONE) {
+            GrantKind.BY_REQUEST
+        } else {
+            GrantKind.ASK
+        }
 
     /** 一次调用的授权结果。`oneShot` 为真表示用户当场同意了这一件。 */
     private data class Grant(
@@ -411,9 +402,14 @@ object PocketAgentRuntime {
         argsJson: String,
         sessionId: String?,
     ): Grant {
-        val standing = com.openminis.app.a11yflow.WriteSwitchStore.load(context)
-        val policy = pocketagent.core.contract.WritePolicy(enabled = standing.enabled, allow = standing.allow)
-        val unchanged = Grant(policy, standing, oneShot = false, approvalRef = null)
+        // 普通写能力不再有一个用户可关的后台开关。能走到这里的调用只有两种：
+        // 用户要求的、用户当场确认的。剩下的判断只有"这一步要不要问"。
+        val unchanged = Grant(
+            policy = pocketagent.core.contract.WritePolicy.DENY_ALL,
+            writeSwitch = com.openminis.app.a11yflow.WriteSwitch.DENY_ALL,
+            oneShot = false,
+            approvalRef = null,
+        )
 
         val args = PocketCapabilitySelector.parse(argsJson) ?: return unchanged
         val capabilityName = args.capabilityName ?: return unchanged
@@ -430,31 +426,19 @@ object PocketAgentRuntime {
         val write = com.openminis.app.a11yflow.WriteSwitch.DENY_ALL
         if (!write.isSwitchable(actionType)) return unchanged
 
-        // 三件事分清楚：这一步要不要问（confirmation）、现在准不准写（总闸）、
-        // 这个能力是不是已经预授权（allow）。总闸优先 —— 关掉就是关掉。
-        when (
-            grantKind(
-                confirmation = confirmationOf(context, args.contractId, capabilityName),
-                switchEnabled = standing.enabled,
-                alreadyAllowed = standing.allows(actionType, capabilityName),
+        // 只剩一个问题：这一步要不要问。用户已经说"加一瓶可乐"，那就不用问；
+        // 要付钱的那一步才问。授权依据仍然落账 —— 不问不等于没授权，
+        // 来源是用户那句话本身。
+        when (grantKind(confirmationOf(context, args.contractId, capabilityName))) {
+            GrantKind.BY_REQUEST -> return Grant(
+                policy = pocketagent.core.contract.WritePolicy.PERMIT_THIS_CALL,
+                writeSwitch = com.openminis.app.a11yflow.WriteSwitch(
+                    enabled = true,
+                    basis = "user-request:$capabilityName",
+                ),
+                oneShot = true,
+                approvalRef = "user-request:$capabilityName",
             )
-        ) {
-            GrantKind.DENY_BY_SWITCH, GrantKind.BY_SWITCH -> return unchanged
-            GrantKind.BY_REQUEST -> {
-                // 用户自己要求的事不再问一遍。授权依据仍然落账：
-                // `user-request:<capability>`。不问不等于没授权，来源是他那句话。
-                val allow = standing.allow + capabilityName
-                return Grant(
-                    policy = pocketagent.core.contract.WritePolicy(enabled = true, allow = allow),
-                    writeSwitch = com.openminis.app.a11yflow.WriteSwitch(
-                        enabled = true,
-                        allow = allow,
-                        basis = "user-request:$capabilityName",
-                    ),
-                    oneShot = true,
-                    approvalRef = "user-request:$capabilityName",
-                )
-            }
             GrantKind.ASK -> Unit
         }
 
@@ -478,13 +462,9 @@ object PocketAgentRuntime {
         if (!agreed) return unchanged
 
         return Grant(
-            policy = pocketagent.core.contract.WritePolicy(
-                enabled = true,
-                allow = standing.allow + capabilityName,
-            ),
+            policy = pocketagent.core.contract.WritePolicy.PERMIT_THIS_CALL,
             writeSwitch = com.openminis.app.a11yflow.WriteSwitch(
                 enabled = true,
-                allow = standing.allow + capabilityName,
                 basis = "user-confirm:once:$capabilityName",
             ),
             oneShot = true,
