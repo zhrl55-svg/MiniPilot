@@ -38,7 +38,8 @@ data class SeatPrice(
  */
 object PocketCapabilityResultFormatter {
 
-    private const val MAX_RESULTS = 20
+    /** Same cap as the selector, so the two truncation points can never drift apart. */
+    private const val MAX_RESULTS = PocketCapabilitySelector.MAX_RESULTS
     private val SHANGHAI: ZoneId = ZoneId.of("Asia/Shanghai")
     private val QUERY_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
     private val HH_MM = Regex("""^([01]\d|2[0-3]):([0-5]\d)$""")

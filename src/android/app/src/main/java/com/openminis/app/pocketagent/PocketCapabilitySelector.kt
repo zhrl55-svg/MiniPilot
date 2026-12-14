@@ -39,7 +39,7 @@ internal object PocketCapabilitySelector {
     const val TRAIN_CAPABILITY = "query_tickets"
 
     const val DEFAULT_MAX_RESULTS = 8
-    const val MAX_RESULTS = 20
+    const val MAX_RESULTS = 100
     /** 12306 only sells tickets inside this window. */
     const val MAX_SALE_DAYS = 15L
 

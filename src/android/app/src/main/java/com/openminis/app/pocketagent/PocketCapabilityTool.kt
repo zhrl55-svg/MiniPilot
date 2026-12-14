@@ -45,7 +45,8 @@ object PocketCapabilityTool {
             "Use only the parameters listed for the chosen capability. " +
             "12306 uses top-level from/to/date slots instead and must not set this field."
     private const val MAX_RESULTS_DESCRIPTION =
-        "Maximum rows to return (default 8, max 20). Applies to every capability."
+        "Maximum rows to return (default ${PocketCapabilitySelector.DEFAULT_MAX_RESULTS}, " +
+            "max ${PocketCapabilitySelector.MAX_RESULTS}). Applies to every capability."
 
     /**
      * The advertised table is [PocketCapabilitySelector.ADVERTISED]; building
