@@ -17,6 +17,12 @@
 | pocket-agent `master` | `1ef9261` | 购物车非空但合计不可读时失败关闭（Task 2） |
 | minis-src `main` | `9921431` | 宿主前台包名跳过系统窗口并按屏幕尺寸计算滚动几何（Task 3） |
 | minis-src `main` | `d6cc6d3` | 跨入口共享进程级设备屏幕锁（Task 4） |
+| minis-src `main` | `624c80f` | 真机验证发现并修正滚动手势方向（DOWN=手指上滑）；已重编译装机复验 |
+
+推送：`pocket-agent origin/master` 从 b02badf 到 1ef9261；`minis-src minipilot/main` 从 f07164a 到 624c80f。
+
+真机验证（HUAWEI ELS-AN00 / Android 12 / dev build 59）：已构建并安装 APK 两次（首次 `8e3a2ce6…`，修正后 `34723106…`），
+验证了前台包名、滚动方向、共享屏幕锁与真实流程运行；详见 [DEVICE.md](DEVICE.md)。
 
 ## 各任务复核要点
 
@@ -78,6 +84,8 @@ export GRADLE_USER_HOME='D:\Moved\.gradle' JAVA_HOME='D:\Android\jdk-17' ANDROID
 
 ## 未验证 / 后续
 
-- **真机装机验证未做**：本轮只做源码 + JVM 单测复核；未编译 APK、未安装到 `192.168.2.15:5555`。华为安装确认弹窗需人工点击。
-- 未推送远程：pocket-agent `origin/master` 与 minis-src `minipilot/main` 均未 push，待用户决定。
-- 后续候选：放开 `OrderPageParser.parseBounds` 对负坐标价格节点的支持；为 `DeviceExecutionLock` 增加持有者校验/重入保护；把「预估券后」金额语义纳入 `OrderPageParser`。
+- **已推送并完成真机验证**：两个仓库均已 push；APK 已构建安装到 `192.168.2.15:5555`（HUAWEI ELS-AN00），过程与证据见 [DEVICE.md](DEVICE.md)。
+- 真机验证额外发现并修复：`DOWN` 滚动手势方向写反（手指应上滑），提交 `624c80f` 后重编译装机复验通过。
+- 未在真机直接复现：Task 2「非空购物车 + 合计不可读」脏状态；Task 1 横向屏外候选筛选（结果页有 4 个 offscreen 候选但序列化只暴露 `on_screen`）。
+- 已知偶发（非本批次引入）：搜索后 RPK 页面可能停在 16 节点加载壳，`select_product` 在 30 秒后报 `E_FLOW_SELECTION_NO_MATCH`。
+- 后续候选：放开 `OrderPageParser.parseBounds` 对负坐标价格节点的支持；为 `DeviceExecutionLock` 增加持有者校验/重入保护；把「预估券后」金额语义纳入 `OrderPageParser`；应对 RPK 加载壳的通用等待/恢复。
