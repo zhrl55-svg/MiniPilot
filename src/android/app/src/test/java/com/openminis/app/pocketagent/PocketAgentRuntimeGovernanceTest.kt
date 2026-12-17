@@ -1,6 +1,7 @@
 package com.openminis.app.pocketagent
 
 import java.io.File
+import com.openminis.app.a11yflow.DeviceExecutionLock
 import com.openminis.app.network.NetworkSettings
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -172,5 +173,36 @@ class PocketAgentRuntimeGovernanceTest {
             PocketCapabilityErrors.human("E_CAPABILITY_EXECUTOR_UNAVAILABLE"),
             firstResult.output,
         )
+    }
+
+    @Test
+    fun `external holder of the device lock makes runtime fail fast with E_DEVICE_BUSY`() = runTest {
+        val ledger = ledger("external-lock.jsonl")
+        var stationCalls = 0
+        val environment = PocketAgentRuntime.RuntimeEnvironment(
+            contractText = contractText(),
+            surfaceText = surfaceText(),
+            ledger = ledger,
+            proxyActive = { false },
+            loadStations = {
+                stationCalls++
+                error("the station table must not be fetched while the device lock is held elsewhere")
+            },
+        )
+
+        assertTrue(DeviceExecutionLock.tryAcquire())
+        val result = try {
+            PocketAgentRuntime.execute(
+                """{"from":"北京南","to":"上海虹桥"}""",
+                "session-external",
+                environment,
+            )
+        } finally {
+            DeviceExecutionLock.release()
+        }
+
+        assertFalse(result.success)
+        assertEquals(PocketCapabilityErrors.human("E_DEVICE_BUSY"), result.output)
+        assertEquals("no execution while another screen task holds the lock", 0, stationCalls)
     }
 }

@@ -237,6 +237,7 @@ class A11yFlowOffloadHandlerTest {
         ),
         /** 支付渠道免密限额（分）；null = 不经过免密支付（结算到确认页）。 */
         channelLimitCents: Long? = null,
+        deviceLock: ScreenLock = DeviceExecutionLock,
     ) = A11yFlowOffloadHandler(
         driver = driver,
         gate = { gate },
@@ -251,6 +252,7 @@ class A11yFlowOffloadHandlerTest {
         governance = governance,
         writeSwitchLoader = { writeSwitch },
         channelLimitCents = { channelLimitCents },
+        deviceLock = deviceLock,
     )
 
     private fun run(handler: A11yFlowOffloadHandler, vararg args: String) =
@@ -262,6 +264,61 @@ class A11yFlowOffloadHandlerTest {
         "--capability", A11yFlowOffloadHandler.CAPABILITY,
         "--json",
     )
+
+    // ------------------------------------------------- 跨入口设备屏幕锁
+
+    @Test
+    fun `device lock is non-reentrant and reusable after release`() {
+        DeviceExecutionLock.release()
+        assertFalse(DeviceExecutionLock.isHeld())
+        assertTrue(DeviceExecutionLock.tryAcquire())
+        try {
+            assertTrue(DeviceExecutionLock.isHeld())
+            assertFalse("锁不可重入", DeviceExecutionLock.tryAcquire())
+        } finally {
+            DeviceExecutionLock.release()
+        }
+        assertFalse(DeviceExecutionLock.isHeld())
+        assertTrue("释放后可再次获取", DeviceExecutionLock.tryAcquire())
+        DeviceExecutionLock.release()
+        assertFalse(DeviceExecutionLock.isHeld())
+    }
+
+    @Test
+    fun `handler fails fast with E_DEVICE_BUSY when the device lock is held elsewhere`() {
+        val driver = FakeDriver(home)
+        val h = handler(driver = driver)
+        assertTrue(DeviceExecutionLock.tryAcquire())
+        val busy = try {
+            run(h, *runArgs)
+        } finally {
+            DeviceExecutionLock.release()
+        }
+
+        assertEquals(75, busy.exitCode)
+        val error = JSONObject(busy.output).getJSONObject("error")
+        assertEquals("E_DEVICE_BUSY", error.getString("code"))
+        assertEquals("another screen task is running", error.getString("message"))
+        assertEquals("持锁失败时不能触碰 driver", 0, driver.acts)
+
+        val ok = run(h, *runArgs)
+        assertEquals(ok.output, 0, ok.exitCode)
+        assertTrue(ok.output.contains("\"ok\":true"))
+    }
+
+    @Test
+    fun `handler with a no-op lock can run while the global lock is held`() {
+        val driver = FakeDriver(home)
+        val h = handler(driver = driver, deviceLock = NoOpScreenLock)
+        assertTrue(DeviceExecutionLock.tryAcquire())
+        val result = try {
+            run(h, *runArgs)
+        } finally {
+            DeviceExecutionLock.release()
+        }
+        assertEquals(result.output, 0, result.exitCode)
+        assertTrue(driver.acts > 0)
+    }
 
     @Test
     fun `permission denial happens before contract load and driver`() {

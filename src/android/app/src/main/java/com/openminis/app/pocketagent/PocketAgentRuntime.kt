@@ -2,6 +2,8 @@ package com.openminis.app.pocketagent
 
 import android.content.Context
 import android.webkit.WebView
+import com.openminis.app.a11yflow.DeviceExecutionLock
+import com.openminis.app.a11yflow.NoOpScreenLock
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.network.NetworkHub
 import com.openminis.app.network.NetworkRoute
@@ -15,7 +17,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -105,7 +106,8 @@ internal fun interface StationPairBrowser {
  * HTTP implementation (design §5.9).
  *
  * Only one execution may run at a time; a concurrent call fails immediately
- * with `E_DEVICE_BUSY` via [Mutex.tryLock] (design §5.11).
+ * with `E_DEVICE_BUSY` via [DeviceExecutionLock.tryAcquire] (design §5.11),
+ * sharing the same process-wide screen lock with the CLI/debug handlers.
  *
  * Task 6 wires [runStationPair] to a per-pair `AndroidBrowserRun` through
  * `PocketToolFacade.executeCapability`; the gate/audit skeleton and ordering
@@ -124,8 +126,6 @@ object PocketAgentRuntime {
     private const val CONTRACT_ASSET_TEMPLATE = "contracts/%s.json"
 
     private const val MAX_STATIONS_PER_SIDE = 3
-
-    private val mutex = Mutex()
 
     /** One ledger per process (design §5.1); the path is process-stable. */
     @Volatile
@@ -513,7 +513,7 @@ object PocketAgentRuntime {
     ): ToolExecutionResult {
         val toolTitle = bestEffortToolTitle(argsJson)
         val requestedContractId = bestEffortContractId(argsJson)
-        if (!mutex.tryLock()) return failure("E_DEVICE_BUSY", toolTitle, requestedContractId)
+        if (!DeviceExecutionLock.tryAcquire()) return failure("E_DEVICE_BUSY", toolTitle, requestedContractId)
         try {
             return withContext(Dispatchers.IO) {
                 try {
@@ -531,7 +531,7 @@ object PocketAgentRuntime {
                 }
             }
         } finally {
-            mutex.unlock()
+            DeviceExecutionLock.release()
         }
     }
 
@@ -1365,7 +1365,13 @@ object PocketAgentRuntime {
         argv += "--json"
 
         val output = try {
-            com.openminis.app.a11yflow.A11yFlowOffloadHandler(context, environment.a11yWriteSwitch)
+            com.openminis.app.a11yflow.A11yFlowOffloadHandler(
+                context,
+                environment.a11yWriteSwitch,
+                // runGoverned 已持有进程级 DeviceExecutionLock；内层 handler
+                // 用 no-op 锁避免自锁。
+                deviceLock = NoOpScreenLock,
+            )
                 .handle(
                     com.openminis.app.sandbox.NativeOffloadRequest(
                         pid = -1,

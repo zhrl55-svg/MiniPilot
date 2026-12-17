@@ -106,6 +106,12 @@ class A11yFlowOffloadHandler(
      * 真正支付的渠道约束仍由 [pocketagent.auth.PaymentGate] 四条件判定。
      */
     private val channelLimitCents: () -> Long? = { null },
+    /**
+     * 跨入口共享的设备屏幕锁。默认使用进程级单例；调用方若已持有
+     * [DeviceExecutionLock]（如 PocketAgentRuntime），必须传入 [NoOpScreenLock]
+     * 避免自锁。
+     */
+    private val deviceLock: ScreenLock = DeviceExecutionLock,
 ) : NativeOffloadHandler {
 
     /**
@@ -123,7 +129,11 @@ class A11yFlowOffloadHandler(
      * 老路径）。治理运行时会把「用户当场点的那一下」作为一次性授权传进来，
      * 这样一次写不再依赖一个后台常驻开关先被谁打开。
      */
-    constructor(context: Context, writeSwitch: WriteSwitch? = null) : this(
+    constructor(
+        context: Context,
+        writeSwitch: WriteSwitch? = null,
+        deviceLock: ScreenLock = DeviceExecutionLock,
+    ) : this(
         driver = MinisA11yDriver(context),
         gate = { OffloadGate.allow(TOOL_PERMISSION, TOOL_NAME, it) },
         contractLoader = { id -> loadContractAsset(context, id) },
@@ -142,10 +152,25 @@ class A11yFlowOffloadHandler(
         },
         surfaceLoader = { readSurfaceAsset(context) },
         writeSwitchLoader = { writeSwitch ?: WriteSwitch.PERMIT_ALL },
+        deviceLock = deviceLock,
     )
 
-    @Synchronized
+    /**
+     * 设备屏幕锁保护整个 handle 执行：拿不到锁立即返回 E_DEVICE_BUSY，
+     * 不触碰 driver；成功则在 finally 中释放。
+     */
     override fun handle(request: NativeOffloadRequest): NativeOffloadResult {
+        if (!deviceLock.tryAcquire()) {
+            return failure("E_DEVICE_BUSY", "another screen task is running", exit = 75)
+        }
+        try {
+            return handleLocked(request)
+        } finally {
+            deviceLock.release()
+        }
+    }
+
+    private fun handleLocked(request: NativeOffloadRequest): NativeOffloadResult {
         if (!gate(request)) {
             return failure("E_FLOW_PERMISSION_DENIED", "a11y_flow_cli is not allowed", exit = 77)
         }
