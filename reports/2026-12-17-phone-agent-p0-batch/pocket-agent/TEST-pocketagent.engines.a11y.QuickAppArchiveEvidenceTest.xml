@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="pocketagent.engines.a11y.QuickAppArchiveEvidenceTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-17T03:59:32" hostname="ASUS" time="0.026">
+  <properties/>
+  <testcase name="mutationPriceAndDraftTotal" classname="pocketagent.engines.a11y.QuickAppArchiveEvidenceTest" time="0.017"/>
+  <testcase name="mutationWrongFingerprint" classname="pocketagent.engines.a11y.QuickAppArchiveEvidenceTest" time="0.002"/>
+  <testcase name="mutationSensitiveText" classname="pocketagent.engines.a11y.QuickAppArchiveEvidenceTest" time="0.001"/>
+  <testcase name="archiveTrimmedEvidence" classname="pocketagent.engines.a11y.QuickAppArchiveEvidenceTest" time="0.006"/>
+  <system-out><![CDATA[MUTATION price=17.8 total=17.8 original=17.9
+MUTATION fingerprint=Failed(code=E_FINGERPRINT_MISMATCH)
+MUTATION sensitive=Failed(code=E_SENSITIVE_BLOCKED)
+ARCHIVE evidence=D:\pocket-agent\evidence\cn.meituan.waimai.quickapp-home-trimmed.json size=280 sha256=2890dd898908a3e73a1bd4d9bf452172f0f76ebedf6a49dcc06395623a2a75eb
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

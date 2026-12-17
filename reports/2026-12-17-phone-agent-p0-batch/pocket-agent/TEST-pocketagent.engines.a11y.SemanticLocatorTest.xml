@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="pocketagent.engines.a11y.SemanticLocatorTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-17T03:59:32" hostname="ASUS" time="0.0">
+  <properties/>
+  <testcase name="空文本和空描述不能作为语义锚点" classname="pocketagent.engines.a11y.SemanticLocatorTest" time="0.0"/>
+  <testcase name="完全同坐标的重复节点仍判歧义" classname="pocketagent.engines.a11y.SemanticLocatorTest" time="0.0"/>
+  <testcase name="整页容器与按钮同名时定位到具体按钮" classname="pocketagent.engines.a11y.SemanticLocatorTest" time="0.0"/>
+  <testcase name="目标匹配同时满足所有语义限定条件" classname="pocketagent.engines.a11y.SemanticLocatorTest" time="0.0"/>
+  <testcase name="容器内的两个独立按钮仍判歧义" classname="pocketagent.engines.a11y.SemanticLocatorTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

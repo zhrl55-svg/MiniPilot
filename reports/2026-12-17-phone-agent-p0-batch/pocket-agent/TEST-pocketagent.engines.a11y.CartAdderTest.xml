@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="pocketagent.engines.a11y.CartAdderTest" tests="12" skipped="0" failures="0" errors="0" timestamp="2026-12-17T03:59:32" hostname="ASUS" time="0.009">
+  <properties/>
+  <testcase name="empty cart fallback with lagging snapshots never exceeds target" classname="pocketagent.engines.a11y.CartAdderTest" time="0.002"/>
+  <testcase name="target control failure closes instead of claiming success" classname="pocketagent.engines.a11y.CartAdderTest" time="0.001"/>
+  <testcase name="cart total above price times quantity still fails closed" classname="pocketagent.engines.a11y.CartAdderTest" time="0.0"/>
+  <testcase name="stale quantity snapshots cannot tap past the requested target" classname="pocketagent.engines.a11y.CartAdderTest" time="0.0"/>
+  <testcase name="already at target does not tap and reports zero delta" classname="pocketagent.engines.a11y.CartAdderTest" time="0.001"/>
+  <testcase name="empty row falls back to plus then target control verification" classname="pocketagent.engines.a11y.CartAdderTest" time="0.0"/>
+  <testcase name="existing quantity above target taps minus down to target" classname="pocketagent.engines.a11y.CartAdderTest" time="0.001"/>
+  <testcase name="existing quantity below target taps plus up to target" classname="pocketagent.engines.a11y.CartAdderTest" time="0.0"/>
+  <testcase name="discounted cart total below price times quantity still succeeds" classname="pocketagent.engines.a11y.CartAdderTest" time="0.001"/>
+  <testcase name="non empty cart with unreadable total refuses to tap" classname="pocketagent.engines.a11y.CartAdderTest" time="0.001"/>
+  <testcase name="non empty cart with readable total still adds via fallback" classname="pocketagent.engines.a11y.CartAdderTest" time="0.0"/>
+  <testcase name="empty cart with only min order hint and no total still adds via fallback" classname="pocketagent.engines.a11y.CartAdderTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

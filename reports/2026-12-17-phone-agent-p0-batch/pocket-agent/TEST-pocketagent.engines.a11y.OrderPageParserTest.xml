@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="pocketagent.engines.a11y.OrderPageParserTest" tests="14" skipped="0" failures="0" errors="0" timestamp="2026-12-17T03:59:32" hostname="ASUS" time="0.001">
+  <properties/>
+  <testcase name="split currency symbol and digits on one row merge into the cart total" classname="pocketagent.engines.a11y.OrderPageParserTest" time="0.0"/>
+  <testcase name="cart total prefers the payable amount over the struck reference" classname="pocketagent.engines.a11y.OrderPageParserTest" time="0.0"/>
+  <testcase name="quantity control reads the current count and derives plus minus points" classname="pocketagent.engines.a11y.OrderPageParserTest" time="0.0"/>
+  <testcase name="cart total ignores amounts above the bottom bar" classname="pocketagent.engines.a11y.OrderPageParserTest" time="0.0"/>
+  <testcase name="cart total reads the cart bar amount beside the min order gap" classname="pocketagent.engines.a11y.OrderPageParserTest" time="0.0"/>
+  <testcase name="cart total falls back to a prefixed amount when no bare amount exists" classname="pocketagent.engines.a11y.OrderPageParserTest" time="0.0"/>
+  <testcase name="cart total is null when the bottom bar only shows the min order" classname="pocketagent.engines.a11y.OrderPageParserTest" time="0.001"/>
+  <testcase name="cart total reads the settle amount" classname="pocketagent.engines.a11y.OrderPageParserTest" time="0.0"/>
+  <testcase name="split currency symbol and digits parse the price row under a product title" classname="pocketagent.engines.a11y.OrderPageParserTest" time="0.0"/>
+  <testcase name="aggregated delivery and packing text is not a cart total" classname="pocketagent.engines.a11y.OrderPageParserTest" time="0.0"/>
+  <testcase name="split delivery and packing fees are not a cart total" classname="pocketagent.engines.a11y.OrderPageParserTest" time="0.0"/>
+  <testcase name="cart total prefers settle over a min order row" classname="pocketagent.engines.a11y.OrderPageParserTest" time="0.0"/>
+  <testcase name="cart total ignores a product price that falls inside the bottom region" classname="pocketagent.engines.a11y.OrderPageParserTest" time="0.0"/>
+  <testcase name="cart total prefers the bare amount over a prefixed discount" classname="pocketagent.engines.a11y.OrderPageParserTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

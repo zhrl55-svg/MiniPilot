@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="pocketagent.engines.a11y.QuickAppDraftBuilderTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-17T03:59:32" hostname="ASUS" time="0.002">
+  <properties/>
+  <testcase name="missingTargetFails" classname="pocketagent.engines.a11y.QuickAppDraftBuilderTest" time="0.001"/>
+  <testcase name="draftDoesNotMutateCart" classname="pocketagent.engines.a11y.QuickAppDraftBuilderTest" time="0.0"/>
+  <testcase name="duplicateRequestedTitleFailsWithoutGuessing" classname="pocketagent.engines.a11y.QuickAppDraftBuilderTest" time="0.0"/>
+  <testcase name="buildsDraftFromRequestedTitlesOnly" classname="pocketagent.engines.a11y.QuickAppDraftBuilderTest" time="0.001"/>
+  <testcase name="totalUsesIntegerCents" classname="pocketagent.engines.a11y.QuickAppDraftBuilderTest" time="0.0"/>
+  <testcase name="invalidPriceNeverEntersDraft" classname="pocketagent.engines.a11y.QuickAppDraftBuilderTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

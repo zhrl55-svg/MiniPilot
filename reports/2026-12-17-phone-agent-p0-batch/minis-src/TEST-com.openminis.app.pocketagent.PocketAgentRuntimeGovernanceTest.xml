@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.openminis.app.pocketagent.PocketAgentRuntimeGovernanceTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-17T04:02:05" hostname="ASUS" time="0.63">
+  <properties/>
+  <testcase name="surface gate rejection writes one denied decision without touching stations" classname="com.openminis.app.pocketagent.PocketAgentRuntimeGovernanceTest" time="0.349"/>
+  <testcase name="a second concurrent call fails fast with E_DEVICE_BUSY" classname="com.openminis.app.pocketagent.PocketAgentRuntimeGovernanceTest" time="0.255"/>
+  <testcase name="external holder of the device lock makes runtime fail fast with E_DEVICE_BUSY" classname="com.openminis.app.pocketagent.PocketAgentRuntimeGovernanceTest" time="0.008"/>
+  <testcase name="proxy gate opens only when the browser route leaves direct" classname="com.openminis.app.pocketagent.PocketAgentRuntimeGovernanceTest" time="0.017"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

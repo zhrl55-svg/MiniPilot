@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="pocketagent.engines.a11y.PrimitiveRunnerTest" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-12-17T03:59:32" hostname="ASUS" time="0.012">
+  <properties/>
+  <testcase name="scroll requires a direction and sends one gesture" classname="pocketagent.engines.a11y.PrimitiveRunnerTest" time="0.002"/>
+  <testcase name="add rejects a stale store price" classname="pocketagent.engines.a11y.PrimitiveRunnerTest" time="0.001"/>
+  <testcase name="search from search input types and searches without reopening" classname="pocketagent.engines.a11y.PrimitiveRunnerTest" time="0.0"/>
+  <testcase name="checkout stops on the confirm page and never taps submit" classname="pocketagent.engines.a11y.PrimitiveRunnerTest" time="0.001"/>
+  <testcase name="open launches and waits for home" classname="pocketagent.engines.a11y.PrimitiveRunnerTest" time="0.0"/>
+  <testcase name="add rejects quantity outside 1 to 20 before acting" classname="pocketagent.engines.a11y.PrimitiveRunnerTest" time="0.0"/>
+  <testcase name="back sends one action and reports the concrete screen after returning" classname="pocketagent.engines.a11y.PrimitiveRunnerTest" time="0.001"/>
+  <testcase name="search from home opens the input before typing and searching" classname="pocketagent.engines.a11y.PrimitiveRunnerTest" time="0.0"/>
+  <testcase name="add keeps existing cart items and verifies the delta" classname="pocketagent.engines.a11y.PrimitiveRunnerTest" time="0.006"/>
+  <testcase name="add rejects an ambiguous ref before acting" classname="pocketagent.engines.a11y.PrimitiveRunnerTest" time="0.0"/>
+  <testcase name="checkout rejects amount above the effective max" classname="pocketagent.engines.a11y.PrimitiveRunnerTest" time="0.001"/>
+  <testcase name="search outside home fails without any action" classname="pocketagent.engines.a11y.PrimitiveRunnerTest" time="0.0"/>
+  <testcase name="add rejects a missing or malformed ref before acting" classname="pocketagent.engines.a11y.PrimitiveRunnerTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

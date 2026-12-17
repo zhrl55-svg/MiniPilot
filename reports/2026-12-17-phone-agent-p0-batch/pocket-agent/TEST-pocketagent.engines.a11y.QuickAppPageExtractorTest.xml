@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="pocketagent.engines.a11y.QuickAppPageExtractorTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-17T03:59:32" hostname="ASUS" time="0.013">
+  <properties/>
+  <testcase name="extractsOffersFromRecordedHomeSnapshot" classname="pocketagent.engines.a11y.QuickAppPageExtractorTest" time="0.001"/>
+  <testcase name="duplicateRowsWithDifferentPricesRemainAmbiguous" classname="pocketagent.engines.a11y.QuickAppPageExtractorTest" time="0.001"/>
+  <testcase name="duplicateNodesRemainAmbiguous" classname="pocketagent.engines.a11y.QuickAppPageExtractorTest" time="0.001"/>
+  <testcase name="emptyOfferListFailsClosed" classname="pocketagent.engines.a11y.QuickAppPageExtractorTest" time="0.001"/>
+  <testcase name="loginWallFailsClosed" classname="pocketagent.engines.a11y.QuickAppPageExtractorTest" time="0.007"/>
+  <testcase name="wrongFingerprintAndSensitivePageFailBeforeExtraction" classname="pocketagent.engines.a11y.QuickAppPageExtractorTest" time="0.001"/>
+  <testcase name="priceFragmentsJoinIntoAmount" classname="pocketagent.engines.a11y.QuickAppPageExtractorTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="pocketagent.engines.a11y.A11ySafetyTest" tests="15" skipped="0" failures="0" errors="0" timestamp="2026-12-17T03:59:32" hostname="ASUS" time="0.029">
+  <properties/>
+  <testcase name="引擎默认不可用且动作需要精确白名单与授权" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.001"/>
+  <testcase name="低于 API 26 或前台应用不匹配时拒绝驱动" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.001"/>
+  <testcase name="语义定位拒绝歧义目标和不可点击节点" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.0"/>
+  <testcase name="流程启动前台错包可抵达驱动而普通启动仍拒绝" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.0"/>
+  <testcase name="节点标识重复会使快照无效并阻止动作" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.001"/>
+  <testcase name="敏感控件点击和输入在驱动执行前被拒绝" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.0"/>
+  <testcase name="输入必须有文本且启动目标必须在白名单内" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.0"/>
+  <testcase name="敏感密码和无法分类控件均失败关闭" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.0"/>
+  <testcase name="证据记录结构摘要且不包含可见文本或敏感值" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.006"/>
+  <testcase name="语义定位按稳定标识命中并拒绝缺失锚点" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.0"/>
+  <testcase name="夹具快照覆盖安全敏感与未知控件分类" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.017"/>
+  <testcase name="空快照和未知窗口保留显式结果" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.001"/>
+  <testcase name="启动 action 合法意图可透传而不改变普通启动约束" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.0"/>
+  <testcase name="空白名单和未知包名均被拒绝" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.0"/>
+  <testcase name="五类合法意图可到达注入的夹具驱动" classname="pocketagent.engines.a11y.A11ySafetyTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

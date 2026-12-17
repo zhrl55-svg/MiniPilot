@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="pocketagent.engines.a11y.ProductSelectorTest" tests="15" skipped="0" failures="0" errors="0" timestamp="2026-12-17T03:59:32" hostname="ASUS" time="0.008">
+  <properties/>
+  <testcase name="brand with a marker prefix matches the bracketed product title" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.001"/>
+  <testcase name="spec-only query refuses a product that does not carry that spec" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.0"/>
+  <testcase name="unit price below min order is still selectable for add to cart" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.005"/>
+  <testcase name="rejects when available quantity is lower than requested" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.0"/>
+  <testcase name="identical candidates fail closed as ambiguous" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.0"/>
+  <testcase name="free delivery is a bonus not a hard filter" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.0"/>
+  <testcase name="rejects when total exceeds max amount" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.001"/>
+  <testcase name="rejects when price is missing" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.0"/>
+  <testcase name="horizontal offscreen candidate with higher match score never beats on screen candidate" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.0"/>
+  <testcase name="selects best match on screen before cheaper off screen" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.0"/>
+  <testcase name="only horizontal offscreen candidates reject as no match" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.0"/>
+  <testcase name="multi-pack and ratio specs are parsed as spec, not as brand" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.0"/>
+  <testcase name="free delivery wins when price and rank tie" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.0"/>
+  <testcase name="duplicate title in two stores resolves by store rank then node index" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.0"/>
+  <testcase name="parse query splits brand category and spec" classname="pocketagent.engines.a11y.ProductSelectorTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

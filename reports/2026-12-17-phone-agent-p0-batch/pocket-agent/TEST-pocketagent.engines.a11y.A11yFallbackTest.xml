@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="pocketagent.engines.a11y.A11yFallbackTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-17T03:59:19" hostname="ASUS" time="0.008">
+  <properties/>
+  <testcase name="API 查询抛异常时同样快速降级" classname="pocketagent.engines.a11y.A11yFallbackTest" time="0.006"/>
+  <testcase name="驱动被回收导致快照抛异常时返回 DRIVER_ERROR 且不调用动作" classname="pocketagent.engines.a11y.A11yFallbackTest" time="0.0"/>
+  <testcase name="驱动预检抛异常时快速降级且不调用驱动动作" classname="pocketagent.engines.a11y.A11yFallbackTest" time="0.001"/>
+  <testcase name="低于 API 26 时快速返回 UNSUPPORTED_API 且不调用驱动动作" classname="pocketagent.engines.a11y.A11yFallbackTest" time="0.0"/>
+  <testcase name="驱动不可用时快速降级且不调用驱动动作" classname="pocketagent.engines.a11y.A11yFallbackTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

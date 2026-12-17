@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="pocketagent.engines.a11y.PrimitiveRunnerObserveTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-17T03:59:32" hostname="ASUS" time="0.003">
+  <properties/>
+  <testcase name="observe returns the page model without dispatching an action" classname="pocketagent.engines.a11y.PrimitiveRunnerObserveTest" time="0.002"/>
+  <testcase name="observe keeps pricing products off the meituan home screen" classname="pocketagent.engines.a11y.PrimitiveRunnerObserveTest" time="0.0"/>
+  <testcase name="observe classifies the search history page as search input" classname="pocketagent.engines.a11y.PrimitiveRunnerObserveTest" time="0.0"/>
+  <testcase name="observe classifies the fast app manager without treating it as results" classname="pocketagent.engines.a11y.PrimitiveRunnerObserveTest" time="0.0"/>
+  <testcase name="observe classifies the store page" classname="pocketagent.engines.a11y.PrimitiveRunnerObserveTest" time="0.0"/>
+  <testcase name="primitive outside the scope is rejected before snapshot" classname="pocketagent.engines.a11y.PrimitiveRunnerObserveTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

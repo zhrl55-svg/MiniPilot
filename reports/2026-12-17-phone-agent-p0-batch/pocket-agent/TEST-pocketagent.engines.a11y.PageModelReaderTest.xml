@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="pocketagent.engines.a11y.PageModelReaderTest" tests="12" skipped="0" failures="0" errors="0" timestamp="2026-12-17T03:59:32" hostname="ASUS" time="0.002">
+  <properties/>
+  <testcase name="product ref parses only three non blank parts with a positive price" classname="pocketagent.engines.a11y.PageModelReaderTest" time="0.0"/>
+  <testcase name="results snapshot exposes candidates with store title and price refs" classname="pocketagent.engines.a11y.PageModelReaderTest" time="0.001"/>
+  <testcase name="candidate above viewport is marked above" classname="pocketagent.engines.a11y.PageModelReaderTest" time="0.0"/>
+  <testcase name="candidate below viewport is marked below" classname="pocketagent.engines.a11y.PageModelReaderTest" time="0.0"/>
+  <testcase name="partially clipped candidate with center inside viewport is on screen" classname="pocketagent.engines.a11y.PageModelReaderTest" time="0.0"/>
+  <testcase name="candidate beyond right edge is horizontally offscreen" classname="pocketagent.engines.a11y.PageModelReaderTest" time="0.0"/>
+  <testcase name="aggregated delivery and packing text is not a product price" classname="pocketagent.engines.a11y.PageModelReaderTest" time="0.0"/>
+  <testcase name="checkout snapshot is sensitive and exposes amount" classname="pocketagent.engines.a11y.PageModelReaderTest" time="0.0"/>
+  <testcase name="cart snapshot exposes total and min order gap" classname="pocketagent.engines.a11y.PageModelReaderTest" time="0.0"/>
+  <testcase name="home snapshot has no candidates and screen home" classname="pocketagent.engines.a11y.PageModelReaderTest" time="0.0"/>
+  <testcase name="results candidate prefers the bare first unit price over a strike through price" classname="pocketagent.engines.a11y.PageModelReaderTest" time="0.0"/>
+  <testcase name="split currency symbol and digits expose the product price" classname="pocketagent.engines.a11y.PageModelReaderTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

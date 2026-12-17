@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="pocketagent.engines.a11y.A11yFlowRunnerTest" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-12-17T03:59:19" hostname="ASUS" time="0.03">
+  <properties/>
+  <testcase name="launch intent carries action without mutating ordinary launch" classname="pocketagent.engines.a11y.A11yFlowRunnerTest" time="0.0"/>
+  <testcase name="extract uses fresh snapshot after tap" classname="pocketagent.engines.a11y.A11yFlowRunnerTest" time="0.01"/>
+  <testcase name="step observer emits one event per step without page text" classname="pocketagent.engines.a11y.A11yFlowRunnerTest" time="0.006"/>
+  <testcase name="sensitive target stops flow before driver" classname="pocketagent.engines.a11y.A11yFlowRunnerTest" time="0.002"/>
+  <testcase name="runner rejects step authorization reused from earlier index" classname="pocketagent.engines.a11y.A11yFlowRunnerTest" time="0.001"/>
+  <testcase name="wait transient failures use full deadline" classname="pocketagent.engines.a11y.A11yFlowRunnerTest" time="0.002"/>
+  <testcase name="unknown window with sensitive banner stops before tap" classname="pocketagent.engines.a11y.A11yFlowRunnerTest" time="0.002"/>
+  <testcase name="flow tap gesture fallback is only sent for trusted text" classname="pocketagent.engines.a11y.A11yFlowRunnerTest" time="0.001"/>
+  <testcase name="flow gesture fallback is rejected for untrusted tap text" classname="pocketagent.engines.a11y.A11yFlowRunnerTest" time="0.001"/>
+  <testcase name="extract sensitive fresh snapshot stops flow" classname="pocketagent.engines.a11y.A11yFlowRunnerTest" time="0.001"/>
+  <testcase name="flow tap waits for a unique target before acting" classname="pocketagent.engines.a11y.A11yFlowRunnerTest" time="0.001"/>
+  <testcase name="replayed and reordered steps are rejected" classname="pocketagent.engines.a11y.A11yFlowRunnerTest" time="0.001"/>
+  <testcase name="runner executes whitelisted plan in order" classname="pocketagent.engines.a11y.A11yFlowRunnerTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
