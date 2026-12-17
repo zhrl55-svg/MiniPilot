@@ -56,10 +56,11 @@ class MinisA11yDriverTest {
         val down = MinisA11yDriverPolicy.scrollGesture(1200, 2640, A11yDirection.DOWN)
         assertEquals(1200 / 2f, down?.x)
         assertEquals(2640 / 2f, down?.startY)
-        assertTrue(down!!.endY > down.startY)
+        // 手指方向与内容方向相反：DOWN 向下翻内容，手指必须从下往上滑。
+        assertTrue(down!!.endY < down.startY)
         val up = MinisA11yDriverPolicy.scrollGesture(1200, 2640, A11yDirection.UP)
         assertEquals(2640 / 2f, up?.startY)
-        assertTrue(up!!.endY < up.startY)
+        assertTrue(up!!.endY > up.startY)
         assertEquals(null, MinisA11yDriverPolicy.scrollGesture(1200, 2640, A11yDirection.LEFT))
         assertEquals(null, MinisA11yDriverPolicy.scrollGesture(1200, 2640, A11yDirection.RIGHT))
         assertEquals(null, MinisA11yDriverPolicy.scrollGesture(1200, 2640, null))

@@ -73,9 +73,12 @@ internal object MinisA11yDriverPolicy {
 
     fun scrollGesture(width: Int, height: Int, direction: A11yDirection?): ScrollGesture? {
         if (width <= 0 || height <= 0) return null
+        // 手指方向与内容移动方向相反：DOWN（向下翻、露出下方内容）要求手指从下往上滑，
+        // 即 endY < startY。2026-12-17 真机实测：手指下滑只会把内容往回拉，页面在顶部时
+        // 纹丝不动；旧的 DOWN=endY>startY 方向写反了。
         val sign = when (direction) {
-            A11yDirection.DOWN -> 1f
-            A11yDirection.UP -> -1f
+            A11yDirection.DOWN -> -1f
+            A11yDirection.UP -> 1f
             else -> return null
         }
         val x = width / 2f
@@ -89,9 +92,12 @@ internal object MinisA11yDriverPolicy {
 
     private const val SCROLL_HEIGHT_RATIO = 0.227f
 
-    /** 立屏滚动距离：DOWN 让内容上移（delta > 0），UP 反之；横向不支持。 */
-    fun scrollDelta(direction: A11yDirection?): Int =
-        scrollGesture(1200, 2640, direction)?.let { (it.endY - it.startY).toInt() } ?: 0
+    /** 内容滚动位移：DOWN 让内容上移（delta > 0），UP 反之；横向不支持。 */
+    fun scrollDelta(direction: A11yDirection?): Int = when (direction) {
+        A11yDirection.DOWN -> 600
+        A11yDirection.UP -> -600
+        else -> 0
+    }
 
     /** 与 SemanticLocator 对齐：支持 textContains，供驱动重新定位时使用。 */
     fun matchesTarget(
