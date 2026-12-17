@@ -29,9 +29,23 @@ internal object MinisA11yDriverPolicy {
     fun launchActionAllowed(action: String?): Boolean =
         action != null && action in QuickAppLaunchActions.ALLOWED
 
-    /** 快照包名取第一个有包名的 root；悬浮窗可能排在主窗口前面且无包名。 */
-    fun foregroundPackage(candidates: List<String?>): String? =
-        candidates.firstOrNull { !it.isNullOrBlank() }
+    /** 系统/宿主窗口：空白、android、systemui、launcher 都不算真实前台应用。 */
+    fun isSystemPackage(packageName: String?): Boolean {
+        if (packageName.isNullOrBlank()) return true
+        return packageName == "android" ||
+            packageName == "com.android.systemui" ||
+            packageName.contains("launcher", ignoreCase = true)
+    }
+
+    /**
+     * 快照包名优先取第一个非空且非系统包的 root；悬浮窗可能排在主窗口前面且无包名，
+     * 真机上还会瞬时混入 android 系统窗口。只有系统窗口时退回第一个非空包，
+     * 保持由上层判 out_of_scope 的行为。
+     */
+    fun foregroundPackage(candidates: List<String?>): String? {
+        val nonEmpty = candidates.filter { !it.isNullOrBlank() }
+        return nonEmpty.firstOrNull { !isSystemPackage(it) } ?: nonEmpty.firstOrNull()
+    }
 
     fun tapRoute(
         nodeClickable: Boolean,
@@ -54,12 +68,30 @@ internal object MinisA11yDriverPolicy {
     fun visibleBounds(left: Int, top: Int, right: Int, bottom: Int): Boolean =
         right > left && bottom > top
 
-    /** 立屏滚动距离：DOWN 让内容上移（delta > 0），UP 反之；横向不支持。 */
-    fun scrollDelta(direction: A11yDirection?): Int = when (direction) {
-        A11yDirection.DOWN -> 600
-        A11yDirection.UP -> -600
-        else -> 0
+    /** 纵向滚动几何：按屏幕尺寸居中，位移约为屏高的 22.7%（原 2640 屏上约 600px）。 */
+    data class ScrollGesture(val x: Float, val startY: Float, val endY: Float)
+
+    fun scrollGesture(width: Int, height: Int, direction: A11yDirection?): ScrollGesture? {
+        if (width <= 0 || height <= 0) return null
+        val sign = when (direction) {
+            A11yDirection.DOWN -> 1f
+            A11yDirection.UP -> -1f
+            else -> return null
+        }
+        val x = width / 2f
+        val startY = height / 2f
+        return ScrollGesture(
+            x = x,
+            startY = startY,
+            endY = startY + sign * height * SCROLL_HEIGHT_RATIO,
+        )
     }
+
+    private const val SCROLL_HEIGHT_RATIO = 0.227f
+
+    /** 立屏滚动距离：DOWN 让内容上移（delta > 0），UP 反之；横向不支持。 */
+    fun scrollDelta(direction: A11yDirection?): Int =
+        scrollGesture(1200, 2640, direction)?.let { (it.endY - it.startY).toInt() } ?: 0
 
     /** 与 SemanticLocator 对齐：支持 textContains，供驱动重新定位时使用。 */
     fun matchesTarget(
@@ -107,19 +139,18 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         val all = windows.mapNotNull { it.root }
         fun pkg(root: AccessibilityNodeInfo?): String? =
             root?.packageName?.toString()?.takeIf { it.isNotBlank() }
-        fun unusable(value: String?): Boolean {
-            if (value.isNullOrBlank()) return true
-            return value == context.packageName ||
-                value == "com.android.systemui" ||
-                value.contains("launcher", ignoreCase = true)
-        }
         val activeRoot = runCatching {
             service.windows.firstOrNull { it.isActive }?.root
         }.getOrNull()
-        val foreground = pkg(activeRoot)?.takeUnless(::unusable)
-            ?: pkg(runCatching { service.rootInActiveWindow }.getOrNull())?.takeUnless(::unusable)
-            ?: all.mapNotNull { pkg(it) }.firstOrNull { !unusable(it) }
-            ?: pkg(activeRoot)
+        val activeInWindow = runCatching { service.rootInActiveWindow }.getOrNull()
+        // 包名候选顺序：active root -> rootInActiveWindow -> 其余窗口；
+        // 交给 foregroundPackage 跳过 android/systemui/launcher 等系统窗口。
+        val ordered = (listOf(activeRoot, activeInWindow) + windows.map { it.root })
+            .map(::pkg)
+        val withoutHost = ordered.map { p -> p?.takeUnless { it == context.packageName } }
+        val foreground = MinisA11yDriverPolicy.foregroundPackage(withoutHost)
+            .takeIf { !MinisA11yDriverPolicy.isSystemPackage(it) }
+            ?: MinisA11yDriverPolicy.foregroundPackage(ordered)
         // 同包窗口 + 无包名的浮层子窗口（RPK 的底部悬浮购物车条常在这里）。
         // 输入法窗口排除，避免把键盘节点混进页面快照。
         val selected = windows
@@ -164,9 +195,15 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
             ?: return failure(A11yFailureReason.UNAVAILABLE)
         val delta = MinisA11yDriverPolicy.scrollDelta(intent.direction)
         if (delta == 0) return failure(A11yFailureReason.INVALID_INTENT)
+        val metrics = service.resources.displayMetrics
+        val gesture = MinisA11yDriverPolicy.scrollGesture(
+            metrics.widthPixels,
+            metrics.heightPixels,
+            intent.direction,
+        ) ?: return failure(A11yFailureReason.INVALID_INTENT)
         val path = Path().apply {
-            moveTo(600f, 1320f)
-            lineTo(600f, (1320 + delta).toFloat())
+            moveTo(gesture.x, gesture.startY)
+            lineTo(gesture.x, gesture.endY)
         }
         val ok = runCatching { service.dispatchSimpleGesture(path, 0, 300, 3000) }
             .getOrDefault(false)

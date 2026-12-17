@@ -24,6 +24,48 @@ class MinisA11yDriverTest {
     }
 
     @Test
+    fun `foreground package skips system windows when a real app coexists`() {
+        // 真机上前台包名会瞬时变成 android（系统窗口），不能让它顶掉真实应用。
+        assertEquals(
+            "com.huawei.fastapp",
+            MinisA11yDriverPolicy.foregroundPackage(listOf("android", "com.huawei.fastapp")),
+        )
+        // 只有系统窗口时仍退回第一个非空包，保持 out_of_scope 行为。
+        assertEquals(
+            "com.android.systemui",
+            MinisA11yDriverPolicy.foregroundPackage(listOf("com.android.systemui")),
+        )
+        assertEquals(
+            "android",
+            MinisA11yDriverPolicy.foregroundPackage(listOf(null, "", "android")),
+        )
+    }
+
+    @Test
+    fun `system package detection covers android systemui and launchers`() {
+        assertTrue(MinisA11yDriverPolicy.isSystemPackage("android"))
+        assertTrue(MinisA11yDriverPolicy.isSystemPackage("com.android.systemui"))
+        assertTrue(MinisA11yDriverPolicy.isSystemPackage("com.huawei.android.launcher"))
+        assertTrue(MinisA11yDriverPolicy.isSystemPackage(null))
+        assertTrue(MinisA11yDriverPolicy.isSystemPackage(""))
+        assertFalse(MinisA11yDriverPolicy.isSystemPackage("com.huawei.fastapp"))
+    }
+
+    @Test
+    fun `scroll gesture is centered and scales with screen height`() {
+        val down = MinisA11yDriverPolicy.scrollGesture(1200, 2640, A11yDirection.DOWN)
+        assertEquals(1200 / 2f, down?.x)
+        assertEquals(2640 / 2f, down?.startY)
+        assertTrue(down!!.endY > down.startY)
+        val up = MinisA11yDriverPolicy.scrollGesture(1200, 2640, A11yDirection.UP)
+        assertEquals(2640 / 2f, up?.startY)
+        assertTrue(up!!.endY < up.startY)
+        assertEquals(null, MinisA11yDriverPolicy.scrollGesture(1200, 2640, A11yDirection.LEFT))
+        assertEquals(null, MinisA11yDriverPolicy.scrollGesture(1200, 2640, A11yDirection.RIGHT))
+        assertEquals(null, MinisA11yDriverPolicy.scrollGesture(1200, 2640, null))
+    }
+
+    @Test
     fun `launch action must be in the closed allow list`() {
         assertTrue(MinisA11yDriverPolicy.launchActionAllowed(QuickAppLaunchActions.SHORTCUT))
         assertFalse(MinisA11yDriverPolicy.launchActionAllowed("hap://app/com.meituan.waimai"))
