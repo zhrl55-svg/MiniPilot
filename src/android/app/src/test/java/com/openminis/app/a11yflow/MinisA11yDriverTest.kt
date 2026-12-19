@@ -222,6 +222,40 @@ class MinisA11yDriverTest {
         assertFalse(MinisA11yDriverPolicy.deviceUsable(keyguardLocked = true, interactive = false))
     }
 
+    private data class FakeWindow(
+        val id: Int,
+        val displayId: Int,
+        val type: Int,
+        val active: Boolean,
+    )
+
+    @Test
+    fun active_window_in_ineligible_set_is_never_selected() {
+        val ime = FakeWindow(1, Display.DEFAULT_DISPLAY, AccessibilityWindowInfo.TYPE_INPUT_METHOD, true)
+        val secondary = FakeWindow(2, Display.DEFAULT_DISPLAY + 1, AccessibilityWindowInfo.TYPE_APPLICATION, true)
+        val app = FakeWindow(3, Display.DEFAULT_DISPLAY, AccessibilityWindowInfo.TYPE_APPLICATION, false)
+        val selection = MinisA11yDriverPolicy.selectEligibleWindows(
+            windows = listOf(ime, secondary, app),
+            displayId = FakeWindow::displayId,
+            type = FakeWindow::type,
+            isActive = FakeWindow::active,
+        )
+        assertEquals(listOf(app), selection.eligible)
+        assertEquals(null, selection.active)
+        val eligibleIds = selection.eligible.map { it.id }.toSet()
+        assertTrue(MinisA11yDriverPolicy.activeRootWindowEligible(3, eligibleIds))
+        assertFalse(MinisA11yDriverPolicy.activeRootWindowEligible(1, eligibleIds))
+
+        val activeApp = app.copy(active = true)
+        val withActiveApp = MinisA11yDriverPolicy.selectEligibleWindows(
+            windows = listOf(ime, secondary, activeApp),
+            displayId = FakeWindow::displayId,
+            type = FakeWindow::type,
+            isActive = FakeWindow::active,
+        )
+        assertEquals(activeApp, withActiveApp.active)
+    }
+
     @Test
     fun input_method_and_non_default_display_windows_are_not_eligible() {
         assertTrue(

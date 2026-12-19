@@ -41,6 +41,26 @@ internal object MinisA11yDriverPolicy {
     fun windowEligible(displayId: Int, type: Int): Boolean =
         displayId == Display.DEFAULT_DISPLAY && type != AccessibilityWindowInfo.TYPE_INPUT_METHOD
 
+    /** 窗口筛选结果：eligible 之外（输入法/副屏）的窗口即使 active 也不参与前台判断。 */
+    data class EligibleWindows<T>(val eligible: List<T>, val active: T?)
+
+    fun <T> selectEligibleWindows(
+        windows: List<T>,
+        displayId: (T) -> Int,
+        type: (T) -> Int,
+        isActive: (T) -> Boolean,
+    ): EligibleWindows<T> {
+        val eligible = windows.filter { windowEligible(displayId(it), type(it)) }
+        return EligibleWindows(
+            eligible = eligible,
+            active = eligible.firstOrNull(isActive),
+        )
+    }
+
+    /** rootInActiveWindow 的归属窗口必须属于合格窗口集合，避免采到输入法/副屏内容。 */
+    fun activeRootWindowEligible(windowId: Int, eligibleWindowIds: Set<Int>): Boolean =
+        windowId in eligibleWindowIds
+
     /** 基于旧快照的意图遇到新 revision 即视为过期，空白 token 不做校验。 */
     fun isStale(basedOnRevision: String?, currentRevision: String): Boolean =
         !basedOnRevision.isNullOrBlank() && basedOnRevision != currentRevision
@@ -181,15 +201,26 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
      * 合并同包窗口，保留主内容与悬浮条。
      */
     private fun foregroundRoots(service: MinisAccessibilityService): List<AccessibilityNodeInfo> {
-        val windows = runCatching { service.windows }.getOrDefault(emptyList())
-            .filter { MinisA11yDriverPolicy.windowEligible(it.displayId, it.type) }
+        val rawWindows = runCatching { service.windows }.getOrDefault(emptyList())
+        // 先过滤再选 active：不合格窗口（输入法/副屏）即使 active 也不能决定前台包名。
+        val selection = MinisA11yDriverPolicy.selectEligibleWindows(
+            windows = rawWindows,
+            displayId = { it.displayId },
+            type = { it.type },
+            isActive = { it.isActive },
+        )
+        val windows = selection.eligible
         val all = windows.mapNotNull { it.root }
         fun pkg(root: AccessibilityNodeInfo?): String? =
             root?.packageName?.toString()?.takeIf { it.isNotBlank() }
-        val activeRoot = runCatching {
-            service.windows.firstOrNull { it.isActive }?.root
-        }.getOrNull()
+        val activeRoot = runCatching { selection.active?.root }.getOrNull()
+        val eligibleIds = windows.mapNotNull { runCatching { it.id }.getOrNull() }.toSet()
         val activeInWindow = runCatching { service.rootInActiveWindow }.getOrNull()
+            ?.takeIf { root ->
+                runCatching {
+                    MinisA11yDriverPolicy.activeRootWindowEligible(root.windowId, eligibleIds)
+                }.getOrDefault(false)
+            }
         // 包名候选顺序：active root -> rootInActiveWindow -> 其余窗口；
         // 交给 foregroundPackage 跳过 android/systemui/launcher 等系统窗口。
         val ordered = (listOf(activeRoot, activeInWindow) + windows.map { it.root })
@@ -199,12 +230,11 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
             .takeIf { !MinisA11yDriverPolicy.isSystemPackage(it) }
             ?: MinisA11yDriverPolicy.foregroundPackage(ordered)
         // 同包窗口 + 无包名的浮层子窗口（RPK 的底部悬浮购物车条常在这里）。
-        // 输入法窗口排除，避免把键盘节点混进页面快照。
+        // 输入法/副屏窗口已由 windowEligible 过滤，不会混进页面快照。
         val selected = windows
             .filter { window ->
                 val p = pkg(window.root)
-                p == foreground ||
-                    (p == null && window.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD)
+                p == foreground || p == null
             }
             .mapNotNull { it.root }
             .ifEmpty { all }
