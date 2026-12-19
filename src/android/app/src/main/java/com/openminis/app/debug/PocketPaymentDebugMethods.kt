@@ -4,6 +4,8 @@ import android.content.Context
 import com.openminis.app.BuildConfig
 import com.openminis.app.accessibility.A11yWebAccessibility
 import com.openminis.app.accessibility.A11yWebAccessibilityStore
+import com.openminis.app.a11yflow.PointerOverlaySwitch
+import com.openminis.app.a11yflow.PointerOverlaySwitchStore
 import com.openminis.app.accessibility.MinisAccessibilityService
 import com.openminis.app.pocketagent.PaymentPreferencePrompt
 import com.openminis.app.pocketagent.PaymentPreferenceStore
@@ -31,6 +33,7 @@ internal object PocketPaymentDebugMethods {
     private const val METHOD_PAYMENT_GET = "debug.pocket.payment.get"
     private const val METHOD_PAYMENT_PROMPT = "debug.pocket.payment.prompt"
     private const val METHOD_WEB_A11Y = "debug.pocket.webAccessibility"
+    private const val METHOD_POINTER_OVERLAY = "debug.a11y.pointerOverlay"
 
     val specs: List<DebugMethodRegistry.MethodSpec> = listOf(
         DebugMethodRegistry.MethodSpec(
@@ -65,6 +68,17 @@ internal object PocketPaymentDebugMethods {
             returns = "{enabled, path, service_connected}",
             example = JSONObject().put("enabled", false),
         ),
+        DebugMethodRegistry.MethodSpec(
+            name = METHOD_POINTER_OVERLAY,
+            description = "[JR-09] Read or write the `a11y.pointerOverlay` debug switch (default off). "
+                + "When on, MinisA11yDriver shows a touch-position dot + 300ms pulse at every tap; "
+                + "the overlay is TYPE_ACCESSIBILITY_OVERLAY / FLAG_NOT_TOUCHABLE and never intercepts input. DEV_TOOLS only.",
+            params = listOf(
+                DebugMethodRegistry.ParamSpec("enabled", "boolean", false, null, "Set the switch. Omit to only read."),
+            ),
+            returns = "{enabled, path}",
+            example = JSONObject().put("enabled", true),
+        ),
     )
 
     suspend fun dispatch(context: Context, method: String, params: JSONObject): Any {
@@ -75,6 +89,7 @@ internal object PocketPaymentDebugMethods {
             METHOD_PAYMENT_GET -> paymentGet(context, params)
             METHOD_PAYMENT_PROMPT -> paymentPrompt(context, params)
             METHOD_WEB_A11Y -> webAccessibility(context, params)
+            METHOD_POINTER_OVERLAY -> pointerOverlay(context, params)
             else -> throw RPCException(-32601, "Method not found: $method")
         }
     }
@@ -92,6 +107,19 @@ internal object PocketPaymentDebugMethods {
             .put("enabled", value.enabled)
             .put("path", A11yWebAccessibilityStore.file(context).absolutePath)
             .put("service_connected", MinisAccessibilityService.getInstance() != null)
+    }
+
+    private fun pointerOverlay(context: Context, params: JSONObject): JSONObject {
+        if (params.has("enabled")) {
+            val raw = params.opt("enabled")
+            if (raw !is Boolean) throw RPCException(-32602, "enabled must be a boolean")
+            PointerOverlaySwitchStore.save(context, PointerOverlaySwitch(enabled = raw))
+            if (!raw) com.openminis.app.a11yflow.AgentPointerOverlay.hide()
+        }
+        val value = PointerOverlaySwitchStore.load(context)
+        return JSONObject()
+            .put("enabled", value.enabled)
+            .put("path", PointerOverlaySwitchStore.file(context).absolutePath)
     }
 
     /** 测试用：应用一次读写并返回生效的增强 Web 无障碍开关。 */

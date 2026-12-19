@@ -337,5 +337,12 @@ class MinisA11yDriverTest {
                 type = AccessibilityWindowInfo.TYPE_INPUT_METHOD,
             ),
         )
+        // [JR-09] 宿主自己的点击叠加层不能混进快照（包名过滤之外的第二道闸）。
+        assertFalse(
+            MinisA11yDriverPolicy.windowEligible(
+                displayId = Display.DEFAULT_DISPLAY,
+                type = AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY,
+            ),
+        )
     }
 }

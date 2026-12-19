@@ -38,9 +38,11 @@ internal object MinisA11yDriverPolicy {
     /** 设备可用：未锁屏且屏幕处于交互状态；否则不读取也不操作任何窗口。 */
     fun deviceUsable(keyguardLocked: Boolean, interactive: Boolean): Boolean = !keyguardLocked && interactive
 
-    /** 只有默认显示上的非输入法窗口才作为前台内容来源。 */
+    /** 只有默认显示上的非输入法、非无障碍叠加层窗口才作为前台内容来源。 */
     fun windowEligible(displayId: Int, type: Int): Boolean =
-        displayId == Display.DEFAULT_DISPLAY && type != AccessibilityWindowInfo.TYPE_INPUT_METHOD
+        displayId == Display.DEFAULT_DISPLAY &&
+            type != AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
+            type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
 
     /** 窗口筛选结果：eligible 之外（输入法/副屏）的窗口即使 active 也不参与前台判断。 */
     data class EligibleWindows<T>(val eligible: List<T>, val active: T?)
@@ -434,6 +436,7 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
     override fun tapPoint(x: Int, y: Int): A11yOutcome {
         val service = MinisAccessibilityService.getInstance()
             ?: return failure(A11yFailureReason.UNAVAILABLE)
+        postPointerTap(x.toFloat(), y.toFloat())
         val ok = service.dispatchSimpleGesture(
             Path().apply {
                 moveTo(x.toFloat(), y.toFloat())
@@ -542,15 +545,24 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
             return failure(A11yFailureReason.DRIVER_ERROR)
         }
         if (bounds.isEmpty) return failure(A11yFailureReason.NOT_CLICKABLE)
+        val cx = bounds.centerX().toFloat()
+        val cy = bounds.centerY().toFloat()
+        postPointerTap(cx, cy)
         val ok = service.dispatchSimpleGesture(
             Path().apply {
-                moveTo(bounds.centerX().toFloat(), bounds.centerY().toFloat())
-                lineTo(bounds.centerX() + 0.1f, bounds.centerY() + 0.1f)
+                moveTo(cx, cy)
+                lineTo(cx + 0.1f, cy + 0.1f)
             },
             startTime = 0L,
             durationMs = 50L,
         )
         return if (ok) A11yOutcome(A11yStatus.OK) else failure(A11yFailureReason.DRIVER_ERROR)
+    }
+
+    /** JR-09：只在调试开关打开时显示点击位置，开关读取失败按关闭处理。 */
+    private fun postPointerTap(x: Float, y: Float) {
+        val enabled = runCatching { PointerOverlaySwitchStore.load(context).enabled }.getOrDefault(false)
+        OverlaySpec.postTapWhenEnabled(enabled, x, y) { px, py -> AgentPointerOverlay.postTap(px, py) }
     }
 
     private fun launch(intent: A11yIntent): A11yOutcome {

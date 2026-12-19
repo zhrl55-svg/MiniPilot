@@ -286,6 +286,8 @@ class MinisAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        // [JR-09] 调试用点击叠加层随服务一起消失，避免窗口泄漏。
+        com.openminis.app.a11yflow.AgentPointerOverlay.hide()
         if (_instance === this) _instance = null
         imeBinding = null
         eventRing.clear()

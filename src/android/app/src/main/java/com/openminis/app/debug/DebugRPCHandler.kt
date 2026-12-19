@@ -325,6 +325,7 @@ class DebugRPCHandler(private val context: Context) {
             "debug.pocket.payment.get",
             "debug.pocket.payment.prompt",
             "debug.pocket.webAccessibility" -> PocketPaymentDebugMethods.dispatch(context, method, params)
+            "debug.a11y.pointerOverlay" -> PocketPaymentDebugMethods.dispatch(context, method, params)
 
             "debug.modelUse.exec" -> {
                 if (!BuildConfig.DEV_TOOLS) {
@@ -1376,7 +1377,12 @@ class DebugRPCHandler(private val context: Context) {
             cwd = "/",
             sessionId = null,
         )
-        val result = handler.handle(request)
+        val result = try {
+            handler.handle(request)
+        } finally {
+            // [JR-09] 流程结束（成功/失败）后收掉点击位置叠加层，避免残留在屏幕上。
+            com.openminis.app.a11yflow.AgentPointerOverlay.hide()
+        }
         return JSONObject().apply {
             put("exitCode", result.exitCode)
             put("output", result.output)

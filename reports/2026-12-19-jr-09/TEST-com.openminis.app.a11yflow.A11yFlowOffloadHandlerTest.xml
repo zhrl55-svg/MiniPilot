@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" tests="32" skipped="0" failures="0" errors="0" timestamp="2026-12-19T04:53:36" hostname="ASUS" time="136.557">
+  <properties/>
+  <testcase name="device lock is non-reentrant and reusable after release" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.012"/>
+  <testcase name="mid flow touch interruption stops with E_FLOW_USER_INTERRUPTED and no further actions" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="1.629"/>
+  <testcase name="primitive add returns page model and cart delta" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="1.045"/>
+  <testcase name="governance denial writes no evidence and does not touch the driver" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.004"/>
+  <testcase name="add to cart reports selected product and cart delta" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="7.549"/>
+  <testcase name="cli write ledger names the real approval basis" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="7.551"/>
+  <testcase name="input not verified is terminal and never returns a resumable handoff" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.003"/>
+  <testcase name="primitive checkout reports confirm page and never submits" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.004"/>
+  <testcase name="allow-degraded-readonly reaches governance instead of being swallowed by the parser" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="30.03"/>
+  <testcase name="non meituan contract id is loaded instead of being pinned out" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="3.022"/>
+  <testcase name="handler with a no-op lock can run while the global lock is held" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="3.014"/>
+  <testcase name="audit failure closes the run" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="3.036"/>
+  <testcase name="contract hash and capability mismatch are rejected before driver" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.002"/>
+  <testcase name="contract source bytes match the pinned sha256" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.001"/>
+  <testcase name="missing address is rejected before driver" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.002"/>
+  <testcase name="resume finishes the remaining steps with the original result shape" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="7.347"/>
+  <testcase name="capability authorization denial happens before driver" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.002"/>
+  <testcase name="caller supplied user request basis survives into the ledger" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="7.544"/>
+  <testcase name="primitive observe is allowed while the write switch is closed" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.003"/>
+  <testcase name="unknown primitive op is rejected" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.002"/>
+  <testcase name="max_amount above the contract ceiling is clamped instead of rejected" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="10.555"/>
+  <testcase name="handler fails fast with E_DEVICE_BUSY when the device lock is held elsewhere" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="3.026"/>
+  <testcase name="permission denial happens before contract load and driver" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.008"/>
+  <testcase name="checkout effective cap takes the smallest of task contract and channel" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="10.566"/>
+  <testcase name="success emits steps offers evidence and redacted audit" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="3.032"/>
+  <testcase name="signed deliverable unregistered contract is rejected by the execution surface" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.114"/>
+  <testcase name="session guard user interruption fails flow with E_FLOW_USER_INTERRUPTED and zero actions" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.001"/>
+  <testcase name="write switch off rejects both write capabilities before governance and driver" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.001"/>
+  <testcase name="advisory step failure returns a handoff with the live page facts" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="7.339"/>
+  <testcase name="session guard evaluation covers touch cancel ttl and normal" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.0"/>
+  <testcase name="primitive add is denied by the write switch before any page action" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="0.001"/>
+  <testcase name="whitelisting only add_to_cart admits it through governance and keeps checkout disabled" classname="com.openminis.app.a11yflow.A11yFlowOffloadHandlerTest" time="30.109"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
