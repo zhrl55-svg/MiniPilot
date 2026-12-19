@@ -102,6 +102,45 @@ class BackgroundApprovalOverlayTest {
         assertNull(sink.current)
     }
 
+    @Test
+    fun `interrupt prompt shows regardless foreground and takes priority over local card`() {
+        var stop = false
+        var cont = false
+        BackgroundApprovalOverlay.onForegroundChanged(true)
+        BackgroundApprovalOverlay.onInterruptPrompt(
+            id = "int-1",
+            title = "检测到触摸",
+            body = "是否停止当前任务？",
+            onStop = { stop = true },
+            onContinue = { cont = true },
+        )
+        val card = sink.current!!
+        assertTrue(card.id.contains("interrupt:int-1"))
+        assertEquals("停止任务", card.actions[0].label)
+        assertEquals("继续任务", card.actions[1].label)
+        assertTrue(card.actions[0].destructive)
+        assertTrue(card.actions[1].primary)
+        card.actions[0].onClick()
+        assertTrue(stop)
+        card.actions[1].onClick()
+        assertTrue(cont)
+
+        BackgroundApprovalOverlay.onForegroundChanged(false)
+        BackgroundApprovalOverlay.onLocalApproval(
+            id = "local-1",
+            title = "发送消息",
+            summary = "发给张三",
+            options = listOf("取消" to null, "确认" to "yes"),
+            onOption = { },
+            appForeground = false,
+        )
+        assertTrue(sink.current!!.id.contains("interrupt:int-1"))
+        BackgroundApprovalOverlay.onInterruptPromptCleared("int-1")
+        assertTrue(sink.current!!.id.contains("local:local-1"))
+        BackgroundApprovalOverlay.onInterruptPromptCleared("wrong-id")
+        assertTrue(sink.current!!.id.contains("local:local-1"))
+    }
+
     private fun assertNotNullCard(id: String) {
         val card = sink.current
         assertNotNull("expected overlay card for $id", card)

@@ -57,6 +57,7 @@ object BackgroundApprovalOverlay {
     private val asks = LinkedHashMap<String, PendingAsk>()
     private var local: LocalCard? = null
     private var config: ConfigCard? = null
+    private var interrupt: Card? = null
 
     private data class LocalCard(
         val id: String,
@@ -157,12 +158,46 @@ object BackgroundApprovalOverlay {
         publish()
     }
 
+    /**
+     * [JR-05] 触摸打断确认卡片：用户触摸正在执行的无障碍流程时阻塞流程并询问
+     * 是否停止。它优先于 ask/本地审批/配置卡片，且不受应用前后台限制——
+     * 此时前台通常是被操作的目标应用。
+     */
+    fun onInterruptPrompt(
+        id: String,
+        title: String,
+        body: String,
+        onStop: () -> Unit,
+        onContinue: () -> Unit,
+    ) {
+        synchronized(lock) {
+            interrupt = Card(
+                id = "interrupt:$id",
+                title = title,
+                body = body,
+                actions = listOf(
+                    Action("停止任务", onStop, destructive = true),
+                    Action("继续任务", onContinue, primary = true),
+                ),
+            )
+        }
+        publish()
+    }
+
+    fun onInterruptPromptCleared(id: String) {
+        synchronized(lock) {
+            if (interrupt?.id == "interrupt:$id") interrupt = null
+        }
+        publish()
+    }
+
     fun resetForTest() {
         synchronized(lock) {
             appForeground = true
             asks.clear()
             local = null
             config = null
+            interrupt = null
         }
         sink?.hide()
     }
@@ -171,7 +206,7 @@ object BackgroundApprovalOverlay {
 
     private fun publish() {
         val target = synchronized(lock) {
-            if (appForeground) {
+            interrupt ?: if (appForeground) {
                 null
             } else {
                 firstAskCard()

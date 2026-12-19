@@ -181,26 +181,25 @@ class A11yFlowOffloadHandler(
             return handleLocked(request)
         } finally {
             deviceLock.release(token)
+            A11yInterruptPrompt.hideIfShowing()
             AgentPointerOverlay.hide()
         }
     }
 
     /**
-     * [JR-05] 默认会话守卫：用户触摸、显式取消、会话 TTL 任一命中即终止流程。
+     * [JR-05] 默认会话守卫：触摸代数变化时弹窗询问是否停止，选择继续则
+     * 吸收触摸后继续；显式取消与 TTL 超时仍直接终止。
      * startTouchEpoch 与 deadline 在持锁后采样，避免排队等待期间被误判。
      */
     private fun defaultSessionGuard(): () -> A11yFailureReason? {
-        val startTouchEpoch = MinisAccessibilityService.getInstance()?.touchEpoch() ?: 0L
-        val deadline = clock() + FLOW_TTL_MS
-        return {
-            evaluateSessionGuard(
-                startTouchEpoch,
-                MinisAccessibilityService.getInstance()?.touchEpoch() ?: 0L,
-                DeviceExecutionLock.isCancelRequested(),
-                clock(),
-                deadline,
-            )
-        }
+        val guard = A11ySessionGuard(
+            touchEpoch = { MinisAccessibilityService.getInstance()?.touchEpoch() ?: 0L },
+            cancelRequested = { DeviceExecutionLock.isCancelRequested() },
+            clock = clock,
+            deadlineMs = clock() + FLOW_TTL_MS,
+            askUser = { timeoutMs -> A11yInterruptPrompt.ask(timeoutMs) },
+        )
+        return { guard.evaluate() }
     }
 
     /**
