@@ -1090,6 +1090,7 @@ class A11yFlowOffloadHandler(
             authorize = { primitiveOp, intent, bound ->
                 authorizer.authorizePrimitive(primitiveOp, spec, intent, bound)
             },
+            sessionGuard = activeSessionGuard,
         )
         val primitive = runner.run(PACKAGE_NAME, op, params)
         val output: String
@@ -1704,7 +1705,7 @@ class A11yFlowOffloadHandler(
         const val CONTRACT_SHA256 = "cc7ef39a2caeccc5b3f5fb0e91e2354920022fa733c13aa6ad03c738a8609668"
         const val LEDGER_RELATIVE_PATH = "pocket-agent/audit/ledger.jsonl"
         private const val GRANT_TTL_MS = 5 * 60 * 1000L
-        /** [JR-05] 会话硬超时：超时后每一步 guard 返回 TIMEOUT，不再下发动作。 */
+        /** [JR-05] 会话硬超时：超时后每一步 guard 返回 SESSION_TIMEOUT，不再下发动作。 */
         const val FLOW_TTL_MS = 180_000L
 
         /** [JR-05] 纯判定：触摸变化 > 显式取消 > TTL 超时；都未命中返回 null。 */
@@ -1718,7 +1719,7 @@ class A11yFlowOffloadHandler(
         ): A11yFailureReason? = when {
             touchEpoch != startTouchEpoch -> A11yFailureReason.USER_INTERRUPTED
             cancelRequested -> A11yFailureReason.USER_INTERRUPTED
-            nowMs >= deadlineMs -> A11yFailureReason.TIMEOUT
+            nowMs >= deadlineMs -> A11yFailureReason.SESSION_TIMEOUT
             else -> null
         }
         /** 交接票据只在一次真实接手窗口内有效，避免跨会话重放。 */
@@ -1747,6 +1748,7 @@ class A11yFlowOffloadHandler(
             "E_FLOW_PARAM_INVALID",
             "E_FLOW_INPUT_NOT_VERIFIED",
             "E_FLOW_USER_INTERRUPTED",
+            "E_FLOW_SESSION_TIMEOUT",
         )
 
         /**

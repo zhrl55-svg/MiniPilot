@@ -341,7 +341,7 @@ class A11yFlowOffloadHandlerTest {
             startTouchEpoch = 5L, touchEpoch = 5L,
             cancelRequested = false, nowMs = 2_000L, deadlineMs = 2_000L,
         )
-        assertEquals(pocketagent.engines.a11y.A11yFailureReason.TIMEOUT, ttl)
+        assertEquals(pocketagent.engines.a11y.A11yFailureReason.SESSION_TIMEOUT, ttl)
 
         val normal = A11yFlowOffloadHandler.evaluateSessionGuard(
             startTouchEpoch = 5L, touchEpoch = 5L,
@@ -406,6 +406,92 @@ class A11yFlowOffloadHandlerTest {
         val error = JSONObject(result.output).getJSONObject("error")
         assertEquals("E_FLOW_USER_INTERRUPTED", error.getString("code"))
         assertTrue("必须在 SelectProduct 滚动时触发打断", actsAtInterrupt > 0)
+        assertEquals("打断后不得再下发动作", actsAtInterrupt, driver.acts)
+    }
+
+    @Test
+    fun `mid flow ttl expiry stops with E_FLOW_SESSION_TIMEOUT and never returns a resumable handoff`() {
+        // 与触摸打断同路径：在 SelectProduct 的 SCROLL 动作中让会话 TTL 到期。
+        // E_FLOW_SESSION_TIMEOUT 必须与 E_FLOW_USER_INTERRUPTED 一样是终止失败码，
+        // advisory 流程不得据此返回带 --resume 的交接（否则续跑会重新获得 TTL）。
+        var expired = false
+        var actsAtExpiry = -1
+        val delegate = FlowDriver()
+        val driver = object : A11yDriver by delegate {
+            val acts: Int get() = delegate.acts
+            override fun snapshot(): A11ySnapshot {
+                val original = delegate.snapshot()
+                if (original.nodes.none { it.text == "可口可乐 500ml" }) return original
+                return original.copy(nodes = original.nodes.map { n ->
+                    when (n.text) {
+                        "可口可乐 500ml" -> n.copy(bounds = "231,2700,523,2753")
+                        "¥3.64" -> n.copy(bounds = "231,2770,355,2813")
+                        else -> n
+                    }
+                })
+            }
+            override fun act(intent: pocketagent.engines.a11y.A11yIntent, node: A11yNode?): A11yOutcome {
+                if (intent.action == pocketagent.engines.a11y.A11yAction.SCROLL && !expired) {
+                    expired = true
+                    actsAtExpiry = delegate.acts + 1
+                }
+                return delegate.act(intent, node)
+            }
+        }
+        val h = handler(
+            driver = driver,
+            sessionGuard = {
+                if (expired) pocketagent.engines.a11y.A11yFailureReason.SESSION_TIMEOUT else null
+            },
+        )
+        val result = run(h, *orderArgs("add_to_cart"))
+        assertEquals(result.output, 4, result.exitCode)
+        val body = JSONObject(result.output)
+        assertFalse("TTL 到期不得返回可续跑交接: $body", body.getBoolean("ok"))
+        val error = body.getJSONObject("error")
+        assertEquals("E_FLOW_SESSION_TIMEOUT", error.getString("code"))
+        assertFalse("不得产生可续跑票据", result.output.contains("resume"))
+        assertFalse("不得走交接输出", result.output.contains("handoff"))
+        assertTrue("必须在 SelectProduct 滚动时触发 TTL", actsAtExpiry > 0)
+        assertEquals("TTL 到期后不得再下发动作", actsAtExpiry, driver.acts)
+    }
+
+    @Test
+    fun `primitive mid run touch interruption stops with no further actions`() {
+        var interrupted = false
+        var actsAtInterrupt = -1
+        val delegate = FlowDriver(start = "results")
+        val driver = object : A11yDriver by delegate {
+            val acts: Int get() = delegate.acts
+            override fun act(intent: A11yIntent, node: A11yNode?): A11yOutcome {
+                if (intent.action == A11yAction.TAP && intent.target?.text == "可口可乐 500ml" &&
+                    !interrupted
+                ) {
+                    interrupted = true
+                    actsAtInterrupt = delegate.acts + 1
+                }
+                return delegate.act(intent, node)
+            }
+        }
+        val h = handler(
+            driver = driver,
+            sessionGuard = {
+                if (interrupted) pocketagent.engines.a11y.A11yFailureReason.USER_INTERRUPTED else null
+            },
+            writeSwitch = WriteSwitch(enabled = true, allow = setOf("primitive:add")),
+        )
+        val result = run(
+            h,
+            *primitiveArgs(
+                "add",
+                "--param", "product_ref=零食有鸣批发超市|可口可乐 500ml|364",
+                "--param", "quantity=1",
+            ),
+        )
+        assertEquals(result.output, 4, result.exitCode)
+        val error = JSONObject(result.output).getJSONObject("error")
+        assertEquals("E_FLOW_USER_INTERRUPTED", error.getString("code"))
+        assertTrue("必须在 primitive 动作时触发打断", actsAtInterrupt > 0)
         assertEquals("打断后不得再下发动作", actsAtInterrupt, driver.acts)
     }
 
