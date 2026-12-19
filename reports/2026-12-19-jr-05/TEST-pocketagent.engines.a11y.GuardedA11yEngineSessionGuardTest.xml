@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="pocketagent.engines.a11y.GuardedA11yEngineSessionGuardTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-19T03:11:39" hostname="ASUS" time="0.002">
+<testsuite name="pocketagent.engines.a11y.GuardedA11yEngineSessionGuardTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-19T03:33:32" hostname="ASUS" time="0.003">
   <properties/>
   <testcase name="deadline_returns_timeout_reason" classname="pocketagent.engines.a11y.GuardedA11yEngineSessionGuardTest" time="0.002"/>
-  <testcase name="interrupted_session_never_observes_or_dispatches" classname="pocketagent.engines.a11y.GuardedA11yEngineSessionGuardTest" time="0.0"/>
+  <testcase name="interrupted_session_never_observes_or_dispatches" classname="pocketagent.engines.a11y.GuardedA11yEngineSessionGuardTest" time="0.001"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>

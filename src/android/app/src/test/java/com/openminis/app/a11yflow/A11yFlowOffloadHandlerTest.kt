@@ -365,6 +365,31 @@ class A11yFlowOffloadHandlerTest {
     }
 
     @Test
+    fun `mid flow touch interruption stops with E_FLOW_USER_INTERRUPTED and no further actions`() {
+        // 模拟流程已开始执行若干动作后用户碰屏：守卫从此刻起返回 USER_INTERRUPTED。
+        var interrupted = false
+        val driver = object : A11yDriver by FakeDriver(home) {
+            var acts = 0
+            override fun act(intent: pocketagent.engines.a11y.A11yIntent, node: A11yNode?): A11yOutcome {
+                acts++
+                if (acts == 2) interrupted = true
+                return A11yOutcome(A11yStatus.OK)
+            }
+        }
+        val h = handler(
+            driver = driver,
+            sessionGuard = {
+                if (interrupted) pocketagent.engines.a11y.A11yFailureReason.USER_INTERRUPTED else null
+            },
+        )
+        val result = run(h, *runArgs)
+        assertEquals(result.output, 4, result.exitCode)
+        val error = JSONObject(result.output).getJSONObject("error")
+        assertEquals("E_FLOW_USER_INTERRUPTED", error.getString("code"))
+        assertEquals("打断后不得再下发动作", 2, driver.acts)
+    }
+
+    @Test
     fun `permission denial happens before contract load and driver`() {
         var loads = 0
         val handler = A11yFlowOffloadHandler(
