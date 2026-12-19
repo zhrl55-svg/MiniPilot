@@ -8,7 +8,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * JR-10: Android 14+ 使用 mediaProjection 前台服务承载用户授权的采集会话。
@@ -23,6 +26,8 @@ class MediaProjectionForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val token = intent?.getLongExtra(EXTRA_TOKEN, -1L) ?: -1L
+        var ok = false
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -34,20 +39,20 @@ class MediaProjectionForegroundService : Service() {
                 @Suppress("DEPRECATION")
                 startForeground(NOTIFICATION_ID, notification())
             }
-            foregroundReady = true
-            startedSignal.countDown()
+            ok = true
         } catch (t: Throwable) {
-            foregroundReady = false
-            startedSignal.countDown()
             stopSelf()
         }
+        if (token >= 0L) settle(token, ok)
         // 无 token 时不重建：进程重启后不能再次进入 mediaProjection 前台。
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        foregroundReady = false
-        startedSignal.countDown()
+        val token = activeToken.get()
+        if (token >= 0L && activeToken.compareAndSet(token, -1L)) {
+            settle(token, false)
+        }
         super.onDestroy()
     }
 
@@ -79,32 +84,48 @@ class MediaProjectionForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "media_projection_fallback"
         private const val NOTIFICATION_ID = 9104
-        private var startedSignal = java.util.concurrent.CountDownLatch(1)
-        @Volatile private var foregroundReady = false
+        private const val EXTRA_TOKEN = "settled_token"
+        private val activeToken = AtomicLong(-1L)
+        private val callbacks = java.util.concurrent.ConcurrentHashMap<Long, (Boolean) -> Unit>()
+        private val settledTokens = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+        private val nextToken = AtomicLong(0L)
+        private val main = Handler(Looper.getMainLooper())
 
-        /** 同步启动并确认已进入前台；失败返回 false，绝不调用 getMediaProjection。 */
-        fun start(context: Context): Boolean {
+        /**
+         * 非阻塞启动：由服务 onStartCommand 完成 startForeground 后回调 onSettled。
+         * token 单调递增，只有当前轮次的结果能 resolve；旧 onDestroy/旧回调被忽略。
+         */
+        fun start(context: Context, onSettled: (Boolean) -> Unit) {
             val app = context.applicationContext
-            startedSignal = java.util.concurrent.CountDownLatch(1)
-            foregroundReady = false
+            val token = nextToken.incrementAndGet()
+            activeToken.set(token)
+            callbacks[token] = onSettled
+            settledTokens.remove(token)
             val intent = Intent(app, MediaProjectionForegroundService::class.java)
+                .putExtra(EXTRA_TOKEN, token)
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     app.startForegroundService(intent)
                 } else {
                     app.startService(intent)
                 }
-                if (!startedSignal.await(5, java.util.concurrent.TimeUnit.SECONDS)) return false
-                return foregroundReady
             } catch (t: Throwable) {
-                return false
+                settle(token, false)
             }
         }
 
-        fun confirmRunning(): Boolean = foregroundReady
+        private fun settle(token: Long, ok: Boolean) {
+            if (activeToken.get() != token || !settledTokens.add(token)) return
+            val cb = callbacks.remove(token) ?: return
+            main.post { cb(ok) }
+        }
 
         fun stop(context: Context) {
-            foregroundReady = false
+            val token = activeToken.getAndSet(-1L)
+            if (token >= 0L) {
+                callbacks.remove(token)
+                settledTokens.add(token)
+            }
             context.applicationContext.stopService(
                 Intent(context.applicationContext, MediaProjectionForegroundService::class.java),
             )

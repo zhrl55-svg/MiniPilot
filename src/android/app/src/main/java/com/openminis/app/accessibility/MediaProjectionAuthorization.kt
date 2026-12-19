@@ -68,31 +68,26 @@ object MediaProjectionAuthorization {
             setEnabled(app, false)
             return
         }
-        // Android 14 要求 FGS 在进入前台后才允许 getMediaProjection/createVirtualDisplay。
+        // Android 14 要求 FGS 进入前台后才能 getMediaProjection；用回调等待，不阻塞主线程。
         MediaProjectionForegroundService.stop(app)
-        if (!MediaProjectionForegroundService.start(app)) {
-            setEnabled(app, false)
-            return
-        }
         capture?.stop()
         capture = null
         val w = screenSize?.first ?: app.resources.displayMetrics.widthPixels
         val h = screenSize?.second ?: app.resources.displayMetrics.heightPixels
         val spec = captureSpec(w, h)
-        val created = MediaProjectionCapture(app, data)
-        if (!created.start(spec)) {
-            created.stop()
-            MediaProjectionForegroundService.stop(app)
-            setEnabled(app, false)
-            return
-        }
-        capture = created
-        // 若系统延迟回调使 start() 先于 onStartCommand 完成，二次确认已在前台。
-        if (!MediaProjectionForegroundService.confirmRunning()) {
-            created.stop()
-            capture = null
-            MediaProjectionForegroundService.stop(app)
-            setEnabled(app, false)
+        MediaProjectionForegroundService.start(app) { foregroundReady ->
+            if (!foregroundReady || !isEnabled(app)) {
+                setEnabled(app, false)
+                return@start
+            }
+            val created = MediaProjectionCapture(app, data)
+            if (!created.start(spec)) {
+                created.stop()
+                MediaProjectionForegroundService.stop(app)
+                setEnabled(app, false)
+                return@start
+            }
+            capture = created
         }
     }
 
