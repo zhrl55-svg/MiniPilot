@@ -27,6 +27,7 @@ import pocketagent.engines.a11y.A11ySnapshot
 import pocketagent.engines.a11y.A11yStatus
 import pocketagent.engines.a11y.A11yTarget
 import com.openminis.app.accessibility.MinisAccessibilityService
+import com.openminis.app.logging.AppLogger
 
 /** 纯决策函数，便于 JVM 单测；Android 调用只在 driver 内。 */
 internal object MinisA11yDriverPolicy {
@@ -188,6 +189,28 @@ internal object MinisA11yDriverPolicy {
     /** 写后回读：读不到（不可刷新/不暴露文本）时放行，只在明确不一致时判失败。 */
     fun writeVerification(expected: String, observed: String?): Boolean =
         observed == null || observed == expected
+
+    /**
+     * 写后回读等待：快应用/WebView 的 ACTION_SET_TEXT 落地后节点文本可能异步刷新，
+     * 立刻回读会读到旧空串。轮询到截止时间，读到匹配或不可观测即通过；
+     * 超时仍明确不一致才失败关闭。
+     */
+    fun writeVerificationWithPoll(
+        expected: String,
+        timeoutMs: Long,
+        pollMs: Long,
+        clock: () -> Long,
+        sleep: (Long) -> Unit,
+        read: () -> String?,
+    ): Boolean {
+        if (writeVerification(expected, read())) return true
+        val deadline = clock() + timeoutMs
+        while (clock() < deadline) {
+            sleep(pollMs)
+            if (writeVerification(expected, read())) return true
+        }
+        return false
+    }
 
     /**
      * IME 回退：仅当节点树找不到输入框、API 33+、编辑器包名与前台一致且不是敏感类型。
@@ -390,13 +413,37 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         // 写入失败不重试：再写一次只会把不确定的编辑变成重复提交。
         if (!ok) return failure(A11yFailureReason.DRIVER_ERROR)
         // 写后回读：节点不可刷新或不暴露文本时 observed 为 null，按不可观测放行；
-        // 回读到别的文本（含提示文本）才失败，且此时不再重写一次。
-        val observed: String? = runCatching {
-            if (!node.refresh()) null
-            else if (node.isShowingHintText) ""
-            else node.text?.toString()
-        }.getOrNull()
-        return if (MinisA11yDriverPolicy.writeVerification(text, observed)) {
+        // 快应用/WebView 的文本可能异步刷新，短暂轮询后再判明确不一致。
+        fun observeText(): String? {
+            val refreshed = runCatching { node.refresh() }.getOrNull()
+            val hint = runCatching { node.isShowingHintText }.getOrDefault(false)
+            return runCatching {
+                if (refreshed != true) null
+                else if (hint) ""
+                else node.text?.toString()
+            }.getOrNull()
+        }
+        val verifyStartedAt = System.currentTimeMillis()
+        val verified = MinisA11yDriverPolicy.writeVerificationWithPoll(
+            expected = text,
+            timeoutMs = WRITE_VERIFY_TIMEOUT_MS,
+            pollMs = WRITE_VERIFY_POLL_MS,
+            clock = { System.currentTimeMillis() },
+            sleep = { ms -> try { Thread.sleep(ms) } catch (_: InterruptedException) { } },
+            read = ::observeText,
+        )
+        if (!verified) {
+            val observed = observeText()
+            AppLogger.info(
+                "A11yInput",
+                "write verification failed expectedLen=${text.length} " +
+                    "observedLen=${observed?.length} observed=${observed ?: "<null>"} " +
+                    "waitedMs=${System.currentTimeMillis() - verifyStartedAt} " +
+                    "className=${node.className} resourceId=${node.viewIdResourceName} " +
+                    "bounds=${Rect().also { node.getBoundsInScreen(it) }.toShortString()}",
+            )
+        }
+        return if (verified) {
             A11yOutcome(A11yStatus.OK)
         } else {
             failure(A11yFailureReason.INPUT_NOT_VERIFIED)
@@ -740,6 +787,8 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         const val MAX_ANCESTOR_DEPTH = 5
         const val FOREGROUND_WAIT_MS = 1_500L
         const val FOREGROUND_POLL_MS = 100L
+        const val WRITE_VERIFY_TIMEOUT_MS = 800L
+        const val WRITE_VERIFY_POLL_MS = 50L
         private const val ANCESTOR_AREA_RATIO = 12L
     }
 }

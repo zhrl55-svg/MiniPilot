@@ -284,6 +284,58 @@ class MinisA11yDriverTest {
     }
 
     @Test
+    fun write_verification_poll_waits_for_delayed_text() {
+        // 快应用/WebView 写入后节点文本异步刷新：首读空串，等待后出现期望文本。
+        var now = 0L
+        val readings = ArrayDeque(listOf("", "", "雪碧"))
+        var sleepMs = 0L
+        assertTrue(
+            MinisA11yDriverPolicy.writeVerificationWithPoll(
+                expected = "雪碧",
+                timeoutMs = 200L,
+                pollMs = 50L,
+                clock = { now },
+                sleep = { ms -> sleepMs += ms; now += ms },
+                read = { readings.removeFirst() },
+            ),
+        )
+        assertEquals(100L, sleepMs)
+    }
+
+    @Test
+    fun write_verification_poll_fails_after_timeout_when_text_never_matches() {
+        var now = 0L
+        var reads = 0
+        assertFalse(
+            MinisA11yDriverPolicy.writeVerificationWithPoll(
+                expected = "雪碧",
+                timeoutMs = 200L,
+                pollMs = 50L,
+                clock = { now },
+                sleep = { ms -> now += ms },
+                read = { reads++; "" },
+            ),
+        )
+        assertTrue(reads >= 4)
+    }
+
+    @Test
+    fun write_verification_poll_accepts_unobservable_without_waiting() {
+        var slept = false
+        assertTrue(
+            MinisA11yDriverPolicy.writeVerificationWithPoll(
+                expected = "雪碧",
+                timeoutMs = 200L,
+                pollMs = 50L,
+                clock = { 0L },
+                sleep = { slept = true },
+                read = { null },
+            ),
+        )
+        assertFalse(slept)
+    }
+
+    @Test
     fun device_locked_or_screen_off_is_not_usable() {
         assertTrue(MinisA11yDriverPolicy.deviceUsable(keyguardLocked = false, interactive = true))
         assertFalse(MinisA11yDriverPolicy.deviceUsable(keyguardLocked = true, interactive = true))
