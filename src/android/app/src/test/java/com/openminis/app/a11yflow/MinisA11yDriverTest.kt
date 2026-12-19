@@ -207,6 +207,61 @@ class MinisA11yDriverTest {
     }
 
     @Test
+    fun ime_fallback_only_without_node_on_api33_and_safe_editor() {
+        // 有节点可定位时绝不走 IME 回退，保持 JR-04 的敏感拦截与写后回读路径。
+        assertFalse(
+            MinisA11yDriverPolicy.imeFallbackAllowed(
+                nodeFound = true,
+                apiLevel = 33,
+                packageMatches = true,
+                inputType = 0x01,
+            ),
+        )
+        // 旧系统（API 32 及以下）没有 accessibility InputMethod，行为必须不变。
+        assertFalse(
+            MinisA11yDriverPolicy.imeFallbackAllowed(
+                nodeFound = false,
+                apiLevel = 32,
+                packageMatches = true,
+                inputType = 0x01,
+            ),
+        )
+        // 绑定的编辑器与前台包名不一致时拒绝，避免写到另一个应用。
+        assertFalse(
+            MinisA11yDriverPolicy.imeFallbackAllowed(
+                nodeFound = false,
+                apiLevel = 33,
+                packageMatches = false,
+                inputType = 0x01,
+            ),
+        )
+        // 敏感输入类型（密码/验证码）一律拒绝，不能绕过节点路径的 SENSITIVE_BLOCKED。
+        for (sensitive in listOf(0x81, 0x91, 0xe1, 0x12)) {
+            assertFalse(
+                MinisA11yDriverPolicy.imeFallbackAllowed(
+                    nodeFound = false,
+                    apiLevel = 33,
+                    packageMatches = true,
+                    inputType = sensitive,
+                ),
+            )
+        }
+        // API 33 及以上的普通文本字段允许回退，34 同样放行。
+        for (api in listOf(33, 34)) {
+            for (textType in listOf(0x01, 0x03, 0x21, 0x11, 0x10)) {
+                assertTrue(
+                    MinisA11yDriverPolicy.imeFallbackAllowed(
+                        nodeFound = false,
+                        apiLevel = api,
+                        packageMatches = true,
+                        inputType = textType,
+                    ),
+                )
+            }
+        }
+    }
+
+    @Test
     fun write_verification_accepts_unobservable_and_matching_text() {
         // 读不到回读值（节点不可刷新/不暴露文本）时放行，只在明确不一致时失败。
         assertTrue(MinisA11yDriverPolicy.writeVerification("a", null))
