@@ -195,7 +195,8 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         if (!intent.basedOnRevision.isNullOrBlank()) {
             // 只对带观察令牌的意图做二次快照扫描，避免所有动作多走一次全树遍历。
             val current = runCatching { A11yRevision.stamp(snapshot()) }.getOrNull()
-            if (current != null && MinisA11yDriverPolicy.isStale(intent.basedOnRevision, current.revision)) {
+                ?: return failure(A11yFailureReason.DRIVER_ERROR)
+            if (MinisA11yDriverPolicy.isStale(intent.basedOnRevision, current.revision)) {
                 return A11yOutcome(A11yStatus.FAILED, A11yFailureReason.STALE_CONTEXT)
             }
         }
@@ -290,6 +291,20 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
             durationMs = 50L,
         )
         return if (ok) A11yOutcome(A11yStatus.OK) else failure(A11yFailureReason.DRIVER_ERROR)
+    }
+
+    /** 坐标点击前重新观察画面；令牌过期或快照不可读都拒绝下发。 */
+    override fun tapPoint(x: Int, y: Int, basedOnRevision: String?): A11yOutcome {
+        MinisAccessibilityService.getInstance()
+            ?: return failure(A11yFailureReason.UNAVAILABLE)
+        if (!basedOnRevision.isNullOrBlank()) {
+            val current = runCatching { A11yRevision.stamp(snapshot()) }.getOrNull()
+                ?: return failure(A11yFailureReason.DRIVER_ERROR)
+            if (MinisA11yDriverPolicy.isStale(basedOnRevision, current.revision)) {
+                return failure(A11yFailureReason.STALE_CONTEXT)
+            }
+        }
+        return tapPoint(x, y)
     }
 
     /** 收集可编辑节点：优先 isEditable，兼容未标记的 EditText。 */
