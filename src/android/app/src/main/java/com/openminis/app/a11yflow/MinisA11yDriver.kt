@@ -17,6 +17,7 @@ import pocketagent.engines.a11y.A11yFailureReason
 import pocketagent.engines.a11y.A11yIntent
 import pocketagent.engines.a11y.A11yNode
 import pocketagent.engines.a11y.A11yOutcome
+import pocketagent.engines.a11y.A11yRevision
 import pocketagent.engines.a11y.A11ySnapshot
 import pocketagent.engines.a11y.A11yStatus
 import pocketagent.engines.a11y.A11yTarget
@@ -28,6 +29,10 @@ internal object MinisA11yDriverPolicy {
 
     fun launchActionAllowed(action: String?): Boolean =
         action != null && action in QuickAppLaunchActions.ALLOWED
+
+    /** 基于旧快照的意图遇到新 revision 即视为过期，空白 token 不做校验。 */
+    fun isStale(basedOnRevision: String?, currentRevision: String): Boolean =
+        !basedOnRevision.isNullOrBlank() && basedOnRevision != currentRevision
 
     /** 系统/宿主窗口：空白、android、systemui、launcher 都不算真实前台应用。 */
     fun isSystemPackage(packageName: String?): Boolean {
@@ -186,13 +191,22 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         )
     }
 
-    override fun act(intent: A11yIntent, node: A11yNode?): A11yOutcome = when (intent.action) {
-        A11yAction.TAP -> tap(intent)
-        A11yAction.INPUT -> input(intent)
-        A11yAction.LAUNCH -> launch(intent)
-        A11yAction.BACK -> back()
-        A11yAction.SCROLL -> scroll(intent)
-        else -> failure(A11yFailureReason.INVALID_INTENT)
+    override fun act(intent: A11yIntent, node: A11yNode?): A11yOutcome {
+        if (!intent.basedOnRevision.isNullOrBlank()) {
+            // 只对带观察令牌的意图做二次快照扫描，避免所有动作多走一次全树遍历。
+            val current = runCatching { A11yRevision.stamp(snapshot()) }.getOrNull()
+            if (current != null && MinisA11yDriverPolicy.isStale(intent.basedOnRevision, current.revision)) {
+                return A11yOutcome(A11yStatus.FAILED, A11yFailureReason.STALE_CONTEXT)
+            }
+        }
+        return when (intent.action) {
+            A11yAction.TAP -> tap(intent)
+            A11yAction.INPUT -> input(intent)
+            A11yAction.LAUNCH -> launch(intent)
+            A11yAction.BACK -> back()
+            A11yAction.SCROLL -> scroll(intent)
+            else -> failure(A11yFailureReason.INVALID_INTENT)
+        }
     }
 
     /** 流程内滚动：只做纵向、只用于把屏外候选滚进视口。 */

@@ -174,6 +174,13 @@ class MinisA11yDriverTest {
     }
 
     @Test
+    fun `stale_revision_is_detected`() {
+        assertFalse(MinisA11yDriverPolicy.isStale(null, "x"))
+        assertFalse(MinisA11yDriverPolicy.isStale("a", "a"))
+        assertTrue(MinisA11yDriverPolicy.isStale("a", "b"))
+    }
+
+    @Test
     fun `scroll delta moves content in the requested direction`() {
         assertTrue(MinisA11yDriverPolicy.scrollDelta(A11yDirection.DOWN) > 0)
         assertTrue(MinisA11yDriverPolicy.scrollDelta(A11yDirection.UP) < 0)
