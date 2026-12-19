@@ -23,23 +23,32 @@ class MediaProjectionForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = notification()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIFICATION_ID,
-                    notification,
+                    notification(),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
                 )
             } else {
                 @Suppress("DEPRECATION")
-                startForeground(NOTIFICATION_ID, notification)
+                startForeground(NOTIFICATION_ID, notification())
             }
+            foregroundReady = true
+            startedSignal.countDown()
         } catch (t: Throwable) {
+            foregroundReady = false
+            startedSignal.countDown()
             stopSelf()
-            return START_NOT_STICKY
         }
-        return START_STICKY
+        // 无 token 时不重建：进程重启后不能再次进入 mediaProjection 前台。
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        foregroundReady = false
+        startedSignal.countDown()
+        super.onDestroy()
     }
 
     private fun createChannel() {
@@ -70,21 +79,32 @@ class MediaProjectionForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "media_projection_fallback"
         private const val NOTIFICATION_ID = 9104
+        private var startedSignal = java.util.concurrent.CountDownLatch(1)
+        @Volatile private var foregroundReady = false
 
-        fun start(context: Context) {
-            val intent = Intent(context.applicationContext, MediaProjectionForegroundService::class.java)
+        /** 同步启动并确认已进入前台；失败返回 false，绝不调用 getMediaProjection。 */
+        fun start(context: Context): Boolean {
+            val app = context.applicationContext
+            startedSignal = java.util.concurrent.CountDownLatch(1)
+            foregroundReady = false
+            val intent = Intent(app, MediaProjectionForegroundService::class.java)
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.applicationContext.startForegroundService(intent)
+                    app.startForegroundService(intent)
                 } else {
-                    context.applicationContext.startService(intent)
+                    app.startService(intent)
                 }
+                if (!startedSignal.await(5, java.util.concurrent.TimeUnit.SECONDS)) return false
+                return foregroundReady
             } catch (t: Throwable) {
-                // 调用方会把采集启动视为失败；这里不抛出。
+                return false
             }
         }
 
+        fun confirmRunning(): Boolean = foregroundReady
+
         fun stop(context: Context) {
+            foregroundReady = false
             context.applicationContext.stopService(
                 Intent(context.applicationContext, MediaProjectionForegroundService::class.java),
             )

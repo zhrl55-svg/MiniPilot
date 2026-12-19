@@ -68,8 +68,12 @@ object MediaProjectionAuthorization {
             setEnabled(app, false)
             return
         }
-        // Android 14 单活投影：旧会话必须先释放，再创建新 token 的采集器。
+        // Android 14 要求 FGS 在进入前台后才允许 getMediaProjection/createVirtualDisplay。
         MediaProjectionForegroundService.stop(app)
+        if (!MediaProjectionForegroundService.start(app)) {
+            setEnabled(app, false)
+            return
+        }
         capture?.stop()
         capture = null
         val w = screenSize?.first ?: app.resources.displayMetrics.widthPixels
@@ -82,8 +86,14 @@ object MediaProjectionAuthorization {
             setEnabled(app, false)
             return
         }
-        MediaProjectionForegroundService.start(app)
         capture = created
+        // 若系统延迟回调使 start() 先于 onStartCommand 完成，二次确认已在前台。
+        if (!MediaProjectionForegroundService.confirmRunning()) {
+            created.stop()
+            capture = null
+            MediaProjectionForegroundService.stop(app)
+            setEnabled(app, false)
+        }
     }
 
     private fun clearCapture(context: Context) {
