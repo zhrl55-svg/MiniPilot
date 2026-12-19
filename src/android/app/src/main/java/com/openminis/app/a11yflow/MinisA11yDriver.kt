@@ -172,6 +172,10 @@ internal object MinisA11yDriverPolicy {
     fun sensitiveInputType(inputType: Int): Boolean =
         (inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)) in SENSITIVE_INPUT_MASKS
 
+    /** performAction 前的唯一敏感判定：节点自报密码框或敏感 inputType 都不写。 */
+    fun sensitiveEditor(isPassword: Boolean, inputType: Int): Boolean =
+        isPassword || sensitiveInputType(inputType)
+
     /** 写后回读：读不到（不可刷新/不暴露文本）时放行，只在明确不一致时判失败。 */
     fun writeVerification(expected: String, observed: String?): Boolean =
         observed == null || observed == expected
@@ -361,7 +365,7 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
             }
         }
         // 敏感字段（密码/验证码输入框）一律不写：先拦下，绝不调用 performAction。
-        if (node.isPassword || MinisA11yDriverPolicy.sensitiveInputType(node.inputType)) {
+        if (MinisA11yDriverPolicy.sensitiveEditor(node.isPassword, node.inputType)) {
             return failure(A11yFailureReason.SENSITIVE_BLOCKED)
         }
         val args = Bundle().apply {
@@ -714,7 +718,7 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         }
         override val clickable: Boolean = node.isClickable
         override val sensitive: Boolean? =
-            if (node.isPassword || MinisA11yDriverPolicy.sensitiveInputType(node.inputType)) true else false
+            if (MinisA11yDriverPolicy.sensitiveEditor(node.isPassword, node.inputType)) true else false
         override val children: List<HostA11yNode>
             get() = (0 until node.childCount).mapNotNull { index ->
                 node.getChild(index)?.let { NodeInfoHost(it, bounds) }

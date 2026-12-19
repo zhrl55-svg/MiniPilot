@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import pocketagent.engines.a11y.A11yLimits
 import pocketagent.engines.a11y.A11yLocateResult
 import pocketagent.engines.a11y.A11ySnapshot
 import pocketagent.engines.a11y.A11yTarget
@@ -110,6 +111,31 @@ class A11yFlowTreeMapperTest {
             A11yTarget(text = "美团外卖"),
             allowGestureFallback = false,
         ) is A11yLocateResult.NotFound)
+    }
+
+    @Test
+    fun `oversized_tree_is_capped_at_max_nodes`() {
+        // 畸形树（超出上限的宽平铺 + 深链）必须在终止遍历，快照/序列化不撑爆。
+        val wideChildren = (0 until A11yLimits.MAX_NODES + 20).map { index ->
+            FakeNode(text = "node-$index")
+        }
+        val wideRoot = FakeNode(children = listOf(FakeNode(), FakeNode()) + wideChildren)
+        val deepChild = (0 until A11yLimits.MAX_NODES).fold(FakeNode(text = "chain")) {
+                child, _ -> FakeNode(text = "chain", children = listOf(child))
+            }
+        val deepRoot = FakeNode(children = listOf(deepChild))
+
+        val wide = A11yFlowTreeMapper.map(wideRoot, "com.huawei.fastapp", "快应用中心")
+        assertEquals(A11yLimits.MAX_NODES, wide.nodes.size)
+        assertEquals(A11yLimits.MAX_NODES, wide.nodes.map { it.id }.toSet().size)
+        val nonBlankWide = wide.nodes.count { it.text.isNotBlank() }
+        assertTrue(nonBlankWide in A11yLimits.MAX_NODES - 5..A11yLimits.MAX_NODES)
+
+        val deep = A11yFlowTreeMapper.map(deepRoot, "com.huawei.fastapp", "快应用中心")
+        assertEquals(A11yLimits.MAX_NODES, deep.nodes.size)
+        assertEquals(A11yLimits.MAX_NODES, deep.nodes.map { it.id }.toSet().size)
+        val nonBlankDeep = deep.nodes.count { it.text.isNotBlank() }
+        assertTrue(nonBlankDeep in A11yLimits.MAX_NODES - 5..A11yLimits.MAX_NODES)
     }
 
     @Test

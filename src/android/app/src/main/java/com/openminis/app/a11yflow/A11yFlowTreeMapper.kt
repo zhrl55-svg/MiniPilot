@@ -1,5 +1,6 @@
 package com.openminis.app.a11yflow
 
+import pocketagent.engines.a11y.A11yLimits
 import pocketagent.engines.a11y.A11yLocateResult
 import pocketagent.engines.a11y.A11yNode
 import pocketagent.engines.a11y.A11ySnapshot
@@ -27,7 +28,10 @@ object A11yFlowTreeMapper {
 
     fun map(root: HostA11yNode?, foregroundPackage: String?, window: String?): A11ySnapshot {
         val nodes = mutableListOf<A11yNode>()
+        // 深度递归必须在计数满额时立刻停止，不能再访问 node.children：
+        // NodeInfoHost.children getter 会即时构建整棵子树，畸形树会在这里撑爆内存。
         fun walk(node: HostA11yNode, path: String) {
+            if (nodes.size >= A11yLimits.MAX_NODES) return
             if (hasVisibleBounds(node.bounds)) {
                 nodes += A11yNode(
                     id = path,
@@ -38,8 +42,12 @@ object A11yFlowTreeMapper {
                     clickable = node.clickable,
                     sensitive = node.sensitive,
                 )
+                if (nodes.size >= A11yLimits.MAX_NODES) return
             }
-            node.children.forEachIndexed { index, child -> walk(child, "$path/$index") }
+            node.children.forEachIndexed { index, child ->
+                if (nodes.size >= A11yLimits.MAX_NODES) return
+                walk(child, "$path/$index")
+            }
         }
         root?.let { walk(it, "0") }
         return A11ySnapshot(

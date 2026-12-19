@@ -207,6 +207,20 @@ class MinisA11yDriverTest {
     }
 
     @Test
+    fun sensitive_edit_is_never_attempted() {
+        // 宿主驱动在 performAction 前用该纯函数判定敏感输入框；密码/验证码类型
+        // 必须一律命中，且 IME 回退也不能绕过（imeFallbackAllowed 同样调用它）。
+        for (sensitive in listOf(0x81, 0x91, 0xe1, 0x12)) {
+            assertTrue(MinisA11yDriverPolicy.sensitiveEditor(isPassword = false, inputType = sensitive))
+            assertTrue(MinisA11yDriverPolicy.sensitiveEditor(isPassword = true, inputType = 0x01))
+            assertFalse(MinisA11yDriverPolicy.imeFallbackAllowed(
+                nodeFound = false, apiLevel = 33, packageMatches = true, inputType = sensitive,
+            ))
+        }
+        assertFalse(MinisA11yDriverPolicy.sensitiveEditor(isPassword = false, inputType = 0x01))
+    }
+
+    @Test
     fun ime_fallback_only_without_node_on_api33_and_safe_editor() {
         // 有节点可定位时绝不走 IME 回退，保持 JR-04 的敏感拦截与写后回读路径。
         assertFalse(
