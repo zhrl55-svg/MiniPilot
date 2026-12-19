@@ -1,6 +1,7 @@
 package com.openminis.app.tools
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -60,6 +61,18 @@ class NewsSearchToolTest {
         assertEquals("最新新闻", NewsSearchTool.normalizeQuery("查一下最近的消息"))
         assertEquals("科技新闻", NewsSearchTool.normalizeQuery("搜索一下今天的科技新闻"))
         assertEquals("财经新闻", NewsSearchTool.normalizeQuery("今天的有啥财经新闻"))
+    }
+
+    /** [self-improve 2026-12-12-efc3d29e-1] A whole sentence must not reach the feed verbatim. */
+    @Test
+    fun `query normalization rejects a whole sentence`() {
+        assertEquals("国际新闻", NewsSearchTool.normalizeQuery("查一下今天的国际新闻"))
+        assertEquals("国际新闻", NewsSearchTool.normalizeQuery("帮我查一下今天的国际新闻"))
+        assertEquals("国际新闻", NewsSearchTool.normalizeQuery("帮我查一下今天国际上的新闻"))
+        val normalized = NewsSearchTool.normalizeQuery("请帮我搜索今天的最新国际新闻")
+        assertFalse(normalized.contains("帮我"))
+        assertFalse(normalized.contains("查一下"))
+        assertFalse(normalized.contains("新闻新闻"))
     }
 
     @Test

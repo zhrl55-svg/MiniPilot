@@ -16,12 +16,19 @@ data class ScheduledRun(
     val sessionId: String?,
     val preview: String?,
     val ok: Boolean,
+    /**
+     * [self-improve 2026-12-19 L] How late the fire was relative to its
+     * planned slot (null when not known). A frozen background process can
+     * deliver the alarm hours late; recording it makes the delay visible.
+     */
+    val lateMs: Long? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("firedAt", firedAt)
         if (sessionId != null) put("sessionId", sessionId)
         if (preview != null) put("preview", preview)
         put("ok", ok)
+        if (lateMs != null) put("lateMs", lateMs)
     }
 
     companion object {
@@ -30,6 +37,7 @@ data class ScheduledRun(
             sessionId = if (o.has("sessionId")) o.optString("sessionId", null) else null,
             preview = if (o.has("preview")) o.optString("preview", null) else null,
             ok = o.optBoolean("ok", true),
+            lateMs = if (o.has("lateMs")) o.optLong("lateMs") else null,
         )
     }
 }

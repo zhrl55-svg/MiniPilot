@@ -83,6 +83,45 @@ object DebugMethodRegistry {
             example = ex("sessionId" to "…", "format" to "pdf", "lastUnits" to 2),
         ),
         MethodSpec(
+            name = "debug.offload.exec",
+            description = "DEBUG-only: invoke a registered native offload handler directly by CLI name (minis-debug, android-speak, android-shizuku-cli, ...). Lets harnesses verify a PRoot CLI without an in-shell prompt.",
+            params = listOf(
+                ParamSpec("name", "string", required = true, description = "Registered CLI name, e.g. minis-debug."),
+                ParamSpec("args", "[string]", required = true, description = "argv past argv[0], e.g. [\"call\", \"debug.logs.list\", \"{}\"]."),
+                ParamSpec("sessionId", "string", required = false, description = "Optional chat session id for handlers that scope by session."),
+            ),
+            returns = "{exitCode, output, argv}",
+            example = ex(
+                "name" to "minis-debug",
+                "args" to JSONArray().apply { put("call"); put("debug.logs.list"); put("{}") },
+            ),
+        ),
+        MethodSpec(
+            name = "debug.guard.classify",
+            description = "DEBUG-only: run Guard.classify + ApprovalPolicy.plan for a tool call (no model round-trip), for real-device verification of the money / rm -rf guardrails.",
+            params = listOf(
+                ParamSpec("tool", "string", required = true, description = "Tool name, e.g. shell_execute."),
+                ParamSpec("args", "object", required = false, description = "Tool arguments object, e.g. {\"command\":\"rm -f state.json\"}."),
+                ParamSpec("mode", "string", required = false, description = "Override approval mode: ask | smart | auto. Defaults to the current setting."),
+            ),
+            returns = "{tool, mode, level, rule, evidence, readOnly, safeCleanup, outcome, needsCard}",
+            example = ex(
+                "tool" to "shell_execute",
+                "args" to JSONObject().put("command", "rm -f state.json"),
+            ),
+        ),
+        MethodSpec(
+            name = "debug.volume",
+            description = "DEBUG-only: drive the in-app VolumeController (same path as local_capability volume) and return its receipt.",
+            params = listOf(
+                ParamSpec("action", "string", required = false, description = "set | adjust | status (default status)."),
+                ParamSpec("percent", "integer", required = false, description = "Target percent for set, delta percent for adjust."),
+                ParamSpec("stream", "string", required = false, description = "music (default) | ring."),
+            ),
+            returns = "{action, success, message}",
+            example = ex("action" to "set", "percent" to 85),
+        ),
+        MethodSpec(
             name = "debug.shizuku.exec",
             description = "DEBUG-only: invoke ShizukuOffloadHandler directly with the given argv (T344). Bypasses the agent loop for e2e harness verification of android-shizuku-cli.",
             params = listOf(

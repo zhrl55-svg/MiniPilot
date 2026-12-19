@@ -68,12 +68,23 @@ class VolumeController private constructor(context: Context) {
             am.setStreamVolume(stream, target, 0)
             // 回读实际值：回执必须说真实结果，而不是「我请求了什么」。
             val to = am.getStreamVolume(stream)
+            val actualPercent = percentOf(to, max)
             AppLogger.info(
                 TAG,
-                "${label(stream)} ${percentOf(from, max)}% -> ${percentOf(to, max)}% " +
+                "${label(stream)} ${percentOf(from, max)}% -> $actualPercent% " +
                     "(requested=${if (absolute) "$requestedPercent%" else "$requestedPercent% delta"})",
             )
-            VolumeResult(true, receipt(stream, to, max))
+            // [self-improve 2026-12-18-65052de0-2] The stream has only
+            // `max + 1` discrete levels (15 on the ELS-AN00), so 85% rounds
+            // to step 13 = 86%. Reporting only 86% made every read-back look
+            // off by one from what was asked. When quantization moved the
+            // value, say both: the requested percent and the actual step.
+            val message = if (absolute && actualPercent != requestedPercent) {
+                "${label(stream)}${actualPercent}%（请求 ${requestedPercent}%，实际档位 ${to}/${max}）"
+            } else {
+                receipt(stream, to, max)
+            }
+            VolumeResult(true, message)
         } catch (e: SecurityException) {
             permissionDenied()
         } catch (t: Throwable) {

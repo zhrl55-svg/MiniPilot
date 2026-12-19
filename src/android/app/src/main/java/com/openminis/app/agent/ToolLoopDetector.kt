@@ -105,6 +105,15 @@ class ToolLoopDetector(private val config: ToolLoopConfig = ToolLoopConfig()) {
     private val warningBuckets = HashMap<String, Int>()
 
     /**
+     * [self-improve 2026-12-19 C] How many times the same (tool, argsHash) was
+     * rejected by preflight for missing/empty arguments. The 20-call critical
+     * threshold was far too late: a model sending only `tool_title` retried
+     * the same empty call 20–25 times. Three identical preflight failures
+     * block the fourth.
+     */
+    private val preflightFailures = HashMap<String, Int>()
+
+    /**
      * [T-tool-title-reminder] Cumulative count of titled tool calls that came
      * back without a `tool_title`. Not windowed like [history]; cleared by
      * [reset] with everything else.
@@ -121,6 +130,7 @@ class ToolLoopDetector(private val config: ToolLoopConfig = ToolLoopConfig()) {
     fun reset() = synchronized(lock) {
         history.clear()
         warningBuckets.clear()
+        preflightFailures.clear()
         missingTitleCount = 0
         scheduledFireExemption = 0
     }
@@ -179,6 +189,19 @@ class ToolLoopDetector(private val config: ToolLoopConfig = ToolLoopConfig()) {
      */
     fun check(toolName: String, params: Map<String, Any?>): LoopCheckResult = synchronized(lock) {
         val argsHash = argsHashFor(toolName, params)
+
+        // 0. preflight_repeat — the same call was rejected for missing
+        //    required arguments several times; block before the 20-call bar.
+        val preflightCount = preflightFailures["$toolName:$argsHash"] ?: 0
+        if (preflightCount >= PREFLIGHT_REPEAT_BLOCK) {
+            val msg = "[LOOP BLOCKED] CRITICAL: $toolName was rejected by preflight " +
+                "$preflightCount times with identical arguments (empty or missing required " +
+                "fields). Stop retrying the same call; re-issue it with every required " +
+                "parameter filled in, or report the task as failed."
+            AppLogger.warning("ToolLoopDetector",
+                "CRITICAL preflight_repeat tool=$toolName count=$preflightCount")
+            return LoopCheckResult(Level.CRITICAL, msg)
+        }
 
         // 1. unknown_tool_repeat — most specific signal, runs first.
         val unknownStreak = countUnknownStreakFromTail(toolName)
@@ -290,6 +313,10 @@ class ToolLoopDetector(private val config: ToolLoopConfig = ToolLoopConfig()) {
             toolCallId = toolCallId,
         ))
         while (history.size > config.historySize) history.removeFirst()
+        if (errorMessage != null && errorMessage.contains("Tool call rejected before execution")) {
+            val key = "$toolName:$argsHash"
+            preflightFailures[key] = (preflightFailures[key] ?: 0) + 1
+        }
 
         // Re-evaluate poll/generic warnings on the post-record window so the
         // warning text reflects the current count (including the call we just
@@ -518,6 +545,9 @@ class ToolLoopDetector(private val config: ToolLoopConfig = ToolLoopConfig()) {
          * entries here if other purely-cosmetic fields ever leak into params.
          */
         private val ARGS_HASH_IGNORED_KEYS: Set<String> = setOf("tool_title")
+
+        /** [self-improve 2026-12-19 C] Identical preflight failures before a block. */
+        private const val PREFLIGHT_REPEAT_BLOCK = 3
 
         private val UNKNOWN_TOOL_RE_1 = Regex(
             """unknown tool[:\s]+["']?([a-zA-Z0-9_.\-]+)["']?""",

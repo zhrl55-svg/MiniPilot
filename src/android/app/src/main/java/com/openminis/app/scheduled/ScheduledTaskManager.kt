@@ -254,12 +254,16 @@ class ScheduledTaskManager(private val context: Context) {
         // to be stamped at completion, which could be minutes later and could
         // not be matched to the fire's envelope (which carries the start).
         firedAt: Long = System.currentTimeMillis(),
+        lateMs: Long? = null,
     ) {
         val now = firedAt
         // [T-android-scheduled-tasks-run-records] Prepend a run record
         // (newest-first), capped at MAX_RUN_HISTORY. lastResult* are kept in
         // sync for back-compat but are no longer surfaced in the list UI.
-        val run = ScheduledRun(firedAt = now, sessionId = sessionId, preview = resultPreview, ok = ok)
+        val run = ScheduledRun(
+            firedAt = now, sessionId = sessionId, preview = resultPreview, ok = ok,
+            lateMs = lateMs?.takeIf { it > 0 },
+        )
         // [T-android-scheduled-fire-claim] Atomic: a run finishing minutes
         // after its fire must not write back a count / anchor the next fire
         // has moved on since.

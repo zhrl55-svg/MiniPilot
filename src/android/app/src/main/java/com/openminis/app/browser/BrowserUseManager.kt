@@ -1250,7 +1250,22 @@ class BrowserUseManager(
 
     private suspend fun getText(selector: String?): BrowserActionResult {
         val js = BrowserUseJS.getText(selector)
-        return evaluateJSAndParse(js)
+        val result = evaluateJSAndParse(js)
+        if (!result.success) return result
+        // [self-improve 2026-12-14-0e8cc9f4-1] An empty body used to come back
+        // as success=true with "Text (0 chars):" and no explanation — the model
+        // reported "page text extracted" while it had nothing. Treat 0
+        // characters as a failure that names the likely cause.
+        val chars = Regex("""Text \((\d+) chars\):""").find(result.text)?.groupValues?.get(1)?.toIntOrNull()
+        if (chars == 0) {
+            val where = if (selector.isNullOrBlank()) "the page body" else "selector '$selector'"
+            return BrowserActionResult.error(
+                "get_text returned 0 characters from $where — the page may still be loading, " +
+                    "be blank/JS-rendered, or the selector matched an empty element. " +
+                    "Try wait_for_dom_stable, screenshot, or get_readable before concluding the page has no text.",
+            )
+        }
+        return result
     }
 
     // -- Get Readable --

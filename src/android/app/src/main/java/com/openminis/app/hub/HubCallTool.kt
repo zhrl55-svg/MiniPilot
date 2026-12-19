@@ -98,7 +98,6 @@ object HubCallTool {
         }
         val deviceName = args.optString("device", "").trim()
         val action = args.optString("action", "").trim()
-        val actionArgs = actionArgs(args)
 
         if (deviceName.isEmpty() || action.isEmpty()) {
             return ToolExecutionResult("device 与 action 都要填。", false)
@@ -117,6 +116,14 @@ object HubCallTool {
         if (!ACTIONS.contains(action)) {
             return ToolExecutionResult("不支持的动作：$action", false)
         }
+        // [self-improve 2026-12-19 B] Name the broken field before anything
+        // goes on the wire. Previously a bad `args` (stringified, double
+        // encoded, a placeholder, or missing the action's field) became an
+        // empty object and the PC answered only "shell needs args.command".
+        actionArgsProblem(args, action)?.let {
+            return ToolExecutionResult(it, false)
+        }
+        val actionArgs = actionArgs(args)
 
         // [T-hub-message-push] `message` is not a call — there is nothing to
         // execute on the other side. It is an account-level event; the model
@@ -223,15 +230,101 @@ object HubCallTool {
      * "args" is an object in the schema, but a model may hand it over as a
      * JSON string. Accept both: an empty args made the PC answer
      * "shell needs args.command" instead of running anything.
+     *
+     * [self-improve 2026-12-19 B] Also unwraps multi-encoded strings
+     * (`"\"{...}\""`), and [actionArgsProblem] reports which field/layer is
+     * wrong when the value cannot become a JSON object.
      */
     internal fun actionArgs(args: JSONObject): JSONObject = when (val raw = args.opt("args")) {
         is JSONObject -> raw
-        is String -> try {
-            JSONObject(raw)
-        } catch (e: Exception) {
-            JSONObject()
-        }
+        is String -> parseArgsString(raw) ?: JSONObject()
         else -> JSONObject()
+    }
+
+    /** Parse a possibly multi-encoded JSON-object string (up to 3 layers). */
+    private fun parseArgsString(raw: String): JSONObject? {
+        var text = raw.trim()
+        repeat(3) {
+            if (text.startsWith("{")) {
+                return runCatching { JSONObject(text) }.getOrNull()
+            }
+            val unquoted = runCatching { JSONObject("{\"v\":$text}").optString("v", "") }.getOrNull()
+            if (unquoted.isNullOrBlank() || unquoted == text) return null
+            text = unquoted.trim()
+        }
+        return null
+    }
+
+    /** A short example of the action's args shape, for error messages. */
+    private fun exampleArgs(action: String): String = when (action) {
+        "shell" -> """{"command":"ls -la"}"""
+        "files" -> """{"path":"."}"""
+        "file.get" -> """{"path":"a.txt"}"""
+        "file.put" -> """{"path":"a.txt","mime":"text/plain","data":"<base64>"}"""
+        "mode.set" -> """{"mode":"auto"}"""
+        "rules.remove" -> """{"key":"shell:ls"}"""
+        "message" -> """{"text":"..."}"""
+        else -> "{}"
+    }
+
+    private fun jsonType(value: Any?): String = when (value) {
+        null, JSONObject.NULL -> "null"
+        is JSONObject -> "JSONObject"
+        is org.json.JSONArray -> "JSONArray"
+        is String -> "String"
+        is Boolean -> "boolean"
+        is Number -> "number"
+        else -> value.javaClass.simpleName
+    }
+
+    /**
+     * Why [args] cannot be used for [action], or null when it is fine.
+     * Names the offending field, the expected type and what actually arrived.
+     */
+    internal fun actionArgsProblem(args: JSONObject, action: String): String? {
+        val raw = args.opt("args")
+        val obj: JSONObject = when {
+            raw == null || raw == JSONObject.NULL -> JSONObject()
+            raw is JSONObject -> raw
+            raw is String -> {
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty()) {
+                    return "动作 $action 的 args 是空字符串；期望 JSON 对象，例如 ${exampleArgs(action)}"
+                }
+                if (trimmed.equals(action, ignoreCase = true)) {
+                    return "动作 $action 的 args 收到的是动作名占位符 String「$trimmed」，不是参数对象；" +
+                        "期望 JSON 对象，例如 ${exampleArgs(action)}"
+                }
+                parseArgsString(trimmed) ?: return "动作 $action 的 args 期望 JSON 对象，实际收到 " +
+                    "String「${trimmed.take(120)}」（不是可解析的 JSON 对象；" +
+                    "请直接传对象，例如 ${exampleArgs(action)}）"
+            }
+            else -> return "动作 $action 的 args 期望 JSON 对象，实际收到 ${jsonType(raw)}「${raw.toString().take(80)}」"
+        }
+
+        fun requireString(key: String): String? {
+            val v = obj.opt(key)
+            if (v == null || v == JSONObject.NULL) {
+                return "动作 $action 缺少必填字段 args.$key（期望 string，实际缺失）；例如 ${exampleArgs(action)}"
+            }
+            if (v !is String) {
+                return "动作 $action 的 args.$key 期望 string，实际收到 ${jsonType(v)}「${v.toString().take(80)}」"
+            }
+            if (v.isBlank()) {
+                return "动作 $action 的 args.$key 为空字符串（期望非空 string）"
+            }
+            return null
+        }
+
+        return when (action) {
+            "shell" -> requireString("command")
+            "files", "file.get" -> requireString("path")
+            "file.put" -> requireString("path") ?: requireString("data")
+            "mode.set" -> requireString("mode")
+            "rules.remove" -> requireString("key")
+            "message" -> requireString("text")
+            else -> null
+        }
     }
 
     /**

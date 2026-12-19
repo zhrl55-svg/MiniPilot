@@ -149,14 +149,30 @@ class DebugOffloadHandler(@Suppress("UNUSED_PARAMETER") context: Context) : Nati
 
             // Generic escape hatch — call any registered method directly.
             // `minis-debug call <method> [--params '<json>']`
+            // [self-improve 2026-12-12-c80a2eb5-1 / 12-13-9bf717ae-3] The
+            // positional JSON form `minis-debug call <method> '<json>'` used
+            // to be silently dropped (only --params was read), so the call
+            // ran with {} and exited 0 claiming success. Accept the
+            // positional JSON too, and refuse anything unparseable loudly.
             "call" -> {
                 val method = rest.firstOrNull()
                     ?: throw BadArgsException("missing <method>")
-                val raw = args.get("params")
+                val flagRaw = args.get("params")
+                val positionalRaw = rest.drop(1).takeIf { it.isNotEmpty() }?.joinToString(" ")
+                if (flagRaw != null && positionalRaw != null) {
+                    throw BadArgsException(
+                        "params given twice: pass them either positionally (`call <method> '<json>'`) " +
+                            "or with --params '<json>', not both",
+                    )
+                }
+                val raw = flagRaw ?: positionalRaw
                 val params = if (raw.isNullOrBlank()) JSONObject() else try {
                     JSONObject(raw)
                 } catch (_: Exception) {
-                    throw BadArgsException("--params must be a JSON object")
+                    throw BadArgsException(
+                        "${if (flagRaw != null) "--params" else "positional params"} must be a JSON object " +
+                            "(quote the whole object as one argument, e.g. '{\"path\":\"/sdcard\"}'); got: $raw",
+                    )
                 }
                 RpcCall(method, params)
             }
@@ -317,7 +333,9 @@ Android-only (DEBUG_ONLY_METHODS in DebugMethodRegistry):
   model-use <argv...>                Invoke minis-model-use (debug.modelUse.exec)
 
 Escape hatch (for any method not listed above):
-  call <method> [--params '<json>']  Invoke an arbitrary registered method
+  call <method> ['<json>' | --params '<json>']
+                                     Invoke an arbitrary registered method; the JSON
+                                     object may be positional or passed with --params
 
 GLOBAL OPTIONS:
   --help, -h                         Show this help

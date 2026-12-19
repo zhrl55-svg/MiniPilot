@@ -288,6 +288,9 @@ class BrowserUseOffloadHandler(private val app: MinisApp) : NativeOffloadHandler
         val out = JSONObject()
         out.put("text", r.text)
         out.put("success", r.success)
+        // [self-improve 2026-12-14-0e8cc9f4-1] Carry the verified tab id as a
+        // structured field too, so callers see the real tab the action ran on.
+        r.tabId?.let { out.put("tab_id", it) }
         r.pageURL?.takeIf { it.isNotEmpty() }?.let { out.put("page_url", it) }
 
         // Persist screenshot bytes under /var/minis/browser/ so shells can

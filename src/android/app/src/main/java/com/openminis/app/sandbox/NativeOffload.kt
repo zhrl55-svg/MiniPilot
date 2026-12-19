@@ -185,6 +185,24 @@ object NativeOffloadServer {
     }
 
     /**
+     * [self-improve 2026-12-19] DEBUG-only direct invocation of a registered
+     * handler from the in-app debug RPC (`debug.offload.exec`), so a harness
+     * can exercise a PRoot CLI (minis-debug, android-speak, ...) without
+     * driving a chat or booting the guest shell. Returns null when unknown.
+     */
+    fun invokeRegisteredHandlerForDebug(
+        name: String,
+        argv: List<String>,
+        env: Map<String, String> = emptyMap(),
+        sessionId: String? = null,
+    ): NativeOffloadResult? {
+        val handler = handlers[name] ?: return null
+        return handler.handle(
+            NativeOffloadRequest(pid = -1, argv = argv, env = env, cwd = "/", sessionId = sessionId),
+        )
+    }
+
+    /**
      * Bind the server. Never throws and never sleeps on the caller's thread.
      *
      * [T-native-offload-bind] One synchronous attempt, as before, so on the

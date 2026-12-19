@@ -74,6 +74,11 @@ def main() -> int:
     os.makedirs(os.path.join(tmp, "root"), exist_ok=True)
     os.makedirs(os.path.join(tmp, "extra"), exist_ok=True)
 
+    # ---- mixed UTF-8 + GBK output decodes line by line ---------------------
+    mixed = "模式".encode("gbk") + b"\n" + "模式 utf8".encode("utf-8") + b"\n"
+    assert executor._decode(mixed) == "模式\n模式 utf8\n", repr(executor._decode(mixed))
+    ok("mixed UTF-8/GBK output decodes without mojibake")
+
     # ---- paths: one extra root opens, everything else stays shut -----------
     cfg = make_cfg(tmp, roots=["extra"])
     ex = executor.Executor(cfg)
@@ -82,6 +87,13 @@ def main() -> int:
     extra_file = os.path.join(tmp, "extra", "b.txt")
     assert ex._path(extra_file) == os.path.abspath(extra_file)
     ok("a path inside an extra root is allowed")
+    if os.name == "nt":
+        # [self-improve 2026-12-09-7b3e2e64-4] Git Bash `/d/minis-src/...`
+        # must not become `D:\\d\\minis-src\\...`.
+        root_abs = os.path.abspath(os.path.join(tmp, "root"))
+        msys = "/" + root_abs[0].lower() + root_abs[2:].replace("\\", "/") + "/x.txt"
+        assert ex._path(msys) == os.path.abspath(os.path.join(root_abs, "x.txt")), ex._path(msys)
+        ok("an MSYS /d/... path maps to the drive path inside the root")
     try:
         ex._path(os.path.join(tmp, "outside", "c.txt"))
     except ActionError as exc:

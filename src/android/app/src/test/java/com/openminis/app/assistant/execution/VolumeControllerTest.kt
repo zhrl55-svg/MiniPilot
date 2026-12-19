@@ -77,4 +77,13 @@ class VolumeControllerTest {
         assertFalse(message.contains("+"))
         assertEquals("音乐音量73%", message)
     }
+
+    /** [self-improve 2026-12-18-65052de0-2] 85% quantizes to step 13 = 86% on a 15-step stream. */
+    @Test
+    fun quantizedSetReportsBothRequestedAndActual() {
+        val message = controller.set(85).message
+        assertTrue(message, message.contains("86%"))
+        assertTrue(message, message.contains("请求 85%"))
+        assertTrue(message, message.contains("13/15"))
+    }
 }

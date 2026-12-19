@@ -73,7 +73,16 @@ object Guard {
     // ── Rule tables (severity order is handled by RiskLevel.ordinal) ────────
 
     private val IRREVERSIBLE_RULES = listOf(
-        Rule(RiskLevel.IRREVERSIBLE, "rm -rf", Regex("""rm\s+-[rf]{1,2}\s""", RegexOption.IGNORE_CASE)),
+        // [self-improve 2026-12-11-35c09080-4] Only a RECURSIVE rm is
+        // irreversible. The old `rm\s+-[rf]{1,2}\s` matched `rm -f state.json`
+        // (a targeted, non-recursive delete of one explicit file) and showed
+        // the user a "rm -rf" high-risk card for it. Require an r/R flag
+        // (possibly after other flags) or --recursive.
+        Rule(
+            RiskLevel.IRREVERSIBLE,
+            "rm -rf",
+            Regex("""(?:^|[\s;&|(])rm\s+(?:-[^\s]+\s+)*(?:-[^\s]*[rR][^\s]*|--recursive)(?:\s|$)""", RegexOption.IGNORE_CASE),
+        ),
         Rule(RiskLevel.IRREVERSIBLE, "mkfs", Regex("""mkfs""", RegexOption.IGNORE_CASE)),
         Rule(RiskLevel.IRREVERSIBLE, "dd of=/dev/", Regex("""dd\s+of=/dev/""", RegexOption.IGNORE_CASE)),
         Rule(RiskLevel.IRREVERSIBLE, "pm uninstall", Regex("""pm\s+uninstall""", RegexOption.IGNORE_CASE)),
@@ -89,9 +98,18 @@ object Guard {
         RegexOption.IGNORE_CASE,
     )
 
-    /** A money word only matters when the same command presses a control. */
+    /**
+     * [self-improve 2026-12-08-7b3e2e64-1 / 12-10-35c09080-3] A money word
+     * only matters when the command actually PRESSES a control. The old
+     * regex matched bare substrings `tap|click|android-a11y-cli|input`, so
+     * `android-a11y-cli dump | grep ¥` (any a11y command) and a Python
+     * `input()` in a heredoc both tripped "money action: ¥".
+     *
+     * Matched against the unquoted command text: a real command word
+     * `tap`/`click`, or `android-a11y-cli tap`, or `input tap`.
+     */
     private val MONEY_ACTIONS = Regex(
-        """tap|click|android-a11y-cli|input""",
+        """(?:^|[\s;|&(])(?:tap|click)(?:\s|$)|android-a11y-cli\s+tap\b|\binput\s+tap\b""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -171,6 +189,12 @@ object Guard {
         val targetText = if (toolName == "shell_execute") a11yTargetText(commandText) else null
         val text = if (targetText.isNullOrBlank()) commandText else "$commandText\n[target] $targetText"
 
+        // Money classification reads command semantics, not string literals:
+        // quoted data and heredoc bodies (scripts, grep patterns, UI dumps)
+        // are not commands that press a pay button.
+        val bareCommand = if (toolName == "shell_execute") stripQuotesAndHeredocs(commandText) else text
+        val moneyText = if (targetText.isNullOrBlank()) bareCommand else "$bareCommand\n[target] $targetText"
+
         val candidates = mutableListOf<RiskVerdict>()
 
         IRREVERSIBLE_RULES.firstOrNull { it.regex.containsMatchIn(text) }?.let {
@@ -183,8 +207,8 @@ object Guard {
             }
         }
 
-        if (MONEY_WORDS.containsMatchIn(text) && MONEY_ACTIONS.containsMatchIn(text)) {
-            val hit = MONEY_WORDS.find(text)?.value.orEmpty()
+        if (MONEY_WORDS.containsMatchIn(moneyText) && MONEY_ACTIONS.containsMatchIn(bareCommand)) {
+            val hit = MONEY_WORDS.find(moneyText)?.value.orEmpty()
             candidates += RiskVerdict(RiskLevel.MONEY, "money action: $hit", text)
         }
 
@@ -218,6 +242,75 @@ object Guard {
             "browser_use" -> obj.optString("url", "")
             else -> ""
         }
+    }
+
+    /**
+     * [self-improve 2026-12-08-7b3e2e64-1 / 12-10-35c09080-3] Command text
+     * with quoted string literals and heredoc bodies removed, so money words
+     * inside data (`echo "¥100"`, `grep '支付'`, a Python heredoc that parses
+     * 付款 text) are not mistaken for a command that presses a pay button.
+     * Unquoted command words and positional labels (`tap text 支付`) remain.
+     */
+    internal fun stripQuotesAndHeredocs(command: String): String {
+        val out = StringBuilder()
+        var i = 0
+        val n = command.length
+        while (i < n) {
+            val ch = command[i]
+            if (ch == '\'' || ch == '"') {
+                val quote = ch
+                i++
+                while (i < n && command[i] != quote) {
+                    if (quote == '"' && command[i] == '\\' && i + 1 < n) i++
+                    i++
+                }
+                if (i < n) i++
+                out.append(' ')
+                continue
+            }
+            if (ch == '<' && i + 1 < n && command[i + 1] == '<' &&
+                !(i + 2 < n && command[i + 2] == '<')
+            ) {
+                var j = i + 2
+                if (j < n && command[j] == '-') j++
+                while (j < n && command[j] == ' ') j++
+                val delim = StringBuilder()
+                var dq = '\u0000'
+                while (j < n) {
+                    val c = command[j]
+                    if (dq != '\u0000') {
+                        if (c == dq) dq = '\u0000' else delim.append(c)
+                        j++
+                        continue
+                    }
+                    if (c == '\'' || c == '"') { dq = c; j++; continue }
+                    if (c == '\\' && j + 1 < n) { delim.append(command[j + 1]); j += 2; continue }
+                    if (c.isWhitespace() || c in ";&|<>") break
+                    delim.append(c)
+                    j++
+                }
+                val nl = command.indexOf('\n', j)
+                if (delim.isNotEmpty() && nl >= 0) {
+                    var pos = nl + 1
+                    var skipped = false
+                    while (pos <= n) {
+                        val end = command.indexOf('\n', pos).let { if (it < 0) n else it }
+                        val line = command.substring(pos, end).trimEnd('\r')
+                        if (line.trimStart('\t') == delim.toString()) {
+                            i = if (end < n) end + 1 else n
+                            skipped = true
+                            break
+                        }
+                        if (end >= n) break
+                        pos = end + 1
+                    }
+                    if (skipped) { out.append(' '); continue }
+                }
+            }
+            out.append(ch)
+            i++
+        }
+        return out.toString()
     }
 
     /**

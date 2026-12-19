@@ -595,7 +595,15 @@ class ChatViewModel(
             // `enforced` so a tool whose only required field is non-blocking isn't
             // rejected for empty args, and the message lists only real blockers.
             if (args.length() == 0 && enforced.isNotEmpty()) {
-                return "Tool '$name' was called with empty arguments {} but requires: ${enforced.joinToString(", ")}."
+                val hints = enforced.joinToString(", ") { field ->
+                    val p = toolDef.parameters[field]
+                    val type = p?.type ?: "value"
+                    val desc = p?.description?.take(60)?.takeIf { it.isNotBlank() }
+                    if (desc != null) "$field ($type: $desc)" else "$field ($type)"
+                }
+                return "Tool '$name' was called with empty arguments {} but requires: $hints. " +
+                    "Re-issue the call with those fields filled in (for example {\"${enforced.first()}\": ...}); " +
+                    "do not retry with the same empty arguments."
             }
             val missing = mutableListOf<String>()
             for (field in enforced) {
@@ -625,7 +633,14 @@ class ChatViewModel(
                 }
             }
             if (missing.isNotEmpty()) {
-                return "Tool '$name' is missing required parameter(s): ${missing.joinToString(", ")}."
+                val hints = missing.joinToString(", ") { field ->
+                    val p = toolDef.parameters[field]
+                    val type = p?.type ?: "value"
+                    val desc = p?.description?.take(60)?.takeIf { it.isNotBlank() }
+                    if (desc != null) "$field ($type: $desc)" else "$field ($type)"
+                }
+                return "Tool '$name' is missing required parameter(s): $hints. " +
+                    "Fill them in and call again; do not retry the same call unchanged."
             }
             return null
         }

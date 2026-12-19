@@ -131,7 +131,12 @@ class SpeakOffloadHandler(private val context: Context) : NativeOffloadHandler {
         // the 2026-11-20 self-diagnosis caught the agent reporting a voice
         // broadcast as delivered while the user heard nothing.
         val wait = args.hasFlag("wait")
-        val waitTimeoutMs = args.getLong("wait-timeout") ?: DEFAULT_WAIT_TIMEOUT_MS
+        // [self-improve 2026-12-17-65052de0-1] A long --wait-timeout held the
+        // PRoot shell until the tool timeout killed the whole proot guest
+        // (vpid 1 terminated signal 9). Bound it well under the tool budget;
+        // a caller needing longer uses non-blocking speak + `--status` polling.
+        val waitTimeoutMs = (args.getLong("wait-timeout") ?: DEFAULT_WAIT_TIMEOUT_MS)
+            .coerceIn(MIN_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS)
 
         val preview = if (text.length > 100) text.take(100) + "..." else text
         val body = JSONObject()
@@ -298,6 +303,10 @@ class SpeakOffloadHandler(private val context: Context) : NativeOffloadHandler {
 
         /** [T-android-speak-wait] Default budget for waiting on an utterance. */
         private const val DEFAULT_WAIT_TIMEOUT_MS = 30_000L
+
+        /** [self-improve 2026-12-17-65052de0-1] Hard bounds for --wait-timeout. */
+        private const val MIN_WAIT_TIMEOUT_MS = 1_000L
+        private const val MAX_WAIT_TIMEOUT_MS = 60_000L
         private const val HELP = """android-speak — speak text aloud via Android TTS
 
 Usage:
@@ -323,7 +332,10 @@ SPEAK OPTIONS:
                        returns status "completed" (exit 0) or "unconfirmed"
                        (exit 1). Without it status is "speaking", which only
                        means the utterance was handed to the engine.
-  --wait-timeout <ms>  How long --wait waits (default: 30000)
+                       In PRoot prefer non-blocking speak + polling `--status`
+                       for long broadcasts: a --wait call blocks the shell and
+                       a too-long wait gets the proot guest killed (signal 9).
+  --wait-timeout <ms>  How long --wait waits (default: 30000, clamped 1000..60000)
 
 VOICES OPTIONS:
   --language <prefix>  Filter by language prefix (e.g. "en")

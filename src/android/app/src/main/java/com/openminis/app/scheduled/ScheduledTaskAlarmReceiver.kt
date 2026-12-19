@@ -68,6 +68,18 @@ class ScheduledTaskAlarmReceiver : BroadcastReceiver() {
                     // [T-android-scheduled-fire-claim] False for a stale second
                     // delivery of a relative trigger's fire: nothing to run.
                     val slot = intent.getLongExtra(ScheduledTaskManager.EXTRA_TRIGGER_AT, -1L).takeIf { it > 0 }
+                    // [self-improve 2026-12-19 L] A frozen background process
+                    // (Huawei power saving) can hold the alarm for hours. Keep
+                    // the fire, but mark how late it is so the run record and
+                    // log say so instead of looking on-time.
+                    val lateMs = slot?.let { (System.currentTimeMillis() - it).coerceAtLeast(0) }
+                    if (lateMs != null && lateMs > LATE_WARN_MS) {
+                        AppLogger.warning(
+                            TAG,
+                            "task $taskId alarm delivered late=${lateMs}ms (slot=$slot) — " +
+                                "process was frozen/dozing; firing as catch-up",
+                        )
+                    }
                     if (!manager.rescheduleNext(taskId, slot)) return@withTimeout
                     // [T-android-scheduled-triggers] Run the row as it is NOW:
                     // rescheduleNext just advanced an interval's anchor and
@@ -92,7 +104,10 @@ class ScheduledTaskAlarmReceiver : BroadcastReceiver() {
                     // completion notification are finished off ScheduledAgent-
                     // Runner's app-scoped bgScope, which outlives this
                     // receiver.
-                    ScheduledAgentRunner.run(appContext, current, waitForCompletion = false, scheduledFire = true)
+                    ScheduledAgentRunner.run(
+                        appContext, current,
+                        waitForCompletion = false, scheduledFire = true, lateMs = lateMs,
+                    )
                 }
             } catch (t: Throwable) {
                 // Includes TimeoutCancellationException. The task stays
@@ -126,5 +141,8 @@ class ScheduledTaskAlarmReceiver : BroadcastReceiver() {
          * being ~100x more than the handoff actually needs.
          */
         private const val HANDOFF_TIMEOUT_MS = 8_000L
+
+        /** [self-improve 2026-12-19 L] A delivery later than this is logged as late. */
+        private const val LATE_WARN_MS = 60_000L
     }
 }

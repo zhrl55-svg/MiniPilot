@@ -246,6 +246,29 @@ class DebugRPCHandler(private val context: Context) {
                 }
                 handleShizukuExec(params)
             }
+            // [self-improve 2026-12-19] Direct invocation of any registered
+            // native offload handler (minis-debug, android-speak, ...).
+            "debug.offload.exec" -> {
+                if (!BuildConfig.DEV_TOOLS) {
+                    throw RPCException(-32601, "Method not found: $method. Call 'rpc.discover' to list available methods.")
+                }
+                handleOffloadExec(params)
+            }
+            // [self-improve 2026-12-19] Guard classification + policy plan
+            // without a chat/model, for real-device verification.
+            "debug.guard.classify" -> {
+                if (!BuildConfig.DEV_TOOLS) {
+                    throw RPCException(-32601, "Method not found: $method. Call 'rpc.discover' to list available methods.")
+                }
+                handleGuardClassify(params)
+            }
+            // [self-improve 2026-12-19] Local volume controller (readback).
+            "debug.volume" -> {
+                if (!BuildConfig.DEV_TOOLS) {
+                    throw RPCException(-32601, "Method not found: $method. Call 'rpc.discover' to list available methods.")
+                }
+                handleVolumeDebug(params)
+            }
             // [T-android-a11y-action-loop] Direct harness for the accessibility
             // CLI: ui dump --interactive, tap verification and the action
             // journal can be exercised without an in-shell prompt.
@@ -1583,6 +1606,88 @@ class DebugRPCHandler(private val context: Context) {
             put("exitCode", result.exitCode)
             put("output", result.output)
             put("argv", JSONArray(argvTail))
+        }
+    }
+
+    /**
+     * [self-improve 2026-12-19] Direct invocation of any registered native
+     * offload handler (`minis-debug`, `android-speak`, ...). Params:
+     * `name` (registered CLI name) and `args` (argv past argv[0]).
+     */
+    private fun handleOffloadExec(params: JSONObject): JSONObject {
+        val name = params.optString("name", "").trim()
+        if (name.isEmpty()) throw RPCException(-32602, "Missing 'name'")
+        val arr = params.optJSONArray("args")
+            ?: throw RPCException(-32602, "Missing 'args' (array of strings)")
+        val argvTail = List(arr.length()) { arr.optString(it) }
+        val argv = listOf(name) + argvTail
+        val sessionId = params.optString("sessionId", "").ifEmpty { null }
+        val result = com.openminis.app.sandbox.NativeOffloadServer.invokeRegisteredHandlerForDebug(
+            name, argv, sessionId = sessionId,
+        ) ?: throw RPCException(-32602, "No registered offload handler named '$name'")
+        return JSONObject().apply {
+            put("exitCode", result.exitCode)
+            put("output", result.output)
+            put("argv", JSONArray(argvTail))
+        }
+    }
+
+    /**
+     * [self-improve 2026-12-19] Classify a tool call through the real Guard +
+     * ApprovalPolicy without a model round-trip (real-device verification of
+     * the money / rm -rf guardrails).
+     */
+    private fun handleGuardClassify(params: JSONObject): JSONObject {
+        val tool = params.optString("tool", "").trim()
+        if (tool.isEmpty()) throw RPCException(-32602, "Missing 'tool'")
+        val args = params.optJSONObject("args") ?: JSONObject()
+        val argsJson = args.toString()
+        val verdict = com.openminis.app.agent.guard.Guard.classify(tool, argsJson)
+        val mode = params.optString("mode", "").ifEmpty { null }?.let {
+            com.openminis.app.agent.guard.ApprovalPolicy.Mode.parse(it)
+        } ?: com.openminis.app.agent.guard.ApprovalPolicy.mode(context)
+        val readOnly = com.openminis.app.agent.guard.Guard.readOnlyCall(tool, argsJson, verdict)
+        val command = if (tool == "shell_execute") args.optString("command", "") else ""
+        val safeCleanup = tool == "shell_execute" &&
+            com.openminis.app.agent.guard.ApprovalPolicy.safeCleanupScope(command) != null
+        val outcome = com.openminis.app.agent.guard.ApprovalPolicy.plan(
+            mode = mode,
+            level = verdict.level,
+            readOnly = readOnly,
+            hasRule = false,
+            sessionAllowed = false,
+            safeCleanup = safeCleanup,
+        )
+        return JSONObject().apply {
+            put("tool", tool)
+            put("mode", mode.wire)
+            put("level", verdict.level.name)
+            put("rule", verdict.rule)
+            put("evidence", verdict.evidence)
+            put("readOnly", readOnly)
+            put("safeCleanup", safeCleanup)
+            put("outcome", outcome.name)
+            put("needsCard", outcome == com.openminis.app.agent.guard.ApprovalPolicy.Outcome.ASK)
+        }
+    }
+
+    /**
+     * [self-improve 2026-12-19] Local volume controller (same path as
+     * local_capability volume): `{action: set|adjust|status, percent?, stream?}`.
+     */
+    private fun handleVolumeDebug(params: JSONObject): JSONObject {
+        val action = params.optString("action", "status").trim().lowercase()
+        val stream = params.optString("stream", "").takeIf { it.isNotBlank() }
+        val controller = com.openminis.app.assistant.execution.VolumeController.get(context)
+        val result = when (action) {
+            "set" -> controller.set(params.optInt("percent", 0), stream)
+            "adjust" -> controller.adjust(params.optInt("percent", 0), stream)
+            else -> controller.status(stream)
+        }
+        return JSONObject().apply {
+            put("action", action)
+            put("success", result.success)
+            put("message", result.message)
         }
     }
 

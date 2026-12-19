@@ -906,12 +906,28 @@ class BrowserTabPool(private val context: Context) : BrowserTabPoolRegistry.Regi
             // overwrites mid-flight when it spawns a fresh tab for a concurrent
             // navigate. Without this the agent had to guess tab_id for its
             // follow-up reads/scrolls and routinely picked the wrong tab.
+            // [self-improve 2026-12-14-0e8cc9f4-1] An explicit tab_id that
+            // named no existing tab fell back to the default/selected tab
+            // silently (the agent asked tab_id=0 and got tab_id=1 with no
+            // explanation). Keep the fallback — strict-schema providers fill
+            // tab_id: 0 on every call — but say plainly which tab was used.
+            val tabNote = if (input.tabId != null && input.tabId != tab.id) {
+                "Note: requested tab_id=${input.tabId} does not exist; used tab ${tab.id}" +
+                    " (existing: ${_tabs.value.map { it.id }.sorted().joinToString(", ")}).\n"
+            } else {
+                null
+            }
             val withRebuild = if (rebuildNote != null) {
                 withDialogs.copy(text = withRebuildNote(rebuildNote, withDialogs.text))
             } else {
                 withDialogs
             }
-            stampTabId(withRebuild.copy(pageURL = tab.manager.currentURL.value), tab.id)
+            val withTabNote = if (tabNote != null) {
+                withRebuild.copy(text = tabNote + withRebuild.text)
+            } else {
+                withRebuild
+            }
+            stampTabId(withTabNote.copy(pageURL = tab.manager.currentURL.value), tab.id)
         } finally {
             tab.lastActivityDate = Date()
             if (implicitTab) {

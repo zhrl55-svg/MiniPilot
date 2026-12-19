@@ -17,6 +17,7 @@ import io
 import json
 import mimetypes
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -128,28 +129,104 @@ class Journal:
             print(f"journal write failed: {exc}", file=sys.stderr)
 
 
+_MSYS_DRIVE = re.compile(r"^/([A-Za-z])(?:/(.*))?$")
+
+
+def _normalize_input_path(value: str) -> str:
+    """Translate a Git Bash / MSYS drive path (`/d/minis-src/x`) on Windows."""
+    v = value.strip()
+    if os.name == "nt":
+        m = _MSYS_DRIVE.match(v)
+        if m:
+            drive = m.group(1).upper()
+            rest = (m.group(2) or "").replace("/", "\\")
+            return f"{drive}:\\{rest}" if rest else f"{drive}:\\"
+    return v
+
+
+def _require_str(args: dict[str, Any], key: str, action: str) -> str:
+    """Read a required string argument and name the broken field on error."""
+    if key not in args or args.get(key) is None:
+        raise ActionError("bad_frame", f"{action} needs args.{key} (expected string, got missing)")
+    raw = args.get(key)
+    if not isinstance(raw, str):
+        raise ActionError(
+            "bad_frame",
+            f"{action} args.{key} must be a string, got {type(raw).__name__}: {raw!r}"[:240],
+        )
+    if not raw.strip():
+        raise ActionError("bad_frame", f"{action} args.{key} is empty (expected a non-empty string)")
+    return raw
+
+
+def _suspicious_chars(text: str) -> int:
+    """Count control/replacement/Latin-extended chars that betray mojibake."""
+    return sum(
+        1 for ch in text
+        if ch == "\ufffd" or ("\u0080" <= ch <= "\u02ff")
+    )
+
+
+def _cjk_chars(text: str) -> int:
+    return sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+
+
+def _decode_line(chunk: bytes) -> str:
+    """Decode one line, preferring UTF-8 unless it looks like GBK read as UTF-8."""
+    u: str | None = None
+    try:
+        u = chunk.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    if u is not None and (_suspicious_chars(u) == 0 or _cjk_chars(u) > 0):
+        return u
+    g: str | None = None
+    try:
+        g = chunk.decode("gb18030")
+    except (UnicodeDecodeError, LookupError):
+        pass
+    if g is not None and _suspicious_chars(g) == 0:
+        return g
+    if u is not None:
+        return u
+    if g is not None:
+        return g
+    return chunk.decode("utf-8", errors="replace")
+
+
 def _decode(raw: bytes) -> str:
+    """Decode process output, tolerating mixed UTF-8 and GBK streams.
+
+    [self-improve 2026-12-19 D] A Git Bash pipeline can emit UTF-8 (bash
+    builtins) and GBK (Windows tools) in the same byte stream. The old code
+    tried utf-8 for the whole buffer, then gbk for the whole buffer, then
+    latin-1 — so one GBK line turned every UTF-8 Chinese line into mojibake.
+    Some GBK Chinese byte pairs are also valid UTF-8 (`模式` = C4 A3 CA BD →
+    `ģʽ`), so a line that decodes as UTF-8 with suspicious Latin-extended
+    chars and no CJK is re-tried as GB18030.
+    """
     if not raw:
         return ""
-    for encoding in ("utf-8", sys.getfilesystemencoding() or "utf-8", "gbk", "latin-1"):
-        try:
-            return raw.decode(encoding)
-        except (UnicodeDecodeError, LookupError):
-            continue
-    return raw.decode("utf-8", errors="replace")
+    try:
+        whole = raw.decode("utf-8")
+        if _suspicious_chars(whole) == 0:
+            return whole
+    except UnicodeDecodeError:
+        pass
+    return "".join(_decode_line(chunk) for chunk in raw.splitlines(keepends=True))
 
 
 def _where(program: str) -> list[str]:
     """Windows `where <program>` as a list of paths (empty when not found)."""
     try:
         out = subprocess.run(
-            ["where", program], capture_output=True, text=True, timeout=5,
+            ["where", program], capture_output=True, timeout=5,
         )
     except (OSError, subprocess.SubprocessError):
         return []
     if out.returncode != 0:
         return []
-    return [line.strip() for line in (out.stdout or "").splitlines() if line.strip()]
+    return [line.strip() for line in _decode(out.stdout or b"").splitlines() if line.strip()]
 
 
 #: Git Bash candidates on Windows, in probe order.
@@ -747,7 +824,15 @@ class Executor:
         return await handler(args)
 
     def _path(self, value: str | None, default: str = ".") -> str:
-        candidate = os.path.abspath(os.path.join(self.cfg.root, value or default))
+        # [self-improve 2026-12-09-7b3e2e64-4 / 2026-12-03-42c5e399-04]
+        # Git Bash paths like `/d/minis-src/...` were joined onto the root as
+        # `D:\\d\\minis-src\\...` (an extra `d`) and refused. Translate an
+        # MSYS drive path to its Windows form first.
+        raw = _normalize_input_path(value or default)
+        if os.path.isabs(raw) or (os.name == "nt" and len(raw) >= 2 and raw[1] == ":"):
+            candidate = os.path.abspath(raw)
+        else:
+            candidate = os.path.abspath(os.path.join(self.cfg.root, raw))
         # `device.roots` is an allow-list of EXTRA places files may live;
         # `device.root` always stays allowed. The check is "inside any of
         # them", never "inside all of them".
@@ -756,7 +841,7 @@ class Executor:
             raise ActionError(
                 "not_allowed",
                 f"path is outside this executor's root: {candidate} "
-                f"(allowed: {', '.join(roots)})",
+                f"(allowed roots: {', '.join(roots)})",
             )
         return candidate
 
@@ -778,7 +863,7 @@ class Executor:
         }
 
     async def _do_mode_set(self, args: dict[str, Any]) -> dict[str, Any]:
-        target = str(args.get("mode") or "").strip().lower()
+        target = _require_str(args, "mode", "mode.set").strip().lower()
         if target not in policy.RUNTIME_MODES:
             raise ActionError("bad_frame", f"mode must be one of {', '.join(policy.RUNTIME_MODES)}")
         previous = self.gate.current_mode()
@@ -790,9 +875,7 @@ class Executor:
         return {"rules": self.gate.rules(), "file": self.gate.allow_file}
 
     async def _do_rules_remove(self, args: dict[str, Any]) -> dict[str, Any]:
-        key = str(args.get("key") or "").strip()
-        if not key:
-            raise ActionError("bad_frame", "rules.remove needs args.key")
+        key = _require_str(args, "key", "rules.remove").strip()
         self.gate.remove_rule(key)
         return {"key": key, "removed": True}
 
@@ -801,9 +884,7 @@ class Executor:
         return {"cleared": True}
 
     async def _do_shell(self, args: dict[str, Any]) -> dict[str, Any]:
-        command = str(args.get("command") or "")
-        if not command.strip():
-            raise ActionError("bad_frame", "shell needs args.command")
+        command = _require_str(args, "command", "shell")
         cwd = self._path(str(args.get("cwd") or "."))
         if not os.path.isdir(cwd):
             raise ActionError("bad_frame", f"cwd does not exist: {cwd}")
@@ -944,7 +1025,7 @@ class Executor:
         return body
 
     async def _do_file_get(self, args: dict[str, Any]) -> dict[str, Any]:
-        target = self._path(str(args.get("path") or ""))
+        target = self._path(_require_str(args, "path", "file.get"))
         if not os.path.isfile(target):
             raise ActionError("bad_frame", f"no such file: {target}")
         size = os.path.getsize(target)
@@ -967,10 +1048,13 @@ class Executor:
         }
 
     async def _do_file_put(self, args: dict[str, Any]) -> dict[str, Any]:
-        target = self._path(str(args.get("path") or ""))
+        target = self._path(_require_str(args, "path", "file.put"))
         raw = args.get("data")
         if not isinstance(raw, str):
-            raise ActionError("bad_frame", "file.put needs args.data (base64)")
+            raise ActionError(
+                "bad_frame",
+                f"file.put args.data must be a base64 string, got {type(raw).__name__}",
+            )
         try:
             blob = base64.b64decode(raw, validate=True)
         except Exception as exc:  # noqa: BLE001

@@ -35,6 +35,51 @@ class HubCallToolTest {
         assertEquals(0, HubCallTool.actionArgs(JSONObject()).length())
     }
 
+    /** [self-improve 2026-12-19 B] Double-encoded args still decode. */
+    @Test
+    fun `double encoded args string is unwrapped`() {
+        val inner = JSONObject().put("command", "echo hi").toString()
+        val twice = JSONObject.quote(inner)
+        val args = JSONObject().put("args", twice)
+        assertEquals("echo hi", HubCallTool.actionArgs(args).optString("command"))
+    }
+
+    @Test
+    fun `args problems name the field and the actual type`() {
+        val placeholder = HubCallTool.actionArgsProblem(
+            JSONObject().put("args", "shell"), "shell",
+        )
+        assertNotNull(placeholder)
+        assertTrue(placeholder!!.contains("args"))
+        assertTrue(placeholder.contains("String"))
+
+        val broken = HubCallTool.actionArgsProblem(
+            JSONObject().put("args", "not json"), "shell",
+        )
+        assertNotNull(broken)
+        assertTrue(broken!!.contains("JSON 对象"))
+
+        val missing = HubCallTool.actionArgsProblem(
+            JSONObject().put("args", JSONObject()), "shell",
+        )
+        assertNotNull(missing)
+        assertTrue(missing!!.contains("args.command"))
+
+        val wrongType = HubCallTool.actionArgsProblem(
+            JSONObject().put("args", JSONObject().put("command", 42)), "shell",
+        )
+        assertNotNull(wrongType)
+        assertTrue(wrongType!!.contains("args.command"))
+        assertTrue(wrongType.contains("number"))
+
+        assertNull(
+            HubCallTool.actionArgsProblem(
+                JSONObject().put("args", JSONObject().put("command", "ls")), "shell",
+            ),
+        )
+        assertNull(HubCallTool.actionArgsProblem(JSONObject(), "info"))
+    }
+
     /**
      * The PC side grew `mode.set` but this allowlist is checked on the phone
      * before anything leaves the device, so a missing entry means the call

@@ -87,6 +87,8 @@ object ScheduledAgentRunner {
         task: ScheduledTask,
         waitForCompletion: Boolean = true,
         scheduledFire: Boolean = false,
+        /** [self-improve 2026-12-19 L] How late this fire is vs its slot. */
+        lateMs: Long? = null,
     ): String? {
         // [T-android-scheduled-lateinit-crash-156] `as? MinisApp` only rules out
         // a null / wrong-type Application — it does NOT mean the Application is
@@ -151,7 +153,7 @@ object ScheduledAgentRunner {
             if (!waitForCompletion) {
                 bgScope.launch {
                     if (registry.awaitChildSlot(parentSid, CHILD_SLOT_WAIT_MS)) {
-                        run(context, task, waitForCompletion = false, scheduledFire = scheduledFire)
+                        run(context, task, waitForCompletion = false, scheduledFire = scheduledFire, lateMs = lateMs)
                     } else {
                         AppLogger.warning(TAG, "task ${task.id}: no sub agent slot freed in ${CHILD_SLOT_WAIT_MS / 60_000} min for parent ${parentSid.take(8)} — fire skipped, cap not exceeded")
                     }
@@ -174,7 +176,7 @@ object ScheduledAgentRunner {
         AppLogger.info(
             TAG,
             "running task=${task.id} label=\"${task.label}\" " +
-                "mode=${task.targetMode.encode()} session=$sessionId wait=$waitForCompletion",
+                "mode=${task.targetMode.encode()} session=$sessionId wait=$waitForCompletion late=${lateMs ?: 0}ms",
         )
 
         // [T-scheduled-active-session-android] The fire counts as running until
@@ -192,7 +194,7 @@ object ScheduledAgentRunner {
             // untranslated English.
             val preview = (result.responseText ?: "").take(200).ifBlank { null }
             val ok = result.status != "Error" && result.status != "Timeout" && result.status != "Rejected"
-            ScheduledTaskManager(app).markFired(task.id, sessionId, preview, ok = ok, firedAt = firedAt)
+            ScheduledTaskManager(app).markFired(task.id, sessionId, preview, ok = ok, firedAt = firedAt, lateMs = lateMs)
             // [T-android-scheduled-triggers] Tasks waiting on this one run
             // once its whole schedule is over.
             if (scheduledFire) ScheduledCompletionTriggers.onScheduledRunFinished(app, task.id, result.responseText)
@@ -216,7 +218,7 @@ object ScheduledAgentRunner {
             // untranslated English.
             val preview = (result.responseText ?: "").take(200).ifBlank { null }
             val ok = result.status != "Error" && result.status != "Timeout" && result.status != "Rejected"
-            ScheduledTaskManager(app).markFired(task.id, sessionId, preview, ok = ok, firedAt = firedAt)
+            ScheduledTaskManager(app).markFired(task.id, sessionId, preview, ok = ok, firedAt = firedAt, lateMs = lateMs)
             // [T-android-scheduled-triggers] Tasks waiting on this one run
             // once its whole schedule is over.
             if (scheduledFire) ScheduledCompletionTriggers.onScheduledRunFinished(app, task.id, result.responseText)

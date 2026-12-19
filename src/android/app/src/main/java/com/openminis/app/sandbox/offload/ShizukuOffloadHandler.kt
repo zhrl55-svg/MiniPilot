@@ -681,7 +681,12 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
     private fun inputTap(x: String?, y: String?, args: OffloadArgs): NativeOffloadResult {
         if (x.isNullOrBlank() || y.isNullOrBlank()) return errEnvelope("INVALID_ARGS", "input tap <x> <y>", args)
         val r = ShizukuManager.runProcess(arrayOf("input", "tap", x, y))
-        return if (r.exitCode == 0) okEnvelope(JSONObject().put("tap", "$x,$y"), args)
+        // [self-improve 2026-12-12-ffcff0f9-1] `input tap` exits 0 even when
+        // the event is dropped on a virtual display / freeform window. Say so
+        // in the result so a silent no-op is observable and actionable.
+        return if (r.exitCode == 0) okEnvelope(
+            JSONObject().put("tap", "$x,$y").put("note", INPUT_SILENT_NOTE), args,
+        )
         else errEnvelope("OPERATION_FAILED", failMessage(r), args)
     }
 
@@ -690,7 +695,9 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
         val cmd = mutableListOf("input", "swipe", coords[0], coords[1], coords[2], coords[3])
         args.get("duration")?.let { cmd.add(it) }
         val r = ShizukuManager.runProcess(cmd.toTypedArray())
-        return if (r.exitCode == 0) okEnvelope(JSONObject().put("swipe", coords.take(4)), args)
+        return if (r.exitCode == 0) okEnvelope(
+            JSONObject().put("swipe", coords.take(4)).put("note", INPUT_SILENT_NOTE), args,
+        )
         else errEnvelope("OPERATION_FAILED", failMessage(r), args)
     }
 
@@ -928,20 +935,85 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
             .put("stdout", r.stdout)
             .put("stderr", r.stderr)
             .put("combined", r.combined)
+        // [self-improve 2026-12-18-65052de0-1] `cmd media_session volume --set`
+        // prints "will set volume to index=N" and exits 0 even on devices
+        // (Huawei ELS-AN00) where the stream value never changes. Read it
+        // back and refuse to report a fake success.
+        if (verifyVolumeSet(cmd, r.exitCode, data) == false) {
+            val obj = JSONObject().put("ok", false)
+                .put("error", JSONObject()
+                    .put("code", "VOLUME_SET_NOT_APPLIED")
+                    .put(
+                        "message",
+                        "命令退出 0，但回读不一致：请求档位 ${data.optInt("requestedIndex")}，" +
+                            "实际仍是 ${data.optInt("readbackIndex")}。`cmd media_session volume --set` " +
+                            "在这台设备上没有生效（华为常见）；请改用 App 内音量能力（local_capability volume）" +
+                            "或按音量键，不要把这个 exit 0 当成功。",
+                    ))
+                .put("data", data)
+            val body = OffloadOutput.formatBody(obj.toString(2), args)
+            return NativeOffloadResult(1, body + "\n")
+        }
         return if (r.exitCode == 0) {
             okEnvelope(data, args)
         } else {
-            // Surface non-zero exit with the same envelope shape so callers
-            // get stdout/stderr even on failure — many shell tools (e.g.
-            // `settings get` for an unknown key) exit non-zero with content.
+            // [self-improve 2026-12-09-68178cbb-1 / 12-12-ffcff0f9-3] A
+            // pipeline's exit status is its last command's (e.g. `pm list |
+            // grep foo` with no match exits 1). That is the command running
+            // and reporting a non-zero status — NOT an exec/offload failure.
+            // Say so, keep stdout/stderr under data, and use a distinct code.
             val obj = JSONObject().put("ok", false)
                 .put("error", JSONObject()
-                    .put("code", "OPERATION_FAILED")
-                    .put("message", failMessage(r, "exec `$cmd`")))
+                    .put("code", "COMMAND_EXIT_NONZERO")
+                    .put(
+                        "message",
+                        "exec `$cmd` ran and exited with code ${r.exitCode}" +
+                            " (for a pipeline this is the last command's status, e.g. grep found no match). " +
+                            "Output is in data.stdout / data.stderr; append `|| true` if exit 0 is desired." +
+                            (if (r.stderr.isNotBlank()) " stderr: ${r.stderr.take(200)}" else ""),
+                    ))
                 .put("data", data)
             val body = OffloadOutput.formatBody(obj.toString(2), args)
             NativeOffloadResult(r.exitCode, body + "\n")
         }
+    }
+
+    /**
+     * Read back `cmd media_session volume --set N`; returns null when the
+     * command is not a volume-set, true/false when it was verified. Adds
+     * requestedIndex / readbackIndex / readback / verified to [data].
+     */
+    private fun verifyVolumeSet(cmd: String, exitCode: Int, data: JSONObject): Boolean? {
+        if (exitCode != 0) return null
+        val setMatch = Regex("""\bcmd\s+media_session\s+volume\b[^\n;|&]*--set\s+(\d+)""").find(cmd)
+            ?: return null
+        val requested = setMatch.groupValues[1].toIntOrNull() ?: return null
+        val stream = Regex("""--stream\s+(\d+)""").find(cmd)?.groupValues?.get(1) ?: "3"
+        var actual: Int? = null
+        var lastOut = ""
+        repeat(3) { attempt ->
+            val check = runCatching {
+                ShizukuManager.runProcess(
+                    arrayOf("sh", "-c", "cmd media_session volume --stream $stream --get"),
+                    timeoutMs = 10_000L,
+                )
+            }.getOrNull() ?: return null
+            lastOut = check.stdout.trim()
+            actual = Regex("""volume is (\d+)""").find(check.stdout)?.groupValues?.get(1)?.toIntOrNull()
+            if (actual == requested) {
+                data.put("readback", lastOut)
+                data.put("readbackIndex", actual)
+                data.put("requestedIndex", requested)
+                data.put("verified", true)
+                return true
+            }
+            if (attempt < 2) runCatching { Thread.sleep(150) }
+        }
+        data.put("readback", lastOut)
+        data.put("readbackIndex", actual ?: -1)
+        data.put("requestedIndex", requested)
+        data.put("verified", false)
+        return false
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────
@@ -1204,7 +1276,16 @@ Usage:
   android-shizuku-cli input swipe <x1> <y1> <x2> <y2> [--duration MS]
   android-shizuku-cli input key <KEYCODE> [--long-press]
   android-shizuku-cli input text <text>
+
+NOTE: on a virtual display or a freeform/small-window app `input` may exit 0
+while the event is silently dropped. If the UI does not react, use
+`android-a11y-cli tap <node|text|xy>` instead (accessibility node action).
 """
+
+        /** [self-improve 2026-12-12-ffcff0f9-1] Returned with every input* success. */
+        private const val INPUT_SILENT_NOTE =
+            "input 事件在虚拟屏/小窗(freeform)下可能静默无效（exit 0 但未送达）；" +
+                "若界面无反应，请改用 android-a11y-cli tap/gesture。"
 
         private const val NOTIFICATION_HELP = """notification — system notifications.
 

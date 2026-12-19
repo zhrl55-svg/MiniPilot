@@ -384,9 +384,10 @@ object NewsSearchTool {
     internal fun normalizeQuery(raw: String): String {
         var q = raw.trim()
         val prefixes = listOf(
-            "帮我搜一下", "帮我搜索", "帮我看看", "帮我看一下", "搜一下", "搜索一下", "搜索",
-            "搜", "查一下", "查查", "查询", "看看", "看一下", "找一下", "帮我找",
-            "请搜", "请查", "来点", "说说", "讲讲", "播报一下", "播报",
+            "帮我查一下", "帮我查一查", "帮我搜一下", "帮我找一下", "帮我搜索", "帮我看看", "帮我看一下",
+            "帮我查", "帮我搜", "帮我找", "给我查一下", "给我看看", "给我找一下", "我想看", "我要看",
+            "搜一下", "搜索一下", "搜索", "搜", "查一下", "查一查", "查查", "查询", "看看", "看一下",
+            "找一下", "请搜", "请查", "来点", "说说", "讲讲", "播报一下", "播报",
             "最新的", "最新", "最近的", "最近",
         )
         for (prefix in prefixes.sortedByDescending { it.length }) {
@@ -409,6 +410,18 @@ object NewsSearchTool {
         // latest-headlines default instead of searching for a stop word.
         q = q.replace(Regex("^[的了啊呀哦呢嘛着过]+"), "").trim()
         q = q.replace(Regex("\\s[的了啊呀哦呢嘛着过]\\s"), " ").trim()
+        // "国际上的" -> "国际" (a trailing 上的/方面 is sentence glue, not a topic).
+        q = q.replace(Regex("(?:上的|方面|领域|相关)$"), "").trim()
+
+        // [self-improve 2026-12-12-efc3d29e-1] A whole sentence ("查一下今天的
+        // 国际新闻") must never reach the feed verbatim: it matched unrelated
+        // schedules. If a command word or an over-long phrase survived the
+        // prefix strip, fall through to the topic map below.
+        if (q.length > 20 ||
+            Regex("帮我|给我|查一下|查一查|搜一下|搜索|看一下|看看|播报|说说|讲讲|今天|今日|最近").containsMatchIn(q)
+        ) {
+            q = ""
+        }
 
         if (q.isBlank()) {
             return when {
