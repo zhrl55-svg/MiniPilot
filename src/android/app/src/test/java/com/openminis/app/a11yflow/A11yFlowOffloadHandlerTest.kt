@@ -840,6 +840,31 @@ class A11yFlowOffloadHandlerTest {
     }
 
     @Test
+    fun `input not verified is terminal and never returns a resumable handoff`() {
+        // 写后回读失败说明这次写入结果不确定：交给 agent 接手会导致再次输入，
+        // 因此该失败码必须与其他安全边界错误一样终止，不能走 advisory handoff。
+        var inputCalls = 0
+        val driver = object : A11yDriver by FlowDriver() {
+            override fun inputText(target: A11yTarget?, text: String): A11yOutcome {
+                inputCalls++
+                return A11yOutcome(
+                    A11yStatus.FAILED,
+                    pocketagent.engines.a11y.A11yFailureReason.INPUT_NOT_VERIFIED,
+                )
+            }
+        }
+        val result = run(handler(driver = driver), *orderArgs("add_to_cart"))
+
+        assertEquals(result.output, 4, result.exitCode)
+        val body = JSONObject(result.output)
+        assertFalse("写后回读失败不得返回可续跑交接: $body", body.getBoolean("ok"))
+        val error = body.getJSONObject("error")
+        assertEquals("E_FLOW_INPUT_NOT_VERIFIED", error.getString("code"))
+        assertFalse("不得产生可续跑票据", JSONObject(result.output).toString().contains("resume"))
+        assertEquals(1, inputCalls)
+    }
+
+    @Test
     fun `resume finishes the remaining steps with the original result shape`() {
         val driver = FlowDriver(multiSpec = true)
         val handler = handler(driver = driver)

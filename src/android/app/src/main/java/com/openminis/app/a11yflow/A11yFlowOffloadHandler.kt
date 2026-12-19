@@ -639,9 +639,9 @@ class A11yFlowOffloadHandler(
     /**
      * advisory 流程的步骤失败是否允许交还 agent。
      *
-     * 敏感页、越权、金额闸门和参数错误必须保持终止：把它们变成“接手”会
-     * 绕过安全边界。其余步骤级失败（找不到/多规格/价格不可读/超时等）都
-     * 可以在保留现场的前提下交还。
+     * 敏感页、越权、金额闸门、参数错误和写后回读失败必须保持终止：
+     * 把它们变成“接手”会绕过安全边界，或让 agent 再次输入不确定的编辑。
+     * 其余步骤级失败（找不到/多规格/价格不可读/超时等）都可以在保留现场的前提下交还。
      */
     private fun handoffEligible(failed: A11yFlowResult.Failed): Boolean {
         if (failed.requiresHuman) return false
@@ -1680,7 +1680,8 @@ class A11yFlowOffloadHandler(
 
         /**
          * 这些失败必须保持终止：敏感页/越权/金额闸门/参数错误不能变成
-         * “agent 接手”来绕过原有安全边界。
+         * “agent 接手”来绕过原有安全边界。写后回读不一致同样终止：
+         * 交给 agent 接手会导致它再次输入，把不确定的编辑变成重复提交。
          */
         private val TERMINAL_FAILURE_CODES = setOf(
             "E_FLOW_SENSITIVE_BLOCKED",
@@ -1689,6 +1690,7 @@ class A11yFlowOffloadHandler(
             "E_FLOW_AMOUNT_EXCEEDED",
             "E_FLOW_AMOUNT_MISMATCH",
             "E_FLOW_PARAM_INVALID",
+            "E_FLOW_INPUT_NOT_VERIFIED",
         )
 
         /**
