@@ -1,59 +1,59 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" tests="53" skipped="0" failures="0" errors="0" timestamp="2026-12-19T03:33:19" hostname="ASUS" time="13.166">
+<testsuite name="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" tests="53" skipped="0" failures="0" errors="0" timestamp="2026-12-19T03:46:31" hostname="ASUS" time="16.114">
   <properties/>
-  <testcase name="ensure home opens more on a loading shell without waiting for a grace period" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.012"/>
+  <testcase name="ensure home opens more on a loading shell without waiting for a grace period" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.011"/>
   <testcase name="resume after handoff fails closed when the quantity is unreadable" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.014"/>
   <testcase name="checkout amount reads split symbol and digits on the submit row" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
   <testcase name="select product fails when cart delta does not match price times quantity" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.017"/>
   <testcase name="checkout amount falls back to zero bounds bottom total" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.0"/>
-  <testcase name="ensure home treats a blank package snapshot as loading instead of out of scope" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
+  <testcase name="ensure home treats a blank package snapshot as loading instead of out of scope" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
   <testcase name="ensure home matches markers surrounded by extra text" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.0"/>
   <testcase name="ensure home does not launch the manager when the tree is temporarily unavailable" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
   <testcase name="ensure home taps reenter in the host menu instead of the menu header" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
   <testcase name="ensure home taps the Huawei one tap login label" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
   <testcase name="resume after handoff rejects a quantity mismatch" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
-  <testcase name="ensure home does not tap the title on a product results page" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="3.002"/>
-  <testcase name="select product retries while the results page is still loading" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.013"/>
+  <testcase name="ensure home does not tap the title on a product results page" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="3.001"/>
+  <testcase name="select product retries while the results page is still loading" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.007"/>
   <testcase name="ensure home hard vetoes a manager page that also contains home markers" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
-  <testcase name="select product fails closed when cart total disagrees with unit price" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.016"/>
-  <testcase name="select product fails when scroll leaves the screen unchanged" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.003"/>
-  <testcase name="ensure home extends the wait window after entering from center" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.004"/>
+  <testcase name="select product fails closed when cart total disagrees with unit price" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
+  <testcase name="select product fails when scroll leaves the screen unchanged" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
+  <testcase name="ensure home extends the wait window after entering from center" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
   <testcase name="ensure home dismisses a Huawei login prompt shown over the home page" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
-  <testcase name="resume after handoff starts at the failed step and keeps the result shape" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.004"/>
-  <testcase name="select product fails clearly for a multi spec product" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
-  <testcase name="select product keeps existing cart items and verifies only the delta" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.003"/>
-  <testcase name="ensure home opens more on an unclassified non home page" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.003"/>
-  <testcase name="checkout above max amount stops before submit" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.004"/>
+  <testcase name="resume after handoff starts at the failed step and keeps the result shape" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
+  <testcase name="select product fails clearly for a multi spec product" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
+  <testcase name="select product keeps existing cart items and verifies only the delta" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
+  <testcase name="ensure home opens more on an unclassified non home page" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
+  <testcase name="checkout above max amount stops before submit" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
   <testcase name="select product stops after two failed store navigations" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.003"/>
-  <testcase name="select product waits without scrolling when candidate is horizontally off screen" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.006"/>
-  <testcase name="ensure home enters meituan from a center whose window name is numeric" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
+  <testcase name="select product waits without scrolling when candidate is horizontally off screen" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.003"/>
+  <testcase name="ensure home enters meituan from a center whose window name is numeric" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
   <testcase name="add_to_cart executes search input product tap and point tap" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
-  <testcase name="select product taps the card of the selected store when titles repeat" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.01"/>
-  <testcase name="select product scrolls up for candidate above viewport before tap" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.003"/>
+  <testcase name="select product taps the card of the selected store when titles repeat" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.004"/>
+  <testcase name="select product scrolls up for candidate above viewport before tap" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
   <testcase name="resume after handoff reports the page title and quantity on a match" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
   <testcase name="checkout amount polls through a transient shell snapshot" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
-  <testcase name="checkout amount falls back to subtotal row" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.004"/>
-  <testcase name="resume after handoff rejects a selection whose title is not in the cart" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
-  <testcase name="ambiguous product title waits then fails closed" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.004"/>
+  <testcase name="checkout amount falls back to subtotal row" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
+  <testcase name="select product scroll interrupted mid polling fails immediately with user interrupted" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="3.003"/>
+  <testcase name="resume after handoff rejects a selection whose title is not in the cart" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.0"/>
+  <testcase name="ambiguous product title waits then fails closed" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
   <testcase name="ensure home uses description-only more and reenter labels" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="2.002"/>
   <testcase name="ensure home performs no action when the home markers are present" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.0"/>
-  <testcase name="select product adds when unit price is below min order" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
+  <testcase name="select product adds when unit price is below min order" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
   <testcase name="ensure home never launches the center after the app was already in scope" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
-  <testcase name="ensure home opens more on a results page with product candidates" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="2.0"/>
+  <testcase name="ensure home opens more on a results page with product candidates" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="2.001"/>
   <testcase name="checkout_confirm above max amount fails before any submit" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.0"/>
   <testcase name="missing param fails closed" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.0"/>
   <testcase name="ensure home does not re-tap the center entry while the RPK reloads" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
-  <testcase name="select product scrolls down for candidate below viewport before tap" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
-  <testcase name="ensure home does not tap the store title on a store page" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="3.0"/>
+  <testcase name="select product scrolls down for candidate below viewport before tap" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
+  <testcase name="ensure home does not tap the store title on a store page" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="3.002"/>
   <testcase name="select product fails when price is unreadable" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
   <testcase name="select product adds requested quantity and verifies cart total" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
   <testcase name="checkout_confirm stops at the confirm page without submitting" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.0"/>
-  <testcase name="ensure home launches the center only once per run" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
-  <testcase name="ensure home never backs out of a search subpage" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="3.001"/>
+  <testcase name="ensure home launches the center only once per run" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
+  <testcase name="ensure home never backs out of a search subpage" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="3.0"/>
   <testcase name="select product enters the store page instead of adding from the results card" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
-  <testcase name="ensure home opens more after a loading shell stays stuck" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.0"/>
-  <testcase name="ensure home recovers from a non clickable quickapp entry" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
-  <testcase name="select product interrupted mid polling fails immediately with user interrupted" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.0"/>
+  <testcase name="ensure home opens more after a loading shell stays stuck" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.001"/>
+  <testcase name="ensure home recovers from a non clickable quickapp entry" classname="pocketagent.engines.a11y.A11yOrderFlowRunnerTest" time="0.002"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>

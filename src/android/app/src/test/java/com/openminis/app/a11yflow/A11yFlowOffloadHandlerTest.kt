@@ -366,14 +366,33 @@ class A11yFlowOffloadHandlerTest {
 
     @Test
     fun `mid flow touch interruption stops with E_FLOW_USER_INTERRUPTED and no further actions`() {
-        // 模拟流程已开始执行若干动作后用户碰屏：守卫从此刻起返回 USER_INTERRUPTED。
+        // 候选商品在首屏下方：add_to_cart 的 SelectProduct 轮询必然发 SCROLL。
+        // 在该 SCROLL 动作中模拟用户碰屏，使守卫从 SelectProduct 循环内部开始
+        // 返回 USER_INTERRUPTED。旧实现会把这次 act 失败映射为
+        // E_FLOW_SELECTION_SCROLL_FAILED；修复后立即返回 E_FLOW_USER_INTERRUPTED。
         var interrupted = false
-        val driver = object : A11yDriver by FakeDriver(home) {
-            var acts = 0
+        var actsAtInterrupt = -1
+        val delegate = FlowDriver()
+        val driver = object : A11yDriver by delegate {
+            val acts: Int get() = delegate.acts
+            /** 把结果页商品节点推到视口下方，强制 SelectProduct 走滚动路径。 */
+            override fun snapshot(): A11ySnapshot {
+                val original = delegate.snapshot()
+                if (original.nodes.none { it.text == "可口可乐 500ml" }) return original
+                return original.copy(nodes = original.nodes.map { n ->
+                    when (n.text) {
+                        "可口可乐 500ml" -> n.copy(bounds = "231,2700,523,2753")
+                        "¥3.64" -> n.copy(bounds = "231,2770,355,2813")
+                        else -> n
+                    }
+                })
+            }
             override fun act(intent: pocketagent.engines.a11y.A11yIntent, node: A11yNode?): A11yOutcome {
-                acts++
-                if (acts == 2) interrupted = true
-                return A11yOutcome(A11yStatus.OK)
+                if (intent.action == pocketagent.engines.a11y.A11yAction.SCROLL && !interrupted) {
+                    interrupted = true
+                    actsAtInterrupt = delegate.acts + 1
+                }
+                return delegate.act(intent, node)
             }
         }
         val h = handler(
@@ -382,11 +401,12 @@ class A11yFlowOffloadHandlerTest {
                 if (interrupted) pocketagent.engines.a11y.A11yFailureReason.USER_INTERRUPTED else null
             },
         )
-        val result = run(h, *runArgs)
+        val result = run(h, *orderArgs("add_to_cart"))
         assertEquals(result.output, 4, result.exitCode)
         val error = JSONObject(result.output).getJSONObject("error")
         assertEquals("E_FLOW_USER_INTERRUPTED", error.getString("code"))
-        assertEquals("打断后不得再下发动作", 2, driver.acts)
+        assertTrue("必须在 SelectProduct 滚动时触发打断", actsAtInterrupt > 0)
+        assertEquals("打断后不得再下发动作", actsAtInterrupt, driver.acts)
     }
 
     @Test
