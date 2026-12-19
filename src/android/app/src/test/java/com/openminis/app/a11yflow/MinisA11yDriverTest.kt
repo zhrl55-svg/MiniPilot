@@ -188,4 +188,27 @@ class MinisA11yDriverTest {
         assertEquals(0, MinisA11yDriverPolicy.scrollDelta(A11yDirection.RIGHT))
         assertEquals(0, MinisA11yDriverPolicy.scrollDelta(null))
     }
+
+    @Test
+    fun sensitive_input_types_are_recognized() {
+        // 文本密码 / 可见密码 / 网页密码 / 数字密码：写文本前必须拦下。
+        assertTrue(MinisA11yDriverPolicy.sensitiveInputType(0x81))
+        assertTrue(MinisA11yDriverPolicy.sensitiveInputType(0x91))
+        assertTrue(MinisA11yDriverPolicy.sensitiveInputType(0xe1))
+        assertTrue(MinisA11yDriverPolicy.sensitiveInputType(0x12))
+        // 普通文本、电话、邮箱、URI、纯数字不是敏感字段。
+        assertFalse(MinisA11yDriverPolicy.sensitiveInputType(0x01))
+        assertFalse(MinisA11yDriverPolicy.sensitiveInputType(0x03))
+        assertFalse(MinisA11yDriverPolicy.sensitiveInputType(0x21))
+        assertFalse(MinisA11yDriverPolicy.sensitiveInputType(0x11))
+        assertFalse(MinisA11yDriverPolicy.sensitiveInputType(0x10))
+    }
+
+    @Test
+    fun write_verification_accepts_unobservable_and_matching_text() {
+        // 读不到回读值（节点不可刷新/不暴露文本）时放行，只在明确不一致时失败。
+        assertTrue(MinisA11yDriverPolicy.writeVerification("a", null))
+        assertTrue(MinisA11yDriverPolicy.writeVerification("a", "a"))
+        assertFalse(MinisA11yDriverPolicy.writeVerification("a", "b"))
+    }
 }

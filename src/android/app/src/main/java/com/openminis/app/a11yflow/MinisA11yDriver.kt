@@ -8,6 +8,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.view.accessibility.AccessibilityNodeInfo
 import pocketagent.core.contract.QuickAppLaunchActions
 import pocketagent.engines.a11y.A11yAction
@@ -128,6 +129,19 @@ internal object MinisA11yDriverPolicy {
             }
         }
     }
+
+    /**
+     * 敏感 inputType：文本密码 / 可见密码 / 网页密码 / 数字密码。
+     * 只看 class+variation 位，忽略大小写与自动完成等 flag 位。
+     */
+    private val SENSITIVE_INPUT_MASKS = setOf(0x81, 0x91, 0xe1, 0x12)
+
+    fun sensitiveInputType(inputType: Int): Boolean =
+        (inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)) in SENSITIVE_INPUT_MASKS
+
+    /** 写后回读：读不到（不可刷新/不暴露文本）时放行，只在明确不一致时判失败。 */
+    fun writeVerification(expected: String, observed: String?): Boolean =
+        observed == null || observed == expected
 }
 
 /**
@@ -268,6 +282,10 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
                 is Match.Many -> return failure(A11yFailureReason.AMBIGUOUS_TARGET)
             }
         }
+        // 敏感字段（密码/验证码输入框）一律不写：先拦下，绝不调用 performAction。
+        if (node.isPassword || MinisA11yDriverPolicy.sensitiveInputType(node.inputType)) {
+            return failure(A11yFailureReason.SENSITIVE_BLOCKED)
+        }
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
@@ -276,7 +294,20 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         } catch (_: Throwable) {
             false
         }
-        return if (ok) A11yOutcome(A11yStatus.OK) else failure(A11yFailureReason.DRIVER_ERROR)
+        // 写入失败不重试：再写一次只会把不确定的编辑变成重复提交。
+        if (!ok) return failure(A11yFailureReason.DRIVER_ERROR)
+        // 写后回读：节点不可刷新或不暴露文本时 observed 为 null，按不可观测放行；
+        // 回读到别的文本（含提示文本）才失败，且此时不再重写一次。
+        val observed: String? = runCatching {
+            if (!node.refresh()) null
+            else if (node.isShowingHintText) ""
+            else node.text?.toString()
+        }.getOrNull()
+        return if (MinisA11yDriverPolicy.writeVerification(text, observed)) {
+            A11yOutcome(A11yStatus.OK)
+        } else {
+            failure(A11yFailureReason.INPUT_NOT_VERIFIED)
+        }
     }
 
     override fun tapPoint(x: Int, y: Int): A11yOutcome {
@@ -549,7 +580,8 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
             }
         }
         override val clickable: Boolean = node.isClickable
-        override val sensitive: Boolean? = if (node.isPassword) true else false
+        override val sensitive: Boolean? =
+            if (node.isPassword || MinisA11yDriverPolicy.sensitiveInputType(node.inputType)) true else false
         override val children: List<HostA11yNode>
             get() = (0 until node.childCount).mapNotNull { index ->
                 node.getChild(index)?.let { NodeInfoHost(it, bounds) }
