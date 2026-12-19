@@ -44,6 +44,15 @@ internal object MinisA11yDriverPolicy {
             type != AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
             type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
 
+    /**
+     * [device-verify ALP-AL00/API 29] AccessibilityWindowInfo.getDisplayId() 是
+     * API 30 才有的方法：低版本调用会抛 NoSuchMethodError（Error 不是 Exception，
+     * 会穿透 DebugServer 的 catch(Exception) 并取消整个接受循环）。API < 30 时
+     * 不触碰该 accessor，一律按默认屏处理（Android 11 之前无障碍窗口只在默认屏）。
+     */
+    fun windowDisplayId(apiLevel: Int, readDisplayId: () -> Int): Int =
+        if (apiLevel >= Build.VERSION_CODES.R) readDisplayId() else Display.DEFAULT_DISPLAY
+
     /** 窗口筛选结果：eligible 之外（输入法/副屏）的窗口即使 active 也不参与前台判断。 */
     data class EligibleWindows<T>(val eligible: List<T>, val active: T?)
 
@@ -226,7 +235,9 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         // 先过滤再选 active：不合格窗口（输入法/副屏）即使 active 也不能决定前台包名。
         val selection = MinisA11yDriverPolicy.selectEligibleWindows(
             windows = rawWindows,
-            displayId = { it.displayId },
+            displayId = { window ->
+                MinisA11yDriverPolicy.windowDisplayId(Build.VERSION.SDK_INT) { window.displayId }
+            },
             type = { it.type },
             isActive = { it.isActive },
         )

@@ -359,4 +359,18 @@ class MinisA11yDriverTest {
             ),
         )
     }
+
+    @Test
+    fun `window display id never touches api30 accessor below api30`() {
+        // API 29 设备（ALP-AL00）上 AccessibilityWindowInfo.getDisplayId() 会抛
+        // NoSuchMethodError 并杀死 DebugServer；低版本不得调用该 accessor。
+        var read = false
+        assertEquals(
+            Display.DEFAULT_DISPLAY,
+            MinisA11yDriverPolicy.windowDisplayId(29) { read = true; 7 },
+        )
+        assertFalse("API 29 must not read window.displayId", read)
+        assertEquals(7, MinisA11yDriverPolicy.windowDisplayId(30) { 7 })
+        assertEquals(7, MinisA11yDriverPolicy.windowDisplayId(31) { 7 })
+    }
 }
