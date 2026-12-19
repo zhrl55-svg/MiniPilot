@@ -168,6 +168,10 @@ class A11yFlowOffloadHandler(
     /**
      * 设备屏幕锁保护整个 handle 执行：拿不到锁立即返回 E_DEVICE_BUSY，
      * 不触碰 driver；成功则在 finally 中释放。
+     *
+     * [JR-09] 点击位置叠加层也在这里统一兜底：所有调用方（NativeOffloadServer、
+     * 调试 RPC、PocketAgentRuntime.a11yOutcome）无论成功/失败都会清理；
+     * AgentPointerOverlay.hide() 幂等，各入口自己的 finally 可以保留。
      */
     override fun handle(request: NativeOffloadRequest): NativeOffloadResult {
         val token = deviceLock.tryAcquireOwned("a11yflow")
@@ -177,6 +181,7 @@ class A11yFlowOffloadHandler(
             return handleLocked(request)
         } finally {
             deviceLock.release(token)
+            AgentPointerOverlay.hide()
         }
     }
 
