@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.annotation.RequiresApi
 import pocketagent.core.contract.QuickAppLaunchActions
 import pocketagent.engines.a11y.A11yAction
 import pocketagent.engines.a11y.A11yDirection
@@ -172,6 +173,20 @@ internal object MinisA11yDriverPolicy {
     /** 写后回读：读不到（不可刷新/不暴露文本）时放行，只在明确不一致时判失败。 */
     fun writeVerification(expected: String, observed: String?): Boolean =
         observed == null || observed == expected
+
+    /**
+     * IME 回退：仅当节点树找不到输入框、API 33+、编辑器包名与前台一致且不是敏感类型。
+     * 有节点时必须走 JR-04 的敏感拦截与写后回读路径，不能被这里绕过。
+     */
+    fun imeFallbackAllowed(
+        nodeFound: Boolean,
+        apiLevel: Int,
+        packageMatches: Boolean,
+        inputType: Int,
+    ): Boolean = !nodeFound &&
+        apiLevel >= Build.VERSION_CODES.TIRAMISU &&
+        packageMatches &&
+        !sensitiveInputType(inputType)
 }
 
 /**
@@ -326,7 +341,13 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         if (roots.isEmpty()) return failure(A11yFailureReason.DRIVER_ERROR)
         val node = if (target == null) {
             when (val editables = editableNodes(roots)) {
-                Editables.None -> return failure(A11yFailureReason.NOT_FOUND)
+                Editables.None -> {
+                    // 节点树找不到输入框时，API 33+ 可尝试 IME 回退；旧系统行为不变。
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        return imeFallback(service, roots, text)
+                    }
+                    return failure(A11yFailureReason.NOT_FOUND)
+                }
                 Editables.Many -> return failure(A11yFailureReason.AMBIGUOUS_TARGET)
                 is Editables.One -> editables.node
             }
@@ -363,6 +384,51 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
         } else {
             failure(A11yFailureReason.INPUT_NOT_VERIFIED)
         }
+    }
+
+    /**
+     * API 33+ 的 IME 回退：部分输入框不暴露节点树，但无障碍 InputMethod 仍持有连接。
+     * 先核对前台包名、输入 Started 状态与绑定，再按安全策略决定是否 commitText。
+     */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun imeFallback(
+        service: MinisAccessibilityService,
+        roots: List<AccessibilityNodeInfo>,
+        text: String,
+    ): A11yOutcome {
+        val ime = runCatching { service.inputMethod }.getOrNull()
+            ?: return failure(A11yFailureReason.NOT_FOUND)
+        val info = runCatching { ime.currentInputEditorInfo }.getOrNull()
+        val connection = runCatching { ime.currentInputConnection }.getOrNull()
+        val started = runCatching { ime.currentInputStarted }.getOrDefault(false)
+        if (info == null || connection == null || !started) {
+            return failure(A11yFailureReason.NOT_FOUND)
+        }
+        val foreground = MinisA11yDriverPolicy.foregroundPackage(
+            roots.map { runCatching { it.packageName?.toString() }.getOrNull() },
+        )
+        val binding = service.currentImeBinding()
+        // 包名必须三方一致：前台窗口、当前编辑器、onStartInput 记录的绑定。
+        // binding 只在框架确实回调过 onStartInput 时校验；缺失时不新增 brief 之外的守卫。
+        val bindingOk = binding == null || binding.packageName == info.packageName
+        val packageMatches = !foreground.isNullOrBlank() &&
+            foreground == info.packageName &&
+            bindingOk
+        // 敏感输入类型直接拦下，不能借 IME 回退绕过节点路径的 SENSITIVE_BLOCKED。
+        if (MinisA11yDriverPolicy.sensitiveInputType(info.inputType)) {
+            return failure(A11yFailureReason.SENSITIVE_BLOCKED)
+        }
+        if (!MinisA11yDriverPolicy.imeFallbackAllowed(
+            nodeFound = false,
+            apiLevel = Build.VERSION.SDK_INT,
+            packageMatches = packageMatches,
+            inputType = info.inputType,
+        )) {
+            return failure(A11yFailureReason.NOT_FOUND)
+        }
+        // 提交成功即视为 OK：没有节点可读，无法做写后回读；不重试避免重复提交。
+        val committed = runCatching { connection.commitText(text, 1, null) }.isSuccess
+        return if (committed) A11yOutcome(A11yStatus.OK) else failure(A11yFailureReason.DRIVER_ERROR)
     }
 
     override fun tapPoint(x: Int, y: Int): A11yOutcome {

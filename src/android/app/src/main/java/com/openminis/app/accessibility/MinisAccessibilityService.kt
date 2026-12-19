@@ -3,6 +3,8 @@ package com.openminis.app.accessibility
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
+import android.accessibilityservice.InputMethod
+import android.view.inputmethod.EditorInfo
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
 import android.graphics.Path
@@ -50,6 +52,42 @@ class MinisAccessibilityService : AccessibilityService() {
         val text: String?,
         val timestamp: Long,
     )
+
+    /** 当前 IME 会话绑定的编辑器；字段带默认值，保持既有调用兼容。 */
+    data class ImeBinding(
+        val windowId: Int = -1,
+        val packageName: String? = null,
+        val inputType: Int = 0,
+    )
+
+    @Volatile
+    private var imeBinding: ImeBinding? = null
+
+    /** API 33+ 输入会话的只读快照，供 driver 校验包名；旧系统恒为 null。 */
+    fun currentImeBinding(): ImeBinding? = imeBinding
+
+    // Android 13+ 才由框架调用；旧系统永远不会走到这里。
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    override fun onCreateInputMethod(): InputMethod = object : InputMethod(this) {
+        override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
+            super.onStartInput(attribute, restarting)
+            val focused = runCatching { windows?.firstOrNull { it.isFocused } }.getOrNull()
+            imeBinding = if (focused != null && focused.isActive && !attribute.packageName.isNullOrBlank()) {
+                ImeBinding(
+                    windowId = runCatching { focused.id }.getOrDefault(-1),
+                    packageName = attribute.packageName,
+                    inputType = attribute.inputType,
+                )
+            } else {
+                null
+            }
+        }
+
+        override fun onFinishInput() {
+            super.onFinishInput()
+            imeBinding = null
+        }
+    }
 
     private val eventRing = ConcurrentLinkedQueue<RecordedEvent>()
     private val eventListeners = CopyOnWriteArrayList<(RecordedEvent) -> Unit>()
@@ -240,6 +278,7 @@ class MinisAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         if (_instance === this) _instance = null
+        imeBinding = null
         eventRing.clear()
         nodeRegistry.clear()
         eventListeners.clear()
