@@ -44,6 +44,9 @@ fun captureSpec(screenW: Int, screenH: Int, maxEdge: Int = DEFAULT_MAX_EDGE): Ca
 /** 把画面坐标换算为物理屏幕坐标；越界/非有限值 fail-closed。 */
 fun mapToScreen(x: Float, y: Float, spec: CaptureSpec): Pair<Float, Float> {
     require(spec.width > 0 && spec.height > 0) { "invalid capture spec" }
+    require(spec.scaleX.isFinite() && spec.scaleX > 0f && spec.scaleY.isFinite() && spec.scaleY > 0f) {
+        "invalid capture scale: ${spec.scaleX}, ${spec.scaleY}"
+    }
     require(x.isFinite() && y.isFinite()) { "non-finite capture coordinate" }
     require(x >= 0f && x <= spec.width && y >= 0f && y <= spec.height) {
         "capture coordinate out of bounds: ($x, $y) for ${spec.width}x${spec.height}"

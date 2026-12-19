@@ -17,6 +17,7 @@
          foreground service. Android 14+ requires this type-specific permission
          in addition to RECORD_AUDIO, and the service must be started while the
          app is visible. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- [T-android-voice-wake] Wake-up alert on the lock screen: the activity
          behind the full-screen intent opens the voice conversation. On
@@ -519,6 +520,11 @@
                     android:path="/callback" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".accessibility.MediaProjectionForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <!-- Agent foreground service -->
         <!-- T-android-fgs-timeout-crash: type=mediaPlayback to escape the
