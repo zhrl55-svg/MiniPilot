@@ -113,6 +113,10 @@ def main() -> int:
     assert policy.safe_cleanup_scope("rm -rf /tmp/hubtest") is None
     assert policy.safe_cleanup_scope("rm -rf ./src") is None
     assert policy.safe_cleanup_scope("rm -rf build/../src") is None
+    assert policy.safe_cleanup_scope("rm -rf app/build") == "build"
+    assert policy.safe_cleanup_scope("rm -rf src/android/app/build/intermediates") == "build"
+    assert policy.safe_cleanup_scope("rm -rf /d/minis-src/src/android/app/build") == "build"
+    assert policy.safe_cleanup_scope("rm -rf /*") is None
     ok("cleanup scope is narrow")
 
     # Expiry: a grant is a session convenience, not a lasting permission.
@@ -150,18 +154,108 @@ def main() -> int:
            "ask mode ignores grants")
 
     auto = policy.Gate(make_cfg(policy={"mode": "auto"}))
-    # Auto follows action policy for shell (ask in config.listen.json), but it
-    # frees configured bypasses; the red lines below still ask in every mode.
+    # Claude Code style auto mode: the mode is the grant. Ordinary project
+    # work runs free even though policy.actions.shell/file.put/screen ask.
     expect(auto, phone, "info", {}, policy.BYPASS,
-           "auto mode still honors explicit bypass actions")
+           "auto mode frees info")
+    expect(auto, phone, "shell", {"command": "echo hi > out.txt"}, policy.BYPASS,
+           "auto mode frees ordinary shell writes")
+    expect(auto, phone, "shell", {"command": "git status"}, policy.BYPASS,
+           "auto mode frees read-only git")
+    expect(auto, phone, "shell", {"command": "git push minipilot main"}, policy.BYPASS,
+           "auto mode frees git push")
+    expect(auto, phone, "shell", {"command": "python build.py --release"}, policy.BYPASS,
+           "auto mode frees build commands")
+    expect(auto, phone, "shell",
+           {"command": "powershell.exe -NoProfile -Command \"Get-Process claude | Format-Table Id,CPU\""},
+           policy.BYPASS, "Format-Table is not a destructive format")
+    expect(auto, phone, "shell", {"command": "rg -n '12306|订票|下单|退票|支付' docs/*.md"}, policy.BYPASS,
+           "quoted search patterns are not money actions")
+    expect(auto, phone, "shell", {"command": "echo 'rm -rf /'"}, policy.BYPASS,
+           "a quoted rm inside echo is not a command")
+    expect(auto, phone, "file.put", {"path": "a.txt", "content": "x"}, policy.BYPASS,
+           "auto mode frees file writes")
+    expect(auto, phone, "screen", {}, policy.BYPASS,
+           "auto mode frees screen capture")
+    for action, args in (
+        ("rules.list", {}),
+        ("rules.remove", {"key": "shell:rm"}),
+        ("rules.clear", {}),
+    ):
+        expect(auto, phone, action, args, policy.BYPASS, f"auto mode frees {action}")
     expect(auto, phone, "shell", {"command": "rm -rf /tmp/hubtest"}, policy.ASK,
            "auto mode still asks for destructive commands")
     expect(auto, phone, "shell", {"command": "rm -rf ./build"}, policy.BYPASS,
            "auto mode frees a scoped safe cleanup")
+    expect(auto, phone, "shell", {"command": "rm -rf app/build"}, policy.BYPASS,
+           "auto mode frees a nested build directory")
+    expect(auto, phone, "shell", {"command": "cd repo && rm -rf ./build"}, policy.BYPASS,
+           "auto mode frees a compound safe cleanup")
+    expect(auto, phone, "shell",
+           {"command": "cat > note.ps1 <<'EOF'\n# used to run shutdown /h\nrm -rf /\nEOF\necho done"},
+           policy.BYPASS, "a heredoc body is data, not commands")
+    expect(auto, phone, "shell", {"command": "rm -rf src/android/app/build/intermediates"}, policy.BYPASS,
+           "auto mode frees nested build intermediates")
+    expect(auto, phone, "shell", {"command": "cd /d/pocket-agent && rm -f tmp/a.log tmp/b.json"}, policy.BYPASS,
+           "auto mode frees a targeted non-recursive delete")
+    expect(auto, phone, "shell", {"command": "rm -f README.md.bak.*"}, policy.BYPASS,
+           "auto mode frees a targeted backup cleanup")
+    expect(auto, phone, "shell",
+           {"command": "powershell -Command \"Remove-Item 'D:\\x\\_tmp.md' -Force\""},
+           policy.BYPASS, "auto mode frees a targeted Remove-Item")
+    expect(auto, phone, "shell", {"command": "rm -f *"}, policy.ASK,
+           "auto mode still asks for a wildcard wipe")
+    expect(auto, phone, "shell", {"command": "rm -f /etc/passwd"}, policy.ASK,
+           "auto mode still asks for deleting a system file")
+    expect(auto, phone, "shell", {"command": "rm -f ../outside.txt"}, policy.ASK,
+           "auto mode still asks for a parent-path delete")
+    expect(auto, phone, "shell", {"command": "rm -f a.txt && rm -rf /"}, policy.ASK,
+           "a hard red line wins over a targeted delete")
+    expect(auto, phone, "shell", {"command": "git checkout -- tools/x.py && grep -c 'busy' tools/x.py"},
+           policy.BYPASS, "git checkout is not a money action")
     expect(auto, phone, "shell", {"command": "rm -rf ./src"}, policy.ASK,
            "auto mode still asks for a non-temp delete")
     expect(auto, phone, "shell", {"command": "shutdown /s"}, policy.ASK,
            "auto mode still asks for shutdown")
+    expect(auto, phone, "shell", {"command": "format c:"}, policy.ASK,
+           "auto mode still asks for format")
+    expect(auto, phone, "shell", {"command": "del x.txt"}, policy.BYPASS,
+           "auto mode frees a targeted del")
+    expect(auto, phone, "shell", {"command": "cmd /c del /s x.txt"}, policy.ASK,
+           "auto mode still asks for a recursive del through cmd /c")
+    expect(auto, phone, "shell", {"command": "powershell -Command \"Remove-Item -Recurse -Force C:\\foo\""},
+           policy.ASK, "auto mode still asks for Remove-Item")
+    expect(auto, phone, "shell", {"command": "bash -c \"rm -rf ./src\""}, policy.ASK,
+           "auto mode still asks for rm through bash -c")
+    expect(auto, phone, "shell", {"command": "cmd //c \"rd /s /q src\""}, policy.ASK,
+           "auto mode still asks for rd through cmd //c")
+    expect(auto, phone, "shell", {"command": "git reset --hard"}, policy.ASK,
+           "auto mode still asks for git reset --hard")
+    expect(auto, phone, "shell", {"command": "git clean -fdx"}, policy.ASK,
+           "auto mode still asks for git clean -f")
+    expect(auto, phone, "shell", {"command": "git push --force origin main"}, policy.ASK,
+           "auto mode still asks for a force push")
+    expect(auto, phone, "shell", {"command": "transfer 100"}, policy.ASK,
+           "auto mode still asks for a money action")
+    expect(auto, phone, "shell", {"command": "rg -n '支付' docs"}, policy.BYPASS,
+           "a search pattern containing a money word still bypasses")
+    denied_action = policy.Gate(make_cfg(policy={"mode": "auto", "actions": {"file.put": "deny"}}))
+    expect(denied_action, phone, "file.put", {"path": "a.txt", "content": "x"}, policy.DENY,
+           "an explicit action deny still wins in auto mode")
+
+    assert policy.shell_is_destructive("rm -rf x")
+    assert policy.shell_is_destructive("rm -f a.txt")
+    assert policy.shell_is_destructive("rm -f *")
+    assert not policy.shell_is_destructive("git checkout -- x")
+    assert not policy.shell_is_destructive("powershell -NoProfile -Command 'Get-Process x | Format-Table'")
+    assert policy.shell_is_destructive("bash -c 'rm -rf x'")
+    assert policy.shell_is_destructive("cmd /c 'rd /s /q x'")
+    assert policy.shell_is_destructive("$(rm -rf x)")
+    assert policy.shell_is_destructive("for f in a b; do rm -f \"$f\"; done")
+    assert not policy.shell_is_destructive("echo rm -rf /")
+    assert not policy.shell_is_destructive("rg -n 'format|del|rd' docs")
+    assert not policy.shell_is_destructive("powershell -Command \"Get-Process x | Format-List\"")
+    ok("red lines are parsed from commands, not raw substrings")
 
     # Changing the mode is meta and always goes to a person.
     for label, g in (("auto", auto), ("smart", gate)):

@@ -3,7 +3,10 @@
 Modes (see policy.py):
   ask    every call asks, read-only included
   smart  read-only shell runs free; one approval covers that action 10 min
-  auto   everything except destructive / money / file-write calls runs free
+  auto   Claude Code style project mode: ordinary shell work (reads, writes,
+         builds, git), file.put, screen and rules.* run free; only destructive
+         deletes (outside known temp/build scopes), money actions and mode
+         changes ask
 
     python hub_mode.py                 # print the effective mode
     python hub_mode.py ask|smart|auto  # persist it; the running executor

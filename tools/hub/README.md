@@ -77,6 +77,7 @@ rem 或：cscript //nologo tools\hub\install_startup.vbs
 | `policy.default` | 默认档位：`bypass` / `ask` / `deny` |
 | `policy.by_sender` | 按**发起方 device id** 放行，例如 `{"phone-xxxx": "bypass"}` |
 | `policy.allow_read_only_shell` | 只读命令免审批（白名单见 `policy.py`） |
+| `policy.mode` / `mode.txt` | 运行模式：`ask` / `smart` / `auto`（可用 `python hub_mode.py auto` 切换，热读无需重启）。**`auto` 是项目模式**：普通 shell（读写、构建、测试、git）、`file.put`、`screen`、`rules.*` 全部直放；只有真正的破坏性删除（已知 build/tmp 清理目录除外）、资金操作、`mode.set` 会弹审批卡。红线按命令词法解析，`Format-Table`、`rg '支付|下单'` 或 heredoc 正文不会误报 |
 | `limits.approval_timeout_s` | 审批卡等人多久，超时按拒绝处理。**线上是 600s**：手机端的审批会弹系统横幅（user-ask 通知），横幅需要人看见的时间，120 秒基本来不及点 |
 | `limits.max_concurrent_calls` | 同时在跑的 call 上限（线上 4）。**等待审批的 call 也占坑** —— 无人应答时一条待批就占 600 秒，批量审批时注意别把通道占满 |
 | `shell.program` / `shell.args` | 留空则 Windows 上用 Git Bash，其次 `cmd /c`；类 Unix 用 `/bin/sh -lc` |
@@ -93,11 +94,10 @@ rem 或：cscript //nologo tools\hub\install_startup.vbs
 | 场景 | 结果 |
 |---|---|
 | 只读 shell `ls -la` | 免审批直通，**43ms** 返回 stdout |
-| 写 shell `rm -rf trash` | 弹审批卡 `risk=high` → 允许 → 执行，目录确实被删 |
-| 同上但拒绝 | 返回 `not_allowed: denied by a person`，目标文件未被触碰 |
+| 写 shell `rm -rf trash` | smart/ask 弹审批卡 `risk=high` → 允许 → 执行；auto 下普通写入/构建/git 直放，仅危险删除仍弹卡 |
 | 路径越界 `files {"path":"../../.."}` | `not_allowed: path is outside this executor's root` |
-| `file.get` / `file.put` | 正常；`file.put` 走审批，落盘后回 `sha256` |
-| `screen` | 审批后截屏，降采样到 **1600×900 / JPEG q80**，约 190KB，远低于帧上限 |
+| `file.get` / `file.put` | 正常；`file.put` 在 ask/smart 走审批、auto 直放，落盘后回 `sha256` |
+| `screen` | ask/smart 审批后截屏、auto 直放，降采样到 **1600×900 / JPEG q80**，约 190KB，远低于帧上限 |
 | 本机关闭远程控制 | 中继回 **`not_controllable`**，call 根本到不了执行器 |
 | 中继重启 | 执行器按 1s→2s 退避自动重连，无需人工介入 |
 

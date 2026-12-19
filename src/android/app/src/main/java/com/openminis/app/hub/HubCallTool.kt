@@ -51,8 +51,9 @@ object HubCallTool {
                     "`files`: list a directory. `file.get`: read a file (base64 comes back; prefer `files` " +
                     "or `shell` for small reads). `file.put`: write a file. `screen`: a screenshot of the screen. " +
                     "`mode.set`: change how often that device asks for approval (`ask` every step, `smart` " +
-                    "read-only free + 10-minute grants, `auto` everything except destructive commands). " +
-                    "A mode change always asks the person first. " +
+                    "read-only free + 10-minute grants, `auto` project mode: ordinary shell writes/builds/git, " +
+                    "file.put, screen and rules.* run free; only destructive deletes, money actions and mode " +
+                    "changes ask). A mode change always asks the person first. " +
                     "`notify`: pop a desktop notification on that device, with the given title and body. " +
                     "`message`: send a real-time chat message to that device (args {text, reply?}); " +
                     "the other side's agent receives it and can answer without a tool call. " +

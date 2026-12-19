@@ -7,13 +7,14 @@ grant the wrong thing to the wrong caller.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import tempfile
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 BYPASS = "bypass"
 ASK = "ask"
@@ -26,16 +27,21 @@ DENY = "deny"
 #: - ask   : every call outside explicit policy bypass asks, read-only included.
 #: - smart : read-only shell runs free; one approval covers the same action for
 #:           approval_grant_s; destructive commands still ask.
-#: - auto  : everything except destructive commands runs free.
+#: - auto  : Claude Code style auto mode — ordinary project work (shell reads
+#:           and writes, builds, tests, git, file.put, screen, rules.*) runs
+#:           free. Only the red lines ask: destructive shell commands outside a
+#:           known temp/build scope, money actions, and changing the mode.
 #:
-#: "Destructive" is the red line in every mode: shell commands that delete,
-#: format or shut down. The one exception is a single rm/Remove-Item aimed at a
-#: known temp/build scope (`build/`, `.tmp-build/`, `/tmp/minis-*`, …): auto
-#: mode frees it, and a person may add a `cleanup:<scope>` rule from the card.
-#: Money-like intents (payment / transfer / checkout words in a shell command)
-#: also ask; an approval grant or an "always allow" rule never covers money.
-#: `file.put` keeps its existing action policy in auto mode (ask by default) so
-#: a remote write still needs a person.
+#: "Destructive" is judged from the command itself, not from words inside
+#: quoted strings or search patterns (an `rg '支付|下单' docs` or a
+#: `Format-Table` is not a red line). The one exception to the destructive red
+#: line is a single rm/Remove-Item aimed at a known temp/build scope (`build/`,
+#: `.tmp-build/`, `/tmp/minis-*`, ...): auto mode frees it, and a person may add
+#: a `cleanup:<scope>` rule from the card. Money-like intents (payment /
+#: transfer / checkout words in an unquoted shell command) also ask; an
+#: approval grant or an "always allow" rule never covers money or destructive
+#: commands. `file.put`, `screen` and `rules.*` run free in auto mode, exactly
+#: as ordinary edits do under Claude Code's auto mode.
 #:
 #: There is deliberately no runtime "trust everything" mode: full trust is a
 #: config decision (by_sender) a person edits on the PC, not something the
@@ -48,7 +54,7 @@ RUNTIME_MODES = (MODE_ASK, MODE_SMART, MODE_AUTO)
 MODE_ZH = {
     MODE_ASK: "每一步都询问（只读命令也询问）",
     MODE_SMART: "只读命令直放，其余询问；允许一次管同类 10 分钟",
-    MODE_AUTO: "除危险删除/关机（安全清理目录除外）、资金操作、文件写入外全部直放",
+    MODE_AUTO: "项目模式：常规读写、构建、git、文件写入、截屏全部直放；仅危险删除（安全清理目录除外）、资金操作和切换模式需要确认",
 }
 
 #: Actions that are safe to answer without a person (or are protocol replies).
@@ -88,18 +94,635 @@ UNSAFE_TOKENS = (">", "<", "`", "$(", "${", "&&", "||", ";", "&", "\n")
 #: Commands that destroy data even when they "look simple". An approval grant
 #: never covers these: they ask every time. Narrow on purpose — a false
 #: positive is one extra card, a false negative is unapproved data loss.
-_DESTRUCTIVE = re.compile(
-    r"\b(rm|rmdir|rd|del|erase|format|mkfs|dd|shutdown|reboot|poweroff|"
-    r"diskpart|takeown|bcdedit|reg\s+delete)\b",
-    re.IGNORECASE,
+#: Only the command *head* is matched: `Format-Table` is not `format`, and a
+#: quoted `echo 'rm -rf /'` is not an `rm`.
+_DESTRUCTIVE_HEADS = {
+    "rm", "rmdir", "unlink", "shred",
+    "rd", "del", "erase", "deltree",
+    "format", "diskpart", "fdisk", "parted", "wipefs", "dd",
+    "shutdown", "reboot", "poweroff", "halt",
+    "takeown", "bcdedit", "bootrec", "cipher", "sdelete", "sfmt",
+    "remove-item", "ri", "clear-item", "remove-itemproperty",
+    "remove-partition", "format-volume", "clear-disk", "initialize-disk",
+    "stop-computer", "restart-computer",
+}
+
+#: Shell keywords that precede a real command in the same simple command.
+_SHELL_PREFIXES = {
+    "if", "then", "else", "elif", "fi", "do", "done", "while", "until",
+    "for", "in", "case", "esac", "select", "function", "time", "!",
+    "{", "}", "(", ")",
+}
+
+#: Wrappers whose own flags precede the real command.
+_WRAPPERS = {
+    "env", "command", "builtin", "exec", "nohup", "sudo", "doas", "nice",
+    "ionice", "stdbuf", "winpty", "timeout", "xargs", "start", "call",
+}
+
+#: Flags of a wrapper that consume the next token as their value.
+_WRAPPER_VALUE_FLAGS = {
+    "nice": {"-n", "--adjustment"},
+    "ionice": {"-c", "-n", "-p"},
+    "stdbuf": {"-i", "-o", "-e"},
+    "timeout": {"-k", "-s", "--kill-after", "--signal"},
+    "sudo": {"-u", "-g", "-h", "-p", "-C", "-T", "-r", "-t", "-U"},
+    "xargs": {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"},
+    "env": {"-u", "--unset", "-C", "--chdir"},
+    "ssh": {"-p", "-i", "-l", "-o", "-J", "-F", "-L", "-R", "-D", "-W",
+            "-b", "-c", "-e", "-m", "-S", "-E", "-I", "-Q", "-w", "-B", "-O"},
+    "wsl": {"-d", "--distribution", "-u", "--user", "--cd", "--shell-type"},
+}
+
+#: Heads that only print or read their arguments, so words like "支付" inside
+#: a pattern or message cannot be a money action.
+_MONEY_READ_ONLY_HEADS = set(SAFE_COMMANDS) | {
+    "findstr", "ag", "ack", "diff", "cmp", "jq", "yq", "base64", "xxd", "od",
+    "md5sum", "sha1sum", "sha256sum",
+}
+
+DESTRUCTIVE_REASON = "destructive shell command"
+MONEY_REASON = "money action in shell command"
+#: A non-recursive delete of explicit file targets: still a red line in
+#: ask/smart, freed by auto mode the way Claude Code's auto mode lets an
+#: agent clean up its own temp files. Hard red lines always win over it.
+SOFT_DELETE_REASON = "targeted file delete"
+
+#: System locations a targeted delete must never free, even in auto mode.
+_SYSTEM_DELETE_PREFIXES = (
+    "/etc", "/usr", "/bin", "/sbin", "/boot", "/var", "/opt", "/system",
+    "/library", "/c/windows", "/c/program files", "/c/programdata",
+    "c:/windows", "c:/program files", "c:/programdata",
 )
 
 
+class _Tok(NamedTuple):
+    """One shell word: its text, plus the part that was not quoted."""
+
+    text: str
+    bare: str
+
+
+def _read_paren(command: str, open_idx: int) -> tuple[str, int]:
+    depth = 1
+    i = open_idx + 1
+    start = i
+    quote = ""
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            if ch == "\\" and quote == '"' and i + 1 < len(command):
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < len(command):
+            i += 2
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return command[start:i], i + 1
+        i += 1
+    return command[start:], len(command)
+
+
+def _read_backtick(command: str, start_idx: int) -> tuple[str, int]:
+    i = start_idx + 1
+    start = i
+    while i < len(command):
+        ch = command[i]
+        if ch == "\\" and i + 1 < len(command):
+            i += 2
+            continue
+        if ch == "`":
+            return command[start:i], i + 1
+        i += 1
+    return command[start:], len(command)
+
+
+def _read_heredoc(command: str, pos: int) -> tuple[str, int] | None:
+    """Consume a `<<DELIM ... DELIM` block starting at the first '<'."""
+    i = pos + 2
+    if i < len(command) and command[i] == "<":
+        return None  # here-string <<<
+    strip_tabs = False
+    if i < len(command) and command[i] == "-":
+        strip_tabs = True
+        i += 1
+    while i < len(command) and command[i] in " \t":
+        i += 1
+    delim_chars: list[str] = []
+    quote = ""
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+            else:
+                delim_chars.append(ch)
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < len(command):
+            delim_chars.append(command[i + 1])
+            i += 2
+            continue
+        if ch in " \t\r\n;&|<>":
+            break
+        delim_chars.append(ch)
+        i += 1
+    delim = "".join(delim_chars)
+    if not delim:
+        return None
+    line_end = command.find("\n", i)
+    if line_end < 0:
+        return None
+    body_start = line_end + 1
+    j = body_start
+    while j <= len(command):
+        nl = command.find("\n", j)
+        end = len(command) if nl < 0 else nl
+        line = command[j:end]
+        candidate = line.lstrip("\t") if strip_tabs else line
+        if candidate.rstrip("\r") == delim:
+            body = command[body_start:j]
+            next_pos = len(command) if nl < 0 else nl + 1
+            return body, next_pos
+        if nl < 0:
+            break
+        j = nl + 1
+    return None
+
+
+def _split_shell(command: str) -> tuple[list[list[_Tok]], list[str]]:
+    """Split a shell command into simple commands and nested substitutions.
+
+    Quote-aware: operators inside quotes are literal. `$(...)` and backticks
+    are extracted separately and analyzed recursively. Every token keeps its
+    unquoted ("bare") part so a search pattern cannot look like an action.
+    """
+    commands: list[list[_Tok]] = []
+    nested: list[str] = []
+    tokens: list[_Tok] = []
+    cur: list[str] = []
+    bare: list[str] = []
+    quote = ""
+    i = 0
+    n = len(command)
+
+    def flush_token() -> None:
+        if cur:
+            tokens.append(_Tok("".join(cur), "".join(bare)))
+            cur.clear()
+            bare.clear()
+
+    def flush_command() -> None:
+        flush_token()
+        if tokens:
+            commands.append(list(tokens))
+            tokens.clear()
+
+    while i < n:
+        ch = command[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            else:
+                cur.append(ch)
+            i += 1
+            continue
+        if quote == '"':
+            if ch == '"':
+                quote = ""
+                i += 1
+                continue
+            if ch == "\\" and i + 1 < n:
+                nxt = command[i + 1]
+                if nxt in '"\\$`\n':
+                    if nxt != "\n":
+                        cur.append(nxt)
+                    i += 2
+                    continue
+                cur.append(ch)
+                i += 1
+                continue
+            if ch == "$" and i + 1 < n and command[i + 1] == "(":
+                inner, i = _read_paren(command, i + 1)
+                nested.append(inner)
+                continue
+            if ch == "`":
+                inner, i = _read_backtick(command, i)
+                nested.append(inner)
+                continue
+            cur.append(ch)
+            i += 1
+            continue
+        if ch in " \t\r":
+            flush_token()
+            i += 1
+            continue
+        if ch in "\n;":
+            flush_command()
+            i += 1
+            continue
+        if ch == "&":
+            if i + 1 < n and command[i + 1] == "&":
+                flush_command()
+                i += 2
+                continue
+            prev = command[i - 1] if i > 0 else ""
+            nxt = command[i + 1] if i + 1 < n else ""
+            if prev in "><" or nxt == ">":
+                cur.append(ch)
+                bare.append(ch)
+                i += 1
+                continue
+            flush_command()
+            i += 1
+            continue
+        if ch == "|":
+            if i + 1 < n and command[i + 1] == "|":
+                flush_command()
+                i += 2
+                continue
+            flush_command()
+            i += 1
+            continue
+        if ch == "<" and i + 1 < n and command[i + 1] == "<":
+            heredoc = _read_heredoc(command, i)
+            if heredoc is not None:
+                body, i = heredoc
+                # A heredoc body is file data, not commands to execute.
+                cur.append(body)
+                flush_command()
+                continue
+        if ch in "<>":
+            flush_token()
+            tokens.append(_Tok(ch, ch))
+            i += 1
+            continue
+        if ch == "'":
+            quote = "'"
+            i += 1
+            continue
+        if ch == '"':
+            quote = '"'
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            cur.append(command[i + 1])
+            bare.append(command[i + 1])
+            i += 2
+            continue
+        if ch == "$" and i + 1 < n and command[i + 1] == "(":
+            inner, i = _read_paren(command, i + 1)
+            nested.append(inner)
+            continue
+        if ch == "`":
+            inner, i = _read_backtick(command, i)
+            nested.append(inner)
+            continue
+        cur.append(ch)
+        bare.append(ch)
+        i += 1
+    flush_command()
+    return commands, nested
+
+
+def _normalize_head(token: str) -> str:
+    name = token.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for suffix in (".exe", ".cmd", ".bat", ".com"):
+        if name.endswith(suffix) and len(name) > len(suffix):
+            name = name[: -len(suffix)]
+    return name
+
+
+def _short_flag_has(arg: str, letter: str) -> bool:
+    return len(arg) > 1 and arg.startswith("-") and not arg.startswith("--") and letter in arg[1:]
+
+
+def _skip_wrapper_args(name: str, args: list[_Tok]) -> list[_Tok]:
+    value_flags = _WRAPPER_VALUE_FLAGS.get(name, set())
+    i = 0
+    while i < len(args):
+        tok = args[i].text
+        if not tok:
+            i += 1
+            continue
+        if tok.startswith("-"):
+            if "=" in tok or tok not in value_flags:
+                i += 1
+            else:
+                i += 2
+            continue
+        if name == "timeout" and re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", tok):
+            i += 1
+            continue
+        if name in ("env", "sudo") and re.match(r"^[A-Za-z_]\w*=", tok):
+            i += 1
+            continue
+        break
+    return args[i:]
+
+
+def _flag_payload(
+    args: list[_Tok],
+    short_letters: str,
+    long_names: tuple[str, ...],
+    join_rest: bool,
+) -> str | None:
+    for idx, tok in enumerate(args):
+        low = tok.text.lower()
+        if low in long_names:
+            rest = args[idx + 1:]
+            if not rest:
+                return None
+            return " ".join(t.text for t in rest) if join_rest else rest[0].text
+        if low.startswith("--") and "=" in low:
+            name, value = low.split("=", 1)
+            if name in long_names:
+                return value
+        if len(low) > 1 and low.startswith("-") and not low.startswith("--"):
+            letters = low[1:]
+            if letters.isalpha() and any(ch in letters for ch in short_letters):
+                rest = args[idx + 1:]
+                if not rest:
+                    return None
+                return " ".join(t.text for t in rest) if join_rest else rest[0].text
+    return None
+
+
+def _git_subcommand(args: list[_Tok]) -> tuple[str, list[_Tok]]:
+    i = 0
+    while i < len(args):
+        text = args[i].text
+        if text in ("-C", "-c", "--git-dir", "--work-tree", "--namespace"):
+            i += 2
+            continue
+        if text.startswith("-"):
+            i += 1
+            continue
+        return text.lower(), args[i + 1:]
+    return "", []
+
+
+def _target_is_narrow(target: str) -> bool:
+    t = (target or "").strip().replace("\\", "/")
+    if not t:
+        return False
+    if any(ch in t for ch in ("`", "$", "{", "}")):
+        return False
+    if t in ("*", "/*", "*/", ".*", "*.*", "./*", ".", "..", "~", "~/", "/", "-", "--"):
+        return False
+    if re.fullmatch(r"[A-Za-z]:/?", t):
+        return False
+    if t.startswith("~"):
+        return False
+    parts = [p for p in t.split("/") if p]
+    if not parts or any(p == ".." for p in parts):
+        return False
+    if t.startswith("/") and len(parts) <= 1:
+        return False
+    low = t.lower()
+    if any(low == p or low.startswith(p + "/") for p in _SYSTEM_DELETE_PREFIXES):
+        return False
+    return True
+
+
+def _safe_targeted_delete(head: str, args: list[_Tok]) -> bool:
+    """Is this a non-recursive delete of explicit, non-root file targets?"""
+    if head not in ("rm", "unlink", "del", "erase", "remove-item", "ri", "rmdir", "rd"):
+        return False
+    recursive = False
+    targets: list[str] = []
+    i = 0
+    while i < len(args):
+        text = args[i].text
+        if not text:
+            i += 1
+            continue
+        if text in ("<", ">", ">>", "2>", "2>>", "&>"):
+            i += 2
+            continue
+        if head in ("remove-item", "ri"):
+            low = text.lower()
+            if low == "-recurse":
+                recursive = True
+                i += 1
+                continue
+            if low in ("-force", "-confirm:$false"):
+                i += 1
+                continue
+            if low in ("-path", "-literalpath", "-filter", "-include", "-exclude"):
+                if i + 1 < len(args):
+                    targets.append(args[i + 1].text)
+                i += 2
+                continue
+            if text.startswith("-"):
+                i += 1
+                continue
+            targets.append(text)
+            i += 1
+            continue
+        if head in ("del", "erase"):
+            if text.startswith("/"):
+                if "s" in text.lower().replace("/", ""):
+                    recursive = True
+                i += 1
+                continue
+            targets.append(text)
+            i += 1
+            continue
+        if head in ("rd", "rmdir") and text.startswith("/"):
+            if "s" in text.lower().replace("/", ""):
+                recursive = True
+            i += 1
+            continue
+        if text.startswith("-") and len(text) > 1:
+            if text == "--":
+                targets.extend(t.text for t in args[i + 1:])
+                break
+            if text.startswith("--"):
+                if text == "--recursive":
+                    recursive = True
+                i += 1
+                continue
+            if any(ch in text[1:] for ch in "rR"):
+                recursive = True
+            i += 1
+            continue
+        targets.append(text)
+        i += 1
+    if not targets:
+        return False
+    if recursive:
+        # `rm -rf ./build` inside a compound command still only touches a
+        # known temp/build scope.
+        return all(_safe_cleanup_path(t) is not None for t in targets)
+    return all(_target_is_narrow(t) for t in targets)
+
+
+def _inspect_command(command: str, depth: int = 0) -> str | None:
+    if depth > 8:
+        return "nested shell command too deep"
+    commands, nested = _split_shell(command or "")
+    soft: str | None = None
+    for inner in nested:
+        reason = _inspect_command(inner, depth + 1)
+        if reason:
+            if reason != SOFT_DELETE_REASON:
+                return reason
+            soft = soft or reason
+    for tokens in commands:
+        reason = _inspect_tokens(tokens, depth)
+        if reason:
+            if reason != SOFT_DELETE_REASON:
+                return reason
+            soft = soft or reason
+    return soft
+
+
+def _inspect_tokens(tokens: list[_Tok], depth: int) -> str | None:
+    if depth > 8:
+        return "nested shell command too deep"
+    toks = list(tokens)
+    i = 0
+    while i < len(toks):
+        text = toks[i].text
+        if not text or text in ("<", ">", ">>", "2>", "2>>", "&>"):
+            i += 1
+            continue
+        if re.match(r"^[A-Za-z_]\w*=", text):
+            i += 1
+            continue
+        head = _normalize_head(text)
+        if head in _SHELL_PREFIXES:
+            i += 1
+            continue
+        if head in _WRAPPERS:
+            toks = _skip_wrapper_args(head, toks[i + 1:])
+            i = 0
+            continue
+        break
+    if i >= len(toks):
+        return None
+    head = _normalize_head(toks[i].text)
+    args = toks[i + 1:]
+
+    # Commands that run another command: inspect the payload as shell text.
+    if head in ("bash", "sh", "zsh", "dash", "ksh", "fish"):
+        payload = _flag_payload(args, "c", ("--command",), join_rest=False)
+        return _inspect_command(payload, depth + 1) if payload else None
+    if head in ("powershell", "pwsh"):
+        for idx, tok in enumerate(args):
+            low = tok.text.lower()
+            if low in ("-encodedcommand", "-enc", "-ec"):
+                if idx + 1 >= len(args):
+                    return "encoded powershell command"
+                try:
+                    decoded = base64.b64decode(args[idx + 1].text).decode("utf-16-le")
+                except Exception:
+                    return "encoded powershell command"
+                return _inspect_command(decoded, depth + 1)
+            if low in ("-command", "-c"):
+                payload = " ".join(t.text for t in args[idx + 1:])
+                return _inspect_command(payload, depth + 1) if payload else None
+        return None
+    if head == "cmd":
+        for idx, tok in enumerate(args):
+            if tok.text.lower() in ("/c", "//c", "/k", "//k"):
+                payload = " ".join(t.text for t in args[idx + 1:])
+                return _inspect_command(payload, depth + 1) if payload else None
+        return None
+    if head == "ssh":
+        rest = _skip_wrapper_args("ssh", args)
+        if len(rest) >= 2:
+            remote = " ".join(t.text for t in rest[1:])
+            return _inspect_command(remote, depth + 1)
+        return None
+    if head == "adb":
+        for idx, tok in enumerate(args):
+            if tok.text.lower() in ("shell", "exec-out"):
+                payload = " ".join(t.text for t in args[idx + 1:])
+                return _inspect_command(payload, depth + 1) if payload else None
+        return None
+    if head == "wsl":
+        rest = _skip_wrapper_args("wsl", args)
+        if rest:
+            return _inspect_command(" ".join(t.text for t in rest), depth + 1)
+        return None
+    if head == "eval":
+        return _inspect_command(" ".join(t.text for t in args), depth + 1)
+
+    if head in _DESTRUCTIVE_HEADS or head.startswith("mkfs."):
+        if _safe_targeted_delete(head, args):
+            return SOFT_DELETE_REASON
+        return DESTRUCTIVE_REASON
+    if head == "reg" and args and args[0].text.lower() == "delete":
+        return DESTRUCTIVE_REASON
+    if head == "systemctl" and args and args[0].text.lower() in ("poweroff", "reboot", "halt", "kexec"):
+        return DESTRUCTIVE_REASON
+    if head == "git":
+        sub, sub_args = _git_subcommand(args)
+        if sub == "rm":
+            return DESTRUCTIVE_REASON
+        if sub == "clean" and any(a.text == "--force" or _short_flag_has(a.text, "f") for a in sub_args):
+            return DESTRUCTIVE_REASON
+        if sub == "reset" and any(a.text == "--hard" for a in sub_args):
+            return DESTRUCTIVE_REASON
+        if sub == "push" and any(a.text == "--force" or _short_flag_has(a.text, "f") for a in sub_args):
+            return DESTRUCTIVE_REASON
+    if head == "find":
+        for idx, tok in enumerate(args):
+            if tok.text == "-delete":
+                return DESTRUCTIVE_REASON
+            if tok.text in ("-exec", "-execdir", "-ok", "-okdir"):
+                nested: list[_Tok] = []
+                for nxt in args[idx + 1:]:
+                    if nxt.text in (";", "+"):
+                        break
+                    nested.append(nxt)
+                if nested:
+                    reason = _inspect_tokens(nested, depth + 1)
+                    if reason:
+                        return DESTRUCTIVE_REASON if reason == SOFT_DELETE_REASON else reason
+
+    if head in _MONEY_READ_ONLY_HEADS or head == "git":
+        return None
+    bare_text = " ".join(t.bare for t in toks if t.bare)
+    if _MONEY.search(bare_text):
+        return MONEY_REASON
+    return None
+
+
+def shell_red_line(command: str) -> str | None:
+    """Red-line reason for a shell command, or None when it is ordinary work."""
+    return _inspect_command(command or "")
+
+
 def shell_is_destructive(command: str) -> bool:
-    return bool(_DESTRUCTIVE.search(command or ""))
+    reason = shell_red_line(command)
+    return reason is not None and reason != MONEY_REASON
 
 
 _SAFE_CLEANUP_ROOTS = ("build", "dist", ".tmp-build", ".tmp", "tmp", "node_modules", "reports/tmp")
+_SAFE_CLEANUP_SEGMENTS = {
+    "build", "dist", ".tmp-build", ".tmp", "tmp", "node_modules",
+    "__pycache__", ".pytest_cache", ".gradle", ".cache", ".kotlin", ".cxx",
+    ".mypy_cache", ".ruff_cache",
+}
 
 
 def _safe_cleanup_path(raw: str) -> str | None:
@@ -122,12 +745,30 @@ def _safe_cleanup_path(raw: str) -> str | None:
     star = path.find("*")
     if star >= 0 and (star != len(path) - 1 or path.count("*") != 1):
         return None
-    for root in _SAFE_CLEANUP_ROOTS:
-        if path == root or path.startswith(root + "/"):
-            return root
     for prefix in ("/tmp/minis-", "/data/local/tmp/minis-"):
         if path.startswith(prefix) and len(path) > len(prefix):
             return path
+    # A trailing "/*" deletes the directory's contents; judge the directory.
+    target = path[:-1].rstrip("/") if path.endswith("/*") else path
+    if not target:
+        return None
+    parts = [p for p in target.split("/") if p]
+    if not parts:
+        return None
+    absolute = target.startswith("/") or bool(re.match(r"^[A-Za-z]:/", target))
+    joined = "/".join(parts)
+    if not absolute:
+        for root in _SAFE_CLEANUP_ROOTS:
+            if joined == root or joined.startswith(root + "/"):
+                return root
+    # Nested build outputs (`app/build`, `src/.../build`, `/d/repo/app/build`)
+    # are the normal shape of a project clean; an absolute path needs enough
+    # depth that it cannot be a top-level system directory.
+    if absolute and len(parts) < 3:
+        return None
+    for segment in parts:
+        if segment in _SAFE_CLEANUP_SEGMENTS:
+            return segment
     return None
 
 
@@ -535,18 +1176,22 @@ class Gate:
         command = str(args.get("command", ""))
         if action == "shell":
             safe_cleanup = shell_is_safe_cleanup(command)
-            # A money action is never a cleanup, even if the path is safe.
-            if _MONEY.search(command):
-                red_line = "money action in shell command"
-            elif safe_cleanup:
+            if safe_cleanup:
                 # A cleanup rule is the person's explicit consent for this
                 # scope; auto mode can also free it without a rule.
                 if rule_id and rule_id in self.rules():
                     return Decision(BYPASS, risk, f"always allowed {rule_display}", rule_id, rule_display)
                 if mode != MODE_AUTO:
                     red_line = "destructive shell command needs a cleanup rule"
-            elif shell_is_destructive(command):
-                red_line = "destructive shell command"
+            else:
+                # Red lines are parsed from the command itself, so words in
+                # quoted strings or search patterns never trigger a card.
+                red_line = shell_red_line(command)
+                if red_line == SOFT_DELETE_REASON:
+                    # A targeted non-recursive delete of explicit files is
+                    # freed by auto mode (Claude Code style project work) and
+                    # stays an ordinary red line in ask/smart.
+                    red_line = None if mode == MODE_AUTO else DESTRUCTIVE_REASON
         if red_line:
             return Decision(ASK, "high", red_line)
 
@@ -556,13 +1201,14 @@ class Gate:
             return Decision(BYPASS, risk, f"always allowed {rule_display}", rule_id, rule_display)
 
         if mode == MODE_AUTO:
-            # Auto frees everything except the red lines above. A safe cleanup
-            # is the one destructive call auto mode may free by scope; all
-            # other destructive / money shell calls still ask. Action-level
-            # policies remain a hard limit — "auto" is not a config override.
+            # Claude Code style auto mode: the mode itself is the grant. Every
+            # call that is not a red line above (or an explicit deny handled
+            # earlier) runs free, regardless of `policy.actions[action]` being
+            # "ask" for the stricter ask/smart modes. That covers ordinary
+            # shell writes, builds, git, file.put, screen and rules.*.
             if safe_cleanup:
                 return Decision(BYPASS, risk, "auto mode: safe cleanup", rule_id, rule_display)
-            return Decision(configured, risk, f"auto mode: {source} for {action!r}", rule_id, rule_display)
+            return Decision(BYPASS, risk, f"auto mode: {action!r} allowed", rule_id, rule_display)
         if mode == MODE_SMART:
             if configured == BYPASS:
                 return Decision(BYPASS, risk, f"{source} for {action!r}")
