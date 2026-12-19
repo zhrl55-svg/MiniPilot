@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.openminis.app.R
+import com.openminis.app.accessibility.MediaProjectionAuthorization
 import com.openminis.app.accessibility.MinisAccessibilityService
 import com.openminis.app.accessibility.RestrictedSettingsManager
 import com.openminis.app.logging.AppLogger
@@ -63,6 +64,7 @@ fun OffloadPermissionScreen(
     val context = LocalContext.current
 
     var a11yEnabled by remember { mutableStateOf(isA11yServiceEnabled(context)) }
+    var mediaFallback by remember { mutableStateOf(MediaProjectionAuthorization.isEnabled(context)) }
     // [T-android-restricted-settings] Android 13+ refuses to arm the
     // accessibility toggle for installs flagged as restricted; surfaced below
     // so the "Open accessibility settings" action doesn't dead-end.
@@ -118,12 +120,6 @@ fun OffloadPermissionScreen(
             }
         }
 
-        // T336 / T345-2: dedicated SectionCard per integration CLI, rendered
-        // after the Privacy/Media/System auto-categories so the information
-        // hierarchy reads: configuration → privacy → system integrations.
-        // Each card shows the CLI description, the tri-state agent gate, the
-        // system-layer status, and (when system-layer is not satisfied) a
-        // deeplink back to the OS settings page that fixes it.
         IntegrationSection(
             iconVector = Icons.Outlined.Accessibility,
             iconTint = Color(0xFF34C759),
@@ -137,6 +133,19 @@ fun OffloadPermissionScreen(
                 else R.string.perm_a11y_system_disabled,
             systemActionTitleRes = R.string.perm_a11y_open_settings,
             onSystemAction = { openAccessibilitySettings(context) },
+        )
+
+        // JR-10: explicit fallback switch. Turning it on prompts for
+        // MediaProjection consent; turning it off releases the capture.
+        SettingsSwitchRow(
+            title = stringResource(R.string.perm_a11y_screenshot_fallback),
+            subtitle = stringResource(R.string.perm_a11y_screenshot_fallback_desc),
+            checked = mediaFallback,
+            onCheckedChange = { checked ->
+                mediaFallback = checked
+                MediaProjectionAuthorization.setEnabled(context, checked)
+                if (checked) MediaProjectionAuthorization.requestPermission(context)
+            },
         )
 
         // [T-android-restricted-settings] Shown ONLY when the OS has actually

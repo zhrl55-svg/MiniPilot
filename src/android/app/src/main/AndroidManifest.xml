@@ -649,6 +649,12 @@
                 android:resource="@xml/file_provider_paths" />
         </provider>
 
+        <!-- JR-10: 用户显式开启「备选截屏」时才拉起的 MediaProjection 授权中转页。 -->
+        <activity
+            android:name=".accessibility.MediaProjectionPermissionActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- T323: AccessibilityService backing `android-a11y-cli`. The user
              must enable this manually under Settings → Accessibility; we
              never start it programmatically (Android forbids that). -->

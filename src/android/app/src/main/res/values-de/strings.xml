@@ -734,6 +734,8 @@
     <string name="perm_level_ask_once">Pro Start fragen</string>
     <string name="perm_level_not_allowed">Nicht erlaubt</string>
     <string name="perm_section_config_tool">Konfigurationstool</string>
+    <string name="perm_a11y_screenshot_fallback">Fallback screenshot capture</string>
+    <string name="perm_a11y_screenshot_fallback_desc">When the Accessibility screenshot fails, ask for MediaProjection permission and use it to capture the screen. Prompted only when you turn this on.</string>
     <string name="perm_tool_a11y_cli">android-a11y-cli</string>
     <string name="perm_tool_shizuku_cli">android-shizuku-cli</string>
     <string name="perm_section_a11y">Bedienungshilfen</string>

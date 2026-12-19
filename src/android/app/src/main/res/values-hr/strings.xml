@@ -810,6 +810,8 @@
     <string name="perm_level_not_allowed">Nije dopušteno</string>
     <!-- T296: Permissions screen — section headers, minis-config switch, tool titles -->
     <string name="perm_section_config_tool">Alat za konfiguraciju</string>
+    <string name="perm_a11y_screenshot_fallback">Fallback screenshot capture</string>
+    <string name="perm_a11y_screenshot_fallback_desc">When the Accessibility screenshot fails, ask for MediaProjection permission and use it to capture the screen. Prompted only when you turn this on.</string>
     <!-- T336: dedicated SectionCard per integration CLI. Each surfaces
          the CLI title + description, the agent tri-state policy, and
          the system-layer authorization status with an inline action

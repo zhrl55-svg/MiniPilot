@@ -759,6 +759,8 @@
     <string name="perm_level_ask_once">یک بار در هر اجرا</string>
     <string name="perm_level_not_allowed">مجاز نیست</string>
     <string name="perm_section_config_tool">ابزار پیکربندی</string>
+    <string name="perm_a11y_screenshot_fallback">Fallback screenshot capture</string>
+    <string name="perm_a11y_screenshot_fallback_desc">When the Accessibility screenshot fails, ask for MediaProjection permission and use it to capture the screen. Prompted only when you turn this on.</string>
     <string name="perm_tool_a11y_cli">android-a11y-cli</string>
     <string name="perm_tool_shizuku_cli">android-shizuku-cli</string>
     <string name="perm_section_a11y">دسترس‌پذیری</string>

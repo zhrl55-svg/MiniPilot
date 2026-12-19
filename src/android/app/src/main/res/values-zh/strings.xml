@@ -893,6 +893,8 @@
     <string name="perm_level_ask_once">本次启动询问</string>
     <string name="perm_level_not_allowed">不允许</string>
     <string name="perm_section_config_tool">配置工具</string>
+    <string name="perm_a11y_screenshot_fallback">备选截屏</string>
+    <string name="perm_a11y_screenshot_fallback_desc">无障碍截图失败时，改用 MediaProjection 截取屏幕。仅在你打开此开关时请求授权。</string>
     <string name="perm_tool_a11y_cli">android-a11y-cli</string>
     <string name="perm_tool_shizuku_cli">android-shizuku-cli</string>
     <string name="perm_tool_a11y_flow_cli">android-a11y-flow-cli</string>
