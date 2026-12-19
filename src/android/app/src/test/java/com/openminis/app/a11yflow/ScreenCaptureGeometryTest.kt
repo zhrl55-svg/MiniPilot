@@ -45,6 +45,18 @@ class ScreenCaptureGeometryTest {
     }
 
     @Test
+    fun invalid_scale_is_rejected() {
+        listOf(
+            CaptureSpec(100, 100, 0f, 1f),
+            CaptureSpec(100, 100, 1f, -1f),
+            CaptureSpec(100, 100, Float.NaN, 1f),
+            CaptureSpec(100, 100, 1f, Float.POSITIVE_INFINITY),
+        ).forEach { spec ->
+            assertThrows(IllegalArgumentException::class.java) { mapToScreen(1f, 1f, spec) }
+        }
+    }
+
+    @Test
     fun out_of_bounds_is_rejected() {
         val spec = captureSpec(1200, 2640)
         assertThrows(IllegalArgumentException::class.java) { mapToScreen(-1f, 0f, spec) }

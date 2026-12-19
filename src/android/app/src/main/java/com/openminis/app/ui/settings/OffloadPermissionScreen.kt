@@ -80,6 +80,8 @@ fun OffloadPermissionScreen(
             // Re-probed each tick so the section disappears by itself once the
             // user allows restricted settings and returns.
             a11yRestricted = !a11yEnabled && RestrictedSettingsManager.isRestricted(context)
+            // 授权被拒/启动失败会在授权页写回 pref；下一轮同步本地开关，避免显示开但永不采集。
+            mediaFallback = MediaProjectionAuthorization.isEnabled(context)
             delay(1000)
         }
     }
@@ -144,7 +146,9 @@ fun OffloadPermissionScreen(
             onCheckedChange = { checked ->
                 mediaFallback = checked
                 MediaProjectionAuthorization.setEnabled(context, checked)
-                if (checked) MediaProjectionAuthorization.requestPermission(context)
+                if (checked && !MediaProjectionAuthorization.requestPermission(context)) {
+                    mediaFallback = false
+                }
             },
         )
 

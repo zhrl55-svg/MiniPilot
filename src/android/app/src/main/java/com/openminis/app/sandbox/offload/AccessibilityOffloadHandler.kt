@@ -557,23 +557,24 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
     }
 
     private fun uiScreenshot(args: OffloadArgs, sessionId: String?): NativeOffloadResult {
-        val fallback = if (MediaProjectionAuthorization.isEnabled(context))
+        val scale = (args.getDouble("scale") ?: 0.5).toFloat().coerceIn(0.05f, 1.0f)
+        val displayId = args.getInt("display") ?: Display.DEFAULT_DISPLAY
+        val inline = args.hasFlag("inline", "b")
+        val primary: MinisAccessibilityService.ShotResult? =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                svcOrThrow().captureScreenshot(displayId)
+            } else null
+        val raw: Bitmap? = primary?.bitmap
+        // 只在主路径确认失败后读取备选帧，避免在成功路径上唤醒采集器。
+        val fallback = if (raw == null && MediaProjectionAuthorization.isEnabled(context))
             MediaProjectionAuthorization.activeCapture()?.latestFrame()
         else null
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && fallback == null) {
             return err(args, "NOT_SUPPORTED",
                 "ui screenshot requires Android 11 (API 30); use `android-shizuku-cli exec screencap` instead.")
         }
-        val scale = (args.getDouble("scale") ?: 0.5).toFloat().coerceIn(0.05f, 1.0f)
-        val displayId = args.getInt("display") ?: Display.DEFAULT_DISPLAY
-        val inline = args.hasFlag("inline", "b")
-
-        val primary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            svcOrThrow().captureScreenshot(displayId)
-        } else null
-        val raw: Bitmap? = primary?.bitmap
-        val fallbackJpeg = if (raw == null) fallback?.jpeg else null
-        val fallbackSpec = if (raw == null) fallback?.spec else null
+        val fallbackJpeg = fallback?.jpeg
+        val fallbackSpec = fallback?.spec
         if (raw == null && fallbackJpeg == null) {
             val shot = primary
             return err(args, shot?.errorCode ?: "TAKE_SCREENSHOT_FAILED",
@@ -596,11 +597,17 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
             val spec = fallbackSpec!!
             val jpeg = fallbackJpeg!!
             val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
-                ?: return err(args, "FALLBACK_DECODE_FAILED", "MediaProjection frame decode failed")
+            if (decoded == null) {
+                val shot = primary
+                val primaryCode = shot?.errorCode ?: "TAKE_SCREENSHOT_FAILED"
+                val primaryMessage = shot?.errorMessage ?: "takeScreenshot failed"
+                return err(args, primaryCode,
+                    "$primaryMessage; MediaProjection frame decode failed")
+            }
             origW = mapToScreen(spec.width.toFloat(), 0f, spec).first.toInt()
             origH = mapToScreen(0f, spec.height.toFloat(), spec).second.toInt()
-            val w = (spec.width * scale).toInt().coerceAtLeast(1)
-            val h = (spec.height * scale).toInt().coerceAtLeast(1)
+            val w = (origW * scale).toInt().coerceAtLeast(1)
+            val h = (origH * scale).toInt().coerceAtLeast(1)
             Bitmap.createScaledBitmap(decoded, w, h, true).also {
                 if (it !== decoded) decoded.recycle()
             }

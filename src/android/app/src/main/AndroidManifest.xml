@@ -17,6 +17,7 @@
          foreground service. Android 14+ requires this type-specific permission
          in addition to RECORD_AUDIO, and the service must be started while the
          app is visible. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- [T-android-voice-wake] Wake-up alert on the lock screen: the activity
          behind the full-screen intent opens the voice conversation. On
@@ -569,6 +570,7 @@
             </intent-filter>
         </activity>
 
+<<<<<<< HEAD
         <!-- [PLAN-health-connect v2 §5] Health Connect's mandatory
              permission-rationale page. See the class doc in
              HealthPermissionsRationaleActivity.kt for why both intent-filters
@@ -589,6 +591,12 @@
                 <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
             </intent-filter>
         </activity>
+=======
+        <service
+            android:name=".accessibility.MediaProjectionForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+>>>>>>> 0b8828ae (fix(a11yflow): 复核修复 JR-10 备选截屏采集)
 
         <!-- Agent foreground service -->
         <!-- T-android-fgs-timeout-crash: type=mediaPlayback to escape the

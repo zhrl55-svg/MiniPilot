@@ -7,7 +7,6 @@ import android.content.SharedPreferences
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
-import com.openminis.app.a11yflow.CaptureSpec
 import com.openminis.app.a11yflow.captureSpec
 
 /**
@@ -17,7 +16,6 @@ import com.openminis.app.a11yflow.captureSpec
 object MediaProjectionAuthorization {
     private const val PREFS = "minis_media_projection"
     private const val KEY_ENABLED = "fallback_enabled"
-    private const val KEY_PROJECTION = "projection_token"
     const val EXTRA_REQUEST = "request_fallback"
 
     /** 由 Activity 在进入时传入，供 offload 线程读取壳体屏幕尺寸。 */
@@ -27,52 +25,70 @@ object MediaProjectionAuthorization {
     @Volatile
     private var capture: MediaProjectionCapture? = null
 
-    fun isEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_ENABLED, false)
+    /** UI 在每次进入设置页时读取，与 pref 保持一致；授权失败/拒绝也会回写 false。 */
+    @Volatile
+    private var enabled: Boolean = false
+
+    fun isEnabled(context: Context): Boolean {
+        val stored = prefs(context).getBoolean(KEY_ENABLED, false)
+        if (stored != enabled) enabled = stored
+        return enabled
+    }
 
     fun activeCapture(): MediaProjectionCapture? = capture
 
     /** 从设置/调试入口调用：true 开启并请求授权，false 关闭并释放。 */
     fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
-        if (!enabled) clearCapture(context)
+        this.enabled = enabled
+        if (!enabled) {
+            MediaProjectionForegroundService.stop(context)
+            clearCapture(context)
+        }
     }
 
     /** 供显式入口拉起授权；只对已开启开关的调用方生效。 */
-    fun requestPermission(context: Context) {
-        if (!isEnabled(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    fun requestPermission(context: Context): Boolean {
+        if (!isEnabled(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         val intent = Intent(context, MediaProjectionPermissionActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             .putExtra(EXTRA_REQUEST, true)
-        context.startActivity(intent)
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (t: Throwable) {
+            setEnabled(context, false)
+            false
+        }
     }
 
     internal fun onPermissionResult(context: Context, resultCode: Int, data: Intent?) {
+        val app = context.applicationContext
         if (resultCode != Activity.RESULT_OK || data == null) {
-            prefs(context).edit().putBoolean(KEY_ENABLED, false).apply()
-            capture?.stop()
-            capture = null
+            setEnabled(app, false)
             return
         }
-        prefs(context).edit().putString(KEY_PROJECTION, data.toUri(0)).apply()
-        val w = screenSize?.first ?: context.resources.displayMetrics.widthPixels
-        val h = screenSize?.second ?: context.resources.displayMetrics.heightPixels
+        // Android 14 单活投影：旧会话必须先释放，再创建新 token 的采集器。
+        MediaProjectionForegroundService.stop(app)
+        capture?.stop()
+        capture = null
+        val w = screenSize?.first ?: app.resources.displayMetrics.widthPixels
+        val h = screenSize?.second ?: app.resources.displayMetrics.heightPixels
         val spec = captureSpec(w, h)
-        val created = MediaProjectionCapture(context, data)
+        val created = MediaProjectionCapture(app, data)
         if (!created.start(spec)) {
             created.stop()
-            capture?.stop()
-            capture = null
+            MediaProjectionForegroundService.stop(app)
+            setEnabled(app, false)
             return
         }
-        capture?.stop()
+        MediaProjectionForegroundService.start(app)
         capture = created
     }
 
     private fun clearCapture(context: Context) {
         capture?.stop()
         capture = null
-        prefs(context).edit().remove(KEY_PROJECTION).apply()
     }
 
     private fun prefs(context: Context): SharedPreferences =
@@ -91,6 +107,7 @@ class MediaProjectionPermissionActivity : Activity() {
             resources.displayMetrics.let { it.widthPixels to it.heightPixels }
         val manager = getSystemService(MediaProjectionManager::class.java)
         if (manager == null) {
+            MediaProjectionAuthorization.setEnabled(applicationContext, false)
             finish()
             return
         }
