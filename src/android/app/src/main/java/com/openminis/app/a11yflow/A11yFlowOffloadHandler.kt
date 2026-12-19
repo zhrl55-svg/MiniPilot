@@ -160,13 +160,12 @@ class A11yFlowOffloadHandler(
      * 不触碰 driver；成功则在 finally 中释放。
      */
     override fun handle(request: NativeOffloadRequest): NativeOffloadResult {
-        if (!deviceLock.tryAcquire()) {
-            return failure("E_DEVICE_BUSY", "another screen task is running", exit = 75)
-        }
+        val token = deviceLock.tryAcquireOwned("a11yflow")
+            ?: return failure("E_DEVICE_BUSY", "another screen task is running", exit = 75)
         try {
             return handleLocked(request)
         } finally {
-            deviceLock.release()
+            deviceLock.release(token)
         }
     }
 
