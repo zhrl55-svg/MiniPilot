@@ -101,6 +101,10 @@ class MinisAccessibilityService : AccessibilityService() {
     @Volatile private var lastScreenTextPackage: String? = null
     @Volatile private var lastScreenTextAtMs: Long = 0L
     @Volatile private var lastCaptureRequestAtMs: Long = 0L
+
+    /** 用户触摸代数：每次手指接触屏幕 +1，流程据此打断会话。 */
+    @Volatile private var touchEpoch = 0L
+
     private val screenCaptureExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "minis-a11y-screen-context").apply { isDaemon = true }
     }
@@ -164,6 +168,8 @@ class MinisAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        // [JR-05] 用户手指接触屏幕即增加 epoch；执行中的流程据此中断会话。
+        if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) touchEpoch++
         // [T-android-context-injection] Foreground app is cheap: every event
         // carries its package. Screen text is captured separately because the
         // tree walk is heavier and must stay off the main thread.
@@ -196,6 +202,9 @@ class MinisAccessibilityService : AccessibilityService() {
             try { listener(rec) } catch (_: Throwable) {}
         }
     }
+
+    /** [JR-05] 当前触摸代数；流程开始时采样，变化时视为用户打断。 */
+    fun touchEpoch(): Long = touchEpoch
 
     /** [T-android-context-injection] Last package seen by the service. */
     fun currentPackageName(): String? = lastActivePackage

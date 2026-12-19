@@ -1,6 +1,7 @@
 package com.openminis.app.a11yflow
 
 import android.content.Context
+import com.openminis.app.accessibility.MinisAccessibilityService
 import com.openminis.app.sandbox.NativeOffloadHandler
 import com.openminis.app.sandbox.NativeOffloadRequest
 import com.openminis.app.sandbox.NativeOffloadResult
@@ -112,6 +113,11 @@ class A11yFlowOffloadHandler(
      * 避免自锁。
      */
     private val deviceLock: ScreenLock = DeviceExecutionLock,
+    /**
+     * [JR-05] 会话守卫注入点。生产默认组合触摸 epoch、显式取消标志与会话 TTL；
+     * 测试可直接注入，无需真实 AccessibilityService。
+     */
+    private val sessionGuard: (() -> A11yFailureReason?)? = null,
 ) : NativeOffloadHandler {
 
     /**
@@ -123,6 +129,10 @@ class A11yFlowOffloadHandler(
 
     @Volatile
     private var activeCapability: String = CAPABILITY
+
+    /** [JR-05] 当前会话守卫，在 handle 拿到设备锁后初始化，执行路径只读。 */
+    @Volatile
+    private var activeSessionGuard: () -> A11yFailureReason? = { null }
 
     /**
      * @param writeSwitch 本次调用的写开关。为 null 时读常驻开关（调试 RPC 的
@@ -163,11 +173,45 @@ class A11yFlowOffloadHandler(
         val token = deviceLock.tryAcquireOwned("a11yflow")
             ?: return failure("E_DEVICE_BUSY", "another screen task is running", exit = 75)
         try {
+            activeSessionGuard = sessionGuard ?: defaultSessionGuard()
             return handleLocked(request)
         } finally {
             deviceLock.release(token)
         }
     }
+
+    /**
+     * [JR-05] 默认会话守卫：用户触摸、显式取消、会话 TTL 任一命中即终止流程。
+     * startTouchEpoch 与 deadline 在持锁后采样，避免排队等待期间被误判。
+     */
+    private fun defaultSessionGuard(): () -> A11yFailureReason? {
+        val startTouchEpoch = MinisAccessibilityService.getInstance()?.touchEpoch() ?: 0L
+        val deadline = clock() + FLOW_TTL_MS
+        return {
+            evaluateSessionGuard(
+                startTouchEpoch,
+                MinisAccessibilityService.getInstance()?.touchEpoch() ?: 0L,
+                DeviceExecutionLock.isCancelRequested(),
+                clock(),
+                deadline,
+            )
+        }
+    }
+
+    /**
+     * [JR-05] 所有流程 runner 的统一构造点：确保每一步的 GuardedA11yEngine
+     * 都带同一个会话守卫，不会因新增入口而遗漏。
+     */
+    private fun newRunner(
+        stepAuthorizer: (Int, pocketagent.core.contract.A11yFlowStep, pocketagent.engines.a11y.A11yIntent) -> Boolean,
+        events: MutableList<FlowStepEvent>,
+    ): A11yFlowRunner = A11yFlowRunner(
+        driver = driver,
+        scopeGuard = ScopeGuard(setOf(PACKAGE_NAME)),
+        stepAuthorizer = stepAuthorizer,
+        stepObserver = { events += it },
+        sessionGuard = activeSessionGuard,
+    )
 
     private fun handleLocked(request: NativeOffloadRequest): NativeOffloadResult {
         if (!gate(request)) {
@@ -283,12 +327,7 @@ class A11yFlowOffloadHandler(
         val started = System.nanoTime()
         val events = mutableListOf<FlowStepEvent>()
         val flowPlan = plan.withGestureFallbackForTrustedTap()
-        val runner = A11yFlowRunner(
-            driver = driver,
-            scopeGuard = ScopeGuard(setOf(PACKAGE_NAME)),
-            stepAuthorizer = authorizer::authorizeStep,
-            stepObserver = { events += it },
-        )
+        val runner = newRunner(authorizer::authorizeStep, events)
         val result = runner.run(PACKAGE_NAME, flowPlan)
         val elapsed = (System.nanoTime() - started) / 1_000_000
 
@@ -520,12 +559,7 @@ class A11yFlowOffloadHandler(
         )?.let { return it }
 
         val events = mutableListOf<FlowStepEvent>()
-        val runner = A11yFlowRunner(
-            driver = driver,
-            scopeGuard = ScopeGuard(setOf(PACKAGE_NAME)),
-            stepAuthorizer = authorizer::authorizeStep,
-            stepObserver = { events += it },
-        )
+        val runner = newRunner(authorizer::authorizeStep, events)
         // 票据在真正开始页面动作前消费，防止同一 token 被并发重放。
         pending?.let { PENDING_HANDOFFS.remove(it.token) }
         val started = System.nanoTime()
@@ -1665,6 +1699,23 @@ class A11yFlowOffloadHandler(
         const val CONTRACT_SHA256 = "cc7ef39a2caeccc5b3f5fb0e91e2354920022fa733c13aa6ad03c738a8609668"
         const val LEDGER_RELATIVE_PATH = "pocket-agent/audit/ledger.jsonl"
         private const val GRANT_TTL_MS = 5 * 60 * 1000L
+        /** [JR-05] 会话硬超时：超时后每一步 guard 返回 TIMEOUT，不再下发动作。 */
+        const val FLOW_TTL_MS = 180_000L
+
+        /** [JR-05] 纯判定：触摸变化 > 显式取消 > TTL 超时；都未命中返回 null。 */
+        @JvmStatic
+        fun evaluateSessionGuard(
+            startTouchEpoch: Long,
+            touchEpoch: Long,
+            cancelRequested: Boolean,
+            nowMs: Long,
+            deadlineMs: Long,
+        ): A11yFailureReason? = when {
+            touchEpoch != startTouchEpoch -> A11yFailureReason.USER_INTERRUPTED
+            cancelRequested -> A11yFailureReason.USER_INTERRUPTED
+            nowMs >= deadlineMs -> A11yFailureReason.TIMEOUT
+            else -> null
+        }
         /** 交接票据只在一次真实接手窗口内有效，避免跨会话重放。 */
         private const val HANDOFF_TTL_MS = 5 * 60 * 1000L
         private const val MAX_HANDOFF_TEXTS = 60
@@ -1690,6 +1741,7 @@ class A11yFlowOffloadHandler(
             "E_FLOW_AMOUNT_MISMATCH",
             "E_FLOW_PARAM_INVALID",
             "E_FLOW_INPUT_NOT_VERIFIED",
+            "E_FLOW_USER_INTERRUPTED",
         )
 
         /**

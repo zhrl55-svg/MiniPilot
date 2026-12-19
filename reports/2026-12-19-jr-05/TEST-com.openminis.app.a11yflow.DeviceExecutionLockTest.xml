@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.openminis.app.a11yflow.DeviceExecutionLockTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-19T03:22:45" hostname="ASUS" time="0.001">
+  <properties/>
+  <testcase name="only_holder_token_can_release" classname="com.openminis.app.a11yflow.DeviceExecutionLockTest" time="0.0"/>
+  <testcase name="second_acquire_fails_while_held" classname="com.openminis.app.a11yflow.DeviceExecutionLockTest" time="0.0"/>
+  <testcase name="cancel_flag_resets_on_next_acquire" classname="com.openminis.app.a11yflow.DeviceExecutionLockTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

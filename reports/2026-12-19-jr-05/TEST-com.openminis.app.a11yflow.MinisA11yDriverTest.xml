@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.openminis.app.a11yflow.MinisA11yDriverTest" tests="16" skipped="0" failures="0" errors="0" timestamp="2026-12-19T03:22:45" hostname="ASUS" time="0.004">
+  <properties/>
+  <testcase name="scroll gesture is centered and scales with screen height" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.002"/>
+  <testcase name="tap route prefers node then ancestor then explicit gesture" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.0"/>
+  <testcase name="gesture fallback wins over a clickable ancestor" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.001"/>
+  <testcase name="broad clickable ancestor is rejected when gesture is unavailable" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.0"/>
+  <testcase name="sensitive_input_types_are_recognized" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.0"/>
+  <testcase name="text contains matches product titles and ignores non-matches" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.0"/>
+  <testcase name="explicit flow gesture wins over a clickable node" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.0"/>
+  <testcase name="stale_revision_is_detected" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.0"/>
+  <testcase name="scroll delta moves content in the requested direction" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.0"/>
+  <testcase name="foreground package ignores leading blank roots" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.0"/>
+  <testcase name="launch action must be in the closed allow list" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.0"/>
+  <testcase name="system package detection covers android systemui and launchers" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.0"/>
+  <testcase name="visible bounds reject zero area and inverted rects" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.0"/>
+  <testcase name="explicit ancestor tap wins over gesture fallback for center entry" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.0"/>
+  <testcase name="write_verification_accepts_unobservable_and_matching_text" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.0"/>
+  <testcase name="foreground package skips system windows when a real app coexists" classname="com.openminis.app.a11yflow.MinisA11yDriverTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

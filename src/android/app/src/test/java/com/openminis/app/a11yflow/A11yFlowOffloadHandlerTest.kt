@@ -238,6 +238,8 @@ class A11yFlowOffloadHandlerTest {
         /** 支付渠道免密限额（分）；null = 不经过免密支付（结算到确认页）。 */
         channelLimitCents: Long? = null,
         deviceLock: ScreenLock = DeviceExecutionLock,
+        /** 会话守卫注入点；生产默认由 handler 组合触摸 epoch / 取消标志 / 会话 TTL。 */
+        sessionGuard: () -> pocketagent.engines.a11y.A11yFailureReason? = { null },
     ) = A11yFlowOffloadHandler(
         driver = driver,
         gate = { gate },
@@ -253,6 +255,7 @@ class A11yFlowOffloadHandlerTest {
         writeSwitchLoader = { writeSwitch },
         channelLimitCents = { channelLimitCents },
         deviceLock = deviceLock,
+        sessionGuard = sessionGuard,
     )
 
     private fun run(handler: A11yFlowOffloadHandler, vararg args: String) =
@@ -318,6 +321,47 @@ class A11yFlowOffloadHandlerTest {
         }
         assertEquals(result.output, 0, result.exitCode)
         assertTrue(driver.acts > 0)
+    }
+
+    @Test
+    fun `session guard evaluation covers touch cancel ttl and normal`() {
+        val touch = A11yFlowOffloadHandler.evaluateSessionGuard(
+            startTouchEpoch = 5L, touchEpoch = 6L,
+            cancelRequested = true, nowMs = 1_000L, deadlineMs = 999L,
+        )
+        assertEquals(pocketagent.engines.a11y.A11yFailureReason.USER_INTERRUPTED, touch)
+
+        val cancel = A11yFlowOffloadHandler.evaluateSessionGuard(
+            startTouchEpoch = 5L, touchEpoch = 5L,
+            cancelRequested = true, nowMs = 1_000L, deadlineMs = 2_000L,
+        )
+        assertEquals(pocketagent.engines.a11y.A11yFailureReason.USER_INTERRUPTED, cancel)
+
+        val ttl = A11yFlowOffloadHandler.evaluateSessionGuard(
+            startTouchEpoch = 5L, touchEpoch = 5L,
+            cancelRequested = false, nowMs = 2_000L, deadlineMs = 2_000L,
+        )
+        assertEquals(pocketagent.engines.a11y.A11yFailureReason.TIMEOUT, ttl)
+
+        val normal = A11yFlowOffloadHandler.evaluateSessionGuard(
+            startTouchEpoch = 5L, touchEpoch = 5L,
+            cancelRequested = false, nowMs = 1_999L, deadlineMs = 2_000L,
+        )
+        assertEquals(null, normal)
+    }
+
+    @Test
+    fun `session guard user interruption fails flow with E_FLOW_USER_INTERRUPTED and zero actions`() {
+        val driver = FakeDriver(home)
+        val h = handler(
+            driver = driver,
+            sessionGuard = { pocketagent.engines.a11y.A11yFailureReason.USER_INTERRUPTED },
+        )
+        val result = run(h, *runArgs)
+        assertEquals(result.output, 4, result.exitCode)
+        val error = JSONObject(result.output).getJSONObject("error")
+        assertEquals("E_FLOW_USER_INTERRUPTED", error.getString("code"))
+        assertEquals("守卫命中后不得再下发任何动作", 0, driver.acts)
     }
 
     @Test
