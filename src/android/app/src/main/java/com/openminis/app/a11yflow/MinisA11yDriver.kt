@@ -1,8 +1,11 @@
 package com.openminis.app.a11yflow
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.accessibilityservice.AccessibilityService
+import android.os.PowerManager
+import android.view.Display
 import android.view.accessibility.AccessibilityWindowInfo
 import android.graphics.Path
 import android.graphics.Rect
@@ -30,6 +33,13 @@ internal object MinisA11yDriverPolicy {
 
     fun launchActionAllowed(action: String?): Boolean =
         action != null && action in QuickAppLaunchActions.ALLOWED
+
+    /** 设备可用：未锁屏且屏幕处于交互状态；否则不读取也不操作任何窗口。 */
+    fun deviceUsable(keyguardLocked: Boolean, interactive: Boolean): Boolean = !keyguardLocked && interactive
+
+    /** 只有默认显示上的非输入法窗口才作为前台内容来源。 */
+    fun windowEligible(displayId: Int, type: Int): Boolean =
+        displayId == Display.DEFAULT_DISPLAY && type != AccessibilityWindowInfo.TYPE_INPUT_METHOD
 
     /** 基于旧快照的意图遇到新 revision 即视为过期，空白 token 不做校验。 */
     fun isStale(basedOnRevision: String?, currentRevision: String): Boolean =
@@ -150,7 +160,18 @@ internal object MinisA11yDriverPolicy {
  */
 class MinisA11yDriver(private val context: Context) : A11yDriver {
 
-    override fun available(): Boolean = MinisAccessibilityService.getInstance() != null
+    override fun available(): Boolean =
+        MinisAccessibilityService.getInstance() != null && deviceUsable()
+
+    /** 锁屏或息屏时驱动不可用，失败原因映射为 UNAVAILABLE（不执行任何动作）。 */
+    private fun deviceUsable(): Boolean {
+        val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return MinisA11yDriverPolicy.deviceUsable(
+            keyguardLocked = keyguard?.isKeyguardLocked ?: true,
+            interactive = power?.isInteractive ?: false,
+        )
+    }
 
     override fun androidApiLevel(): Int = Build.VERSION.SDK_INT
 
@@ -161,6 +182,7 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
      */
     private fun foregroundRoots(service: MinisAccessibilityService): List<AccessibilityNodeInfo> {
         val windows = runCatching { service.windows }.getOrDefault(emptyList())
+            .filter { MinisA11yDriverPolicy.windowEligible(it.displayId, it.type) }
         val all = windows.mapNotNull { it.root }
         fun pkg(root: AccessibilityNodeInfo?): String? =
             root?.packageName?.toString()?.takeIf { it.isNotBlank() }
@@ -193,6 +215,7 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
     override fun snapshot(): A11ySnapshot {
         val service = MinisAccessibilityService.getInstance()
             ?: error("accessibility service is not running")
+        if (!deviceUsable()) error("device is locked or screen is off")
         val roots = foregroundRoots(service)
         if (roots.isEmpty()) error("accessibility root window is unavailable")
         val foreground = MinisA11yDriverPolicy.foregroundPackage(
@@ -206,6 +229,8 @@ class MinisA11yDriver(private val context: Context) : A11yDriver {
     }
 
     override fun act(intent: A11yIntent, node: A11yNode?): A11yOutcome {
+        // 锁屏/息屏时设备不可用：直接返回 UNAVAILABLE，不做快照扫描也不下发任何动作。
+        if (!deviceUsable()) return failure(A11yFailureReason.UNAVAILABLE)
         if (!intent.basedOnRevision.isNullOrBlank()) {
             // 只对带观察令牌的意图做二次快照扫描，避免所有动作多走一次全树遍历。
             val current = runCatching { A11yRevision.stamp(snapshot()) }.getOrNull()

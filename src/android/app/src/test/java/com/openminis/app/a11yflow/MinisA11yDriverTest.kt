@@ -1,5 +1,7 @@
 package com.openminis.app.a11yflow
 
+import android.view.Display
+import android.view.accessibility.AccessibilityWindowInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -210,5 +212,41 @@ class MinisA11yDriverTest {
         assertTrue(MinisA11yDriverPolicy.writeVerification("a", null))
         assertTrue(MinisA11yDriverPolicy.writeVerification("a", "a"))
         assertFalse(MinisA11yDriverPolicy.writeVerification("a", "b"))
+    }
+
+    @Test
+    fun device_locked_or_screen_off_is_not_usable() {
+        assertTrue(MinisA11yDriverPolicy.deviceUsable(keyguardLocked = false, interactive = true))
+        assertFalse(MinisA11yDriverPolicy.deviceUsable(keyguardLocked = true, interactive = true))
+        assertFalse(MinisA11yDriverPolicy.deviceUsable(keyguardLocked = false, interactive = false))
+        assertFalse(MinisA11yDriverPolicy.deviceUsable(keyguardLocked = true, interactive = false))
+    }
+
+    @Test
+    fun input_method_and_non_default_display_windows_are_not_eligible() {
+        assertTrue(
+            MinisA11yDriverPolicy.windowEligible(
+                displayId = Display.DEFAULT_DISPLAY,
+                type = AccessibilityWindowInfo.TYPE_APPLICATION,
+            ),
+        )
+        assertFalse(
+            MinisA11yDriverPolicy.windowEligible(
+                displayId = Display.DEFAULT_DISPLAY,
+                type = AccessibilityWindowInfo.TYPE_INPUT_METHOD,
+            ),
+        )
+        assertFalse(
+            MinisA11yDriverPolicy.windowEligible(
+                displayId = Display.DEFAULT_DISPLAY + 1,
+                type = AccessibilityWindowInfo.TYPE_APPLICATION,
+            ),
+        )
+        assertFalse(
+            MinisA11yDriverPolicy.windowEligible(
+                displayId = Display.DEFAULT_DISPLAY + 1,
+                type = AccessibilityWindowInfo.TYPE_INPUT_METHOD,
+            ),
+        )
     }
 }
