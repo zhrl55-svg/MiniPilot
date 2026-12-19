@@ -37,8 +37,8 @@ class MediaProjectionCapture(
     private var closed = false
     private var generation = 0
     private val app = context.applicationContext
-    private var thread: HandlerThread? = HandlerThread("minis-media-projection").apply { start() }
-    private var handler: Handler? = Handler(thread!!.looper)
+    private var thread: HandlerThread? = null
+    private var handler: Handler? = null
     private var display: VirtualDisplay? = null
     private var projection: MediaProjection? = null
     private var reader: ImageReader? = null
@@ -50,28 +50,47 @@ class MediaProjectionCapture(
         private const val MIN_FRAME_INTERVAL_MS = 300L
     }
 
+    /**
+     * 使用一次性授权 token 启动采集。调用方必须确认 FGS 已进入前台后再调用。
+     * 成功路径不触碰 stop()；失败路径释放本次全部局部资源并回到关闭态。
+     */
     fun start(spec: CaptureSpec): Boolean {
+        // 先清掉旧实例状态，再创建全新的 HandlerThread/Handler。
+        stop()
+        val newThread = try {
+            HandlerThread("minis-media-projection").apply { start() }
+        } catch (t: Throwable) {
+            Log.w(TAG, "handler thread failed: ${t.javaClass.simpleName}")
+            return false
+        }
+        val newHandler = try {
+            Handler(newThread.looper)
+        } catch (t: Throwable) {
+            newThread.quitSafely()
+            Log.w(TAG, "handler failed: ${t.javaClass.simpleName}")
+            return false
+        }
+        synchronized(this) {
+            thread = newThread
+            handler = newHandler
+            closed = false
+        }
+        val myGeneration = synchronized(this) { generation }
         var mp: MediaProjection? = null
         var r: ImageReader? = null
         var vd: VirtualDisplay? = null
-        try {
-            stop()
-            val currentThread = thread ?: return false
-            val currentHandler = handler ?: return false
-            if (currentThread.state == Thread.State.TERMINATED) return false
-            closed = false
-            val myGeneration = synchronized(this) { generation }
+        return try {
             val manager = app.getSystemService(MediaProjectionManager::class.java)
-                ?: return false
+                ?: throw IllegalStateException("no MediaProjectionManager")
             mp = try {
                 manager.getMediaProjection(Activity.RESULT_OK, resultData)
             } catch (t: SecurityException) {
-                Log.w(TAG, "getMediaProjection denied: ${t.message}")
-                return false
-            } ?: return false
-            mp!!.registerCallback(object : MediaProjection.Callback() {}, currentHandler)
+                throw IllegalStateException("getMediaProjection denied: ${t.message}")
+            } ?: throw IllegalStateException("getMediaProjection returned null")
+            // Android 14+/targetSdk 34 requires a callback before createVirtualDisplay.
+            mp!!.registerCallback(object : MediaProjection.Callback() {}, newHandler)
             r = ImageReader.newInstance(spec.width, spec.height, PixelFormat.RGBA_8888, 3)
-            setFrameListener(r!!, spec, myGeneration, currentHandler)
+            setFrameListener(r!!, spec, myGeneration, newHandler)
             vd = mp!!.createVirtualDisplay(
                 DISPLAY_NAME,
                 spec.width,
@@ -80,7 +99,7 @@ class MediaProjectionCapture(
                 PixelFormat.RGBA_8888,
                 r!!.surface,
                 null,
-                currentHandler,
+                newHandler,
             ) ?: throw IllegalStateException("createVirtualDisplay returned null")
             synchronized(this) {
                 if (closed || generation != myGeneration) {
@@ -90,25 +109,16 @@ class MediaProjectionCapture(
                 reader = r
                 display = vd
             }
-            return true
+            true
         } catch (t: Throwable) {
             Log.w(TAG, "start failed: ${t.javaClass.simpleName}: ${t.message}")
-            return false
-        } finally {
-            // 无论字段是否已赋值，失败路径都释放本次创建的局部资源。
-            if (display == null) {
-                try { vd?.release() } catch (_: Throwable) {}
-                vd = null
-            }
-            if (reader == null) {
-                try { r?.setOnImageAvailableListener(null, null) } catch (_: Throwable) {}
-                try { r?.close() } catch (_: Throwable) {}
-                r = null
-            }
-            if (projection == null) {
-                try { mp?.stop() } catch (_: Throwable) {}
-            }
+            // 失败时只释放本次创建的局部资源，随后 stop() 清理线程与字段。
+            try { vd?.release() } catch (_: Throwable) {}
+            try { r?.setOnImageAvailableListener(null, null) } catch (_: Throwable) {}
+            try { r?.close() } catch (_: Throwable) {}
+            try { mp?.stop() } catch (_: Throwable) {}
             stop()
+            false
         }
     }
 
@@ -170,22 +180,26 @@ class MediaProjectionCapture(
         val oldDisplay: VirtualDisplay?
         val oldReader: ImageReader?
         val oldProjection: MediaProjection?
+        val oldThread: HandlerThread?
+        val oldHandler: Handler?
         synchronized(this) {
             generation++
             latest = null
             oldDisplay = display
             oldReader = reader
             oldProjection = projection
+            oldThread = thread
+            oldHandler = handler
             display = null
             reader = null
             projection = null
+            handler = null
+            thread = null
         }
-        try { oldReader?.setOnImageAvailableListener(null, null) } catch (_: Throwable) {}
+        try { oldReader?.setOnImageAvailableListener(null, oldHandler) } catch (_: Throwable) {}
         try { oldDisplay?.release() } catch (_: Throwable) {}
         try { oldReader?.close() } catch (_: Throwable) {}
         try { oldProjection?.stop() } catch (_: Throwable) {}
-        val oldThread = thread
-        thread = null
         oldThread?.quitSafely()
     }
 
