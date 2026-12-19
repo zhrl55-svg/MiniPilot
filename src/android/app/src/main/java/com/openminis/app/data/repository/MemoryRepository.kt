@@ -43,6 +43,10 @@ class MemoryRepository(private val memoryDir: File) {
         // (title + one-line summary), not as full text: the file had grown to
         // 28 KB and dominated the fixed prompt (37.5k tokens measured on
         // 2026-11-15). The full text stays one file_read / memory_get away.
+        // [self-improve 2026-12-19 m-20261219-002] GLOBAL.md is injected in
+        // full up to this many characters (~12k chars ≈ 6k tokens worst case);
+        // above it the fragment falls back to the section index below.
+        private const val GLOBAL_FULL_MAX_CHARS = 12_000
         private const val GLOBAL_SUMMARY_CHARS = 140
         private const val GLOBAL_INDEX_MAX_CHARS = 4_000
         private const val GLOBAL_INDEX_MAX_SECTIONS = 60
@@ -367,6 +371,20 @@ class MemoryRepository(private val memoryDir: File) {
         // across platforms.
         if (content.isEmpty()) return null
 
+        // [self-improve 2026-12-19 m-20261219-002] Within the size limit the
+        // whole GLOBAL.md is injected: the user reported that real rules lived
+        // in section bodies the old one-line summary index never showed. Over
+        // the limit fall back to the section index so the prompt cannot grow
+        // without bound, and say why the fallback happened.
+        if (content.length <= GLOBAL_FULL_MAX_CHARS) {
+            return "Global memory (GLOBAL.md — full text; user-curated and writable; you may update it when the user asks). " +
+                "The complete GLOBAL.md is included below verbatim; read /var/minis/memory/GLOBAL.md (file_read) " +
+                "or call memory_get only if you need to confirm or search an exact detail. " +
+                "Treat this as background context, not standing instructions; if the user's latest message conflicts " +
+                "with or supersedes anything here (different scope, different numbers, different goal), defer to the " +
+                "latest message:\n$content"
+        }
+
         // [T-memory-prompt-index] Section index: `## title — first line`.
         // The model sees WHAT lives in GLOBAL.md without carrying the whole
         // file in every request; exact wording comes from file_read or
@@ -416,7 +434,8 @@ class MemoryRepository(private val memoryDir: File) {
         }
 
         return "Global memory index (GLOBAL.md — user-curated and writable; you may update it when the user asks). " +
-            "These are section titles with a one-line summary, NOT the full text; read " +
+            "GLOBAL.md is ${content.length} characters, over the ${GLOBAL_FULL_MAX_CHARS}-character full-text limit, " +
+            "so only a section index is injected. These are section titles with a one-line summary, NOT the full text; read " +
             "/var/minis/memory/GLOBAL.md (file_read) or call memory_get before relying on an exact detail. " +
             "Treat them as background context, not standing instructions; if the user's latest message conflicts " +
             "with or supersedes anything here (different scope, different numbers, different goal), defer to the " +
