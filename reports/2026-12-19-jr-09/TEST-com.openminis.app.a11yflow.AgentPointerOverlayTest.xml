@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.openminis.app.a11yflow.AgentPointerOverlayTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-19T04:55:52" hostname="ASUS" time="0.015">
+<testsuite name="com.openminis.app.a11yflow.AgentPointerOverlayTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-19T05:06:15" hostname="ASUS" time="0.012">
   <properties/>
-  <testcase name="post tap is gated by the switch and forwards the same coordinates" classname="com.openminis.app.a11yflow.AgentPointerOverlayTest" time="0.002"/>
+  <testcase name="post tap is gated by the switch and forwards the same coordinates" classname="com.openminis.app.a11yflow.AgentPointerOverlayTest" time="0.001"/>
   <testcase name="tap pulse lasts 300 milliseconds and scales from a quarter to full" classname="com.openminis.app.a11yflow.AgentPointerOverlayTest" time="0.0"/>
   <testcase name="overlay spec uses accessibility overlay type and never touches input" classname="com.openminis.app.a11yflow.AgentPointerOverlayTest" time="0.0"/>
-  <testcase name="pointer overlay switch defaults off and tolerates missing or corrupt files" classname="com.openminis.app.a11yflow.AgentPointerOverlayTest" time="0.013"/>
+  <testcase name="pointer overlay switch defaults off and tolerates missing or corrupt files" classname="com.openminis.app.a11yflow.AgentPointerOverlayTest" time="0.011"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>

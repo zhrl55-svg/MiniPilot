@@ -54,18 +54,22 @@ class AgentPointerOverlayTest {
     fun `pointer overlay switch defaults off and tolerates missing or corrupt files`() {
         val root = File(System.getProperty("java.io.tmpdir"), "jr-09-pointer-switch-${System.nanoTime()}")
         root.mkdirs()
-        assertFalse(PointerOverlaySwitchStore.load(File(root, "missing.json")).enabled)
-        File(root, "corrupt.json").writeText("not json", Charsets.UTF_8)
-        assertFalse(PointerOverlaySwitchStore.load(File(root, "corrupt.json")).enabled)
-        File(root, "wrong-type.json").writeText("{\"enabled\":1}", Charsets.UTF_8)
-        assertFalse(PointerOverlaySwitchStore.load(File(root, "wrong-type.json")).enabled)
+        try {
+            assertFalse(PointerOverlaySwitchStore.load(File(root, "missing.json")).enabled)
+            File(root, "corrupt.json").writeText("not json", Charsets.UTF_8)
+            assertFalse(PointerOverlaySwitchStore.load(File(root, "corrupt.json")).enabled)
+            File(root, "wrong-type.json").writeText("{\"enabled\":1}", Charsets.UTF_8)
+            assertFalse(PointerOverlaySwitchStore.load(File(root, "wrong-type.json")).enabled)
 
-        val target = File(root, "a11y_flow/pointer_overlay.json")
-        PointerOverlaySwitchStore.save(target, PointerOverlaySwitch(enabled = true))
-        assertTrue(PointerOverlaySwitchStore.load(target).enabled)
-        assertTrue(target.isFile)
-        PointerOverlaySwitchStore.save(target, PointerOverlaySwitch(enabled = false))
-        assertFalse(PointerOverlaySwitchStore.load(target).enabled)
+            val target = File(root, "a11y_flow/pointer_overlay.json")
+            PointerOverlaySwitchStore.save(target, PointerOverlaySwitch(enabled = true))
+            assertTrue(PointerOverlaySwitchStore.load(target).enabled)
+            assertTrue(target.isFile)
+            PointerOverlaySwitchStore.save(target, PointerOverlaySwitch(enabled = false))
+            assertFalse(PointerOverlaySwitchStore.load(target).enabled)
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

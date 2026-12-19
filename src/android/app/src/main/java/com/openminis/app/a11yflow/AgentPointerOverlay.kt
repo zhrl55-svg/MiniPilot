@@ -148,11 +148,24 @@ internal object AgentPointerOverlay {
             pulseAnimator?.cancel()
             pulseAnimator = null
             val attached = layer ?: return@post
-            runCatching { windowManager?.removeViewImmediate(attached) }
-                .onFailure { AppLogger.warning(TAG, "removeView failed: ${it.message}") }
-            layer = null
-            pulseView = null
-            windowManager = null
+            val wm = windowManager
+            val removed = if (wm == null) {
+                // 没有 WindowManager 时只看视图是否已经脱管；脱管才算清理完成。
+                attached.parent == null
+            } else {
+                runCatching {
+                    if (attached.parent != null) wm.removeViewImmediate(attached)
+                    true
+                }.getOrDefault(false)
+            }
+            if (removed) {
+                layer = null
+                pulseView = null
+                windowManager = null
+            } else {
+                // 移除失败时保留引用，下一次 hide() / postTap() 还能重试清理。
+                AppLogger.warning(TAG, "removeView failed; keeping overlay reference for retry")
+            }
         }
     }
 

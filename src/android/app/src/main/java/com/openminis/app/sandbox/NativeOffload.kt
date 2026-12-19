@@ -496,7 +496,7 @@ object NativeOffloadServer {
             }
         } finally {
             // [JR-09] a11y flow 结束（成功/失败）后收掉点击位置叠加层。
-            // 只在调试开关曾打开时执行，避免每次普通 offload 都多一次 main-thread post。
+            // hide() 自身在无叠加层时是 no-op，不必读开关文件。
             if (name == "android-a11y-flow-cli" && handler != null) {
                 com.openminis.app.a11yflow.AgentPointerOverlay.hide()
             }

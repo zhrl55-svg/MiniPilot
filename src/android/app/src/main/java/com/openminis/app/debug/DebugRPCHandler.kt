@@ -1377,12 +1377,7 @@ class DebugRPCHandler(private val context: Context) {
             cwd = "/",
             sessionId = null,
         )
-        val result = try {
-            handler.handle(request)
-        } finally {
-            // [JR-09] 流程结束（成功/失败）后收掉点击位置叠加层，避免残留在屏幕上。
-            com.openminis.app.a11yflow.AgentPointerOverlay.hide()
-        }
+        val result = handler.handle(request)
         return JSONObject().apply {
             put("exitCode", result.exitCode)
             put("output", result.output)
@@ -1410,7 +1405,12 @@ class DebugRPCHandler(private val context: Context) {
             cwd = "/",
             sessionId = "a11yflow-rpc",
         )
-        val result = handler.handle(request)
+        val result = try {
+            handler.handle(request)
+        } finally {
+            // [JR-09] 流程结束（成功/失败）后收掉点击位置叠加层，避免残留在屏幕上。
+            com.openminis.app.a11yflow.AgentPointerOverlay.hide()
+        }
         return JSONObject().apply {
             put("exitCode", result.exitCode)
             put("output", result.output)
