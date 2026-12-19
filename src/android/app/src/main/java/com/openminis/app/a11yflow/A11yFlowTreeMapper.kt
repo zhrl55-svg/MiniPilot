@@ -28,10 +28,13 @@ object A11yFlowTreeMapper {
 
     fun map(root: HostA11yNode?, foregroundPackage: String?, window: String?): A11ySnapshot {
         val nodes = mutableListOf<A11yNode>()
-        // 深度递归必须在计数满额时立刻停止，不能再访问 node.children：
-        // NodeInfoHost.children getter 会即时构建整棵子树，畸形树会在这里撑爆内存。
-        fun walk(node: HostA11yNode, path: String) {
-            if (nodes.size >= A11yLimits.MAX_NODES) return
+        // 计「已访问节点」而非「已追加节点」：全不可见节点不进快照，但递归仍必须
+        // 有界触顶；同时深度封顶防止畸形深树爆栈。两处限制都在访问 children 之前判定，
+        // 避免 NodeInfoHost.children getter 在触顶后仍物化整棵子树。
+        var visited = 0
+        fun walk(node: HostA11yNode, path: String, depth: Int) {
+            if (visited >= A11yLimits.MAX_NODES || depth > A11yLimits.MAX_DEPTH) return
+            visited++
             if (hasVisibleBounds(node.bounds)) {
                 nodes += A11yNode(
                     id = path,
@@ -42,14 +45,16 @@ object A11yFlowTreeMapper {
                     clickable = node.clickable,
                     sensitive = node.sensitive,
                 )
-                if (nodes.size >= A11yLimits.MAX_NODES) return
             }
-            node.children.forEachIndexed { index, child ->
-                if (nodes.size >= A11yLimits.MAX_NODES) return
-                walk(child, "$path/$index")
+            if (visited >= A11yLimits.MAX_NODES || depth >= A11yLimits.MAX_DEPTH) return
+            val children = node.children
+            var index = 0
+            while (index < children.size && visited < A11yLimits.MAX_NODES) {
+                walk(children[index], "$path/$index", depth + 1)
+                index++
             }
         }
-        root?.let { walk(it, "0") }
+        root?.let { walk(it, "0", 0) }
         return A11ySnapshot(
             packageName = foregroundPackage.orEmpty(),
             window = window?.takeIf { it.isNotBlank() } ?: "unknown_window",
