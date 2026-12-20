@@ -22,6 +22,7 @@ object ContextInjectionSettings {
     private const val KEY_NETWORK = "context.network"
     private const val KEY_WEATHER = "context.weather"
     private const val KEY_LOCATION = "context.location"
+    private const val KEY_HEALTH = "context.health"
     private const val KEY_NOTIFICATIONS = "context.notifications"
     private const val KEY_NOTIFICATION_TITLES = "context.notification_titles"
     private const val KEY_CURRENT_APP = "context.current_app"
@@ -33,6 +34,14 @@ object ContextInjectionSettings {
         val network: Boolean = true,
         val weather: Boolean = true,
         val location: Boolean = false,
+        // [PLAN-health-connect v2 Step 3] Steps/sleep in the standing
+        // device-context block (battery/weather's sibling, see the plan's
+        // section 7). Default OFF, unlike battery/network/weather/time: this
+        // is a privacy-sensitive data source gated by the OS's own Health
+        // Connect permission grant, so the app must not assume consent the
+        // way it can for "what's the battery level" -- the user has to
+        // opt in here AND grant the Health Connect permission separately.
+        val health: Boolean = false,
         val notifications: Boolean = false,
         val notificationTitles: Boolean = false,
         val currentApp: Boolean = true,
@@ -40,7 +49,7 @@ object ContextInjectionSettings {
     ) {
         val anyEnabled: Boolean
             get() = time || battery || network || weather || location ||
-                notifications || currentApp || screenText
+                health || notifications || currentApp || screenText
     }
 
     fun load(context: Context): Config {
@@ -51,6 +60,7 @@ object ContextInjectionSettings {
             network = prefs.getBoolean(KEY_NETWORK, true),
             weather = prefs.getBoolean(KEY_WEATHER, true),
             location = prefs.getBoolean(KEY_LOCATION, false),
+            health = prefs.getBoolean(KEY_HEALTH, false),
             notifications = prefs.getBoolean(KEY_NOTIFICATIONS, false),
             notificationTitles = prefs.getBoolean(KEY_NOTIFICATION_TITLES, false),
             currentApp = prefs.getBoolean(KEY_CURRENT_APP, true),
@@ -65,6 +75,7 @@ object ContextInjectionSettings {
             .putBoolean(KEY_NETWORK, config.network)
             .putBoolean(KEY_WEATHER, config.weather)
             .putBoolean(KEY_LOCATION, config.location)
+            .putBoolean(KEY_HEALTH, config.health)
             .putBoolean(KEY_NOTIFICATIONS, config.notifications)
             .putBoolean(KEY_NOTIFICATION_TITLES, config.notificationTitles)
             .putBoolean(KEY_CURRENT_APP, config.currentApp)

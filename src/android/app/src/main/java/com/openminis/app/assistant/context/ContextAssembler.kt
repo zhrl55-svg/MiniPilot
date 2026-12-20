@@ -59,6 +59,8 @@ object ContextAssembler {
         val weather: String? = null,
         val location: String? = null,
         val currentApp: String? = null,
+        val healthSteps: String? = null,
+        val healthSleep: String? = null,
         val notifications: List<NotificationSummary> = emptyList(),
         val screenText: String? = null,
     )
@@ -84,6 +86,15 @@ object ContextAssembler {
         ) {
             WeatherContextCache.refreshAsync(appContext)
         }
+        // [PLAN-health-connect v2 Step 3] Same cache-miss-kicks-a-refresh
+        // shape as weather/location above: a cold cache (first message since
+        // process start, or the TTL just lapsed) returns null for THIS turn
+        // and warms up for the next one -- never blocks the request.
+        val healthSteps = if (config.health) HealthContextCache.cachedStepsLine(now) else null
+        val healthSleep = if (config.health) HealthContextCache.cachedSleepLine(now) else null
+        if (config.health && (healthSteps == null || healthSleep == null)) {
+            HealthContextCache.refreshAsync(appContext)
+        }
         val service = MinisAccessibilityService.getInstance()
         return Snapshot(
             time = if (config.time) formatTime(ZonedDateTime.now()) else null,
@@ -91,6 +102,8 @@ object ContextAssembler {
             network = if (config.network) networkLine(appContext) else null,
             weather = weather,
             location = location,
+            healthSteps = healthSteps,
+            healthSleep = healthSleep,
             currentApp = if (config.currentApp) {
                 currentAppLine(appContext, service?.currentPackageName())
             } else {
@@ -139,6 +152,14 @@ object ContextAssembler {
         }
         if (config.location) snapshot.location?.let { lines += "- Location: ${sanitize(it, 60)}" }
         if (config.currentApp) snapshot.currentApp?.let { lines += "- Current app: ${sanitize(it, 80)}" }
+
+        // [PLAN-health-connect v2 Step 3] Steps/sleep only, per the plan's
+        // section 7 -- heart rate/blood oxygen/weight are on-demand via the
+        // health_query tool (Step 4) and never land in this standing block.
+        if (config.health) {
+            snapshot.healthSteps?.let { lines += "- Steps (yesterday): ${sanitize(it, 40)}" }
+            snapshot.healthSleep?.let { lines += "- Sleep (last night): ${sanitize(it, 40)}" }
+        }
 
         val notificationLines = if (config.notifications && snapshot.notifications.isNotEmpty()) {
             val apps = snapshot.notifications.take(MAX_NOTIFICATIONS).joinToString(", ") {

@@ -320,6 +320,8 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
                 ScheduledTriggerKind.AFTER -> "once"
                 ScheduledTriggerKind.INTERVAL -> "loop"
                 ScheduledTriggerKind.ON_COMPLETION -> "on-completion"
+                // [T-conditional-trigger] No CLI flags to create one yet (PLAN sec.6/sec.8 — editor UI only); this just lets `list` describe one if it exists.
+                ScheduledTriggerKind.CONDITIONAL -> "conditional"
             },
         )
         t.delaySec?.let { put("afterSec", it) }

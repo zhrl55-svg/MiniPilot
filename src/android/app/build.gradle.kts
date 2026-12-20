@@ -45,6 +45,17 @@ android {
         versionCode = 59
         versionName = "1.21"
 
+        // [T-conditional-trigger] AMap Android platform Key for
+        // com.amap.api.v2.apikey in AndroidManifest.xml. Read from the
+        // AMAP_API_KEY environment variable at build time (AMAP_ANDROID_KEY is
+        // accepted as an alias); never committed to the repo. An empty value
+        // still builds -- only GeoFence-leaf CONDITIONAL tasks fail AMap's
+        // runtime auth check.
+        val amapApiKey = providers.environmentVariable("AMAP_API_KEY").orNull
+            ?: providers.environmentVariable("AMAP_ANDROID_KEY").orNull
+            ?: ""
+        manifestPlaceholders["AMAP_API_KEY"] = amapApiKey
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // DEV_TOOLS gates the on-device developer tooling (127.0.0.1:5321
@@ -803,6 +814,39 @@ dependencies {
     // incompatible androidx.core / minSdk for zero added capability.
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+
+    // [T-conditional-trigger] PLAN-conditional-trigger.md sec.4.3 / sec.7 red
+    // line: the GeoFence leaf of the CONDITIONAL scheduled-task trigger uses
+    // AMap's Location SDK GeoFenceClient, explicitly NOT Google Play
+    // Services' GeofencingClient (this app has no GMS dependency anywhere
+    // else and the PLAN deliberately keeps it that way).
+    //
+    // AMap platform Key: supplied at build time via the AMAP_API_KEY
+    // environment variable and injected into the `com.amap.api.v2.apikey`
+    // meta-data in AndroidManifest.xml through manifestPlaceholders (see
+    // defaultConfig above). Missing that key does not break the BUILD, only
+    // GeoFenceClient's own runtime auth check (logged, not a crash).
+    //
+    // TODO(amap-version): 6.4.9 was AMap's latest published Location SDK
+    // release as of this change (2026-12-20) -- re-check
+    // https://lbs.amap.com/api/android-location-sdk/download before relying
+    // on it; this was never resolved/built in this environment.
+    implementation("com.amap.api:location:6.4.9")
+
+    // [PLAN-health-connect v2 Step 1] Health Connect client. getSdkStatus()
+    // is the API-level-independent availability check (replaces the old
+    // `Build.VERSION.SDK_INT >= 34` guess in HealthManager); the same
+    // artifact also provides the record types (StepsRecord, SleepSessionRecord,
+    // HeartRateRecord, OxygenSaturationRecord, WeightRecord) and
+    // PermissionController used by the HealthMetric registry.
+    //
+    // Pinned to 1.1.0-alpha12, NOT the 1.1.0 stable: 1.1.0-rc01 through 1.1.0
+    // declare minAndroidGradlePluginVersion=8.9.1 in their AAR metadata and
+    // fail checkGithubPerfAarMetadata on this module's AGP 8.7.3. alpha12 is
+    // the newest release with no AGP floor (minCompileSdk 35, compileSdk is
+    // 36) and already carries Metadata.manualEntry() + PermissionController,
+    // the two APIs this integration uses.
+    implementation("androidx.health.connect:connect-client:1.1.0-alpha12")
 
     // Testing — JVM unit tests
     testImplementation("junit:junit:4.13.2")

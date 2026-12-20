@@ -86,6 +86,10 @@ object ScheduledCompletionTriggers {
         return when (task.triggerKind) {
             ScheduledTriggerKind.AFTER, ScheduledTriggerKind.ON_COMPLETION -> true
             ScheduledTriggerKind.INTERVAL -> task.remainingFires == 0
+            // [T-conditional-trigger] CONDITIONAL is one-shot (isOneShot=true)
+            // and never reaches this class anyway (it is not an on-completion
+            // dependent), but the branch must exist for exhaustiveness.
+            ScheduledTriggerKind.CONDITIONAL -> true
             ScheduledTriggerKind.CALENDAR ->
                 task.repeatMode == ScheduledRepeatMode.ONCE ||
                     (task.endDateMs != null && task.copy(enabled = true).nextTriggerMs(now) == null)

@@ -70,8 +70,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +95,12 @@ import com.openminis.app.data.repository.ProviderRepository
 import com.openminis.app.speech.VoiceOutputState
 import com.openminis.app.ui.components.openExternalUrl
 import com.openminis.app.i18n.uppercaseForDisplay
+import androidx.health.connect.client.PermissionController
+import com.openminis.app.offload.HealthManager
+import com.openminis.app.offload.health.HealthMetric
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -134,6 +142,25 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     var showFeedbackSheet by remember { mutableStateOf(false) }
+    // [PLAN-health-connect v2 §9] In-app Health Connect authorization entry:
+    // one switch backed by the standard PermissionController contract.
+    var healthAvailable by remember { mutableStateOf(HealthManager.isAvailable(context)) }
+    var healthGranted by remember { mutableStateOf(false) }
+    val healthScope = rememberCoroutineScope()
+    val healthPermissionLauncher = rememberLauncherForActivityResult(
+        contract = PermissionController.createRequestPermissionResultContract(),
+    ) { granted ->
+        healthGranted = granted.any { it in HealthMetric.allPermissions }
+    }
+    LaunchedEffect(Unit) {
+        healthAvailable = HealthManager.isAvailable(context)
+        if (healthAvailable) {
+            healthGranted = runCatching {
+                HealthManager.client(context)?.permissionController?.getGrantedPermissions()
+                    ?.any { it in HealthMetric.allPermissions } == true
+            }.getOrDefault(false)
+        }
+    }
     // [T-music-player-top] The music settings sheet (NetEase login + proxy
     // address) is hosted here so it does not need a navigation route.
     var showMusicSheet by remember { mutableStateOf(false) }
@@ -411,6 +438,38 @@ fun SettingsScreen(
                     title = stringResource(R.string.bg_section_header),
                     subtitle = stringResource(R.string.bg_section_subtitle),
                     onClick = onBackgroundClick,
+                )
+                // [PLAN-health-connect v2 §9] Health Connect authorization
+                // switch. Default off: turning it on launches Health Connect's
+                // standard permission request for every metric in the
+                // HealthMetric registry; turning it off revokes them.
+                SettingsSwitchRow(
+                    icon = Icons.Outlined.BarChart,
+                    iconColor = Color(0xFFFF2D55),
+                    title = "健康数据",
+                    subtitle = when {
+                        !healthAvailable -> HealthManager.status(context)
+                        healthGranted -> "已授权 Health Connect，可在系统 Health Connect 中调整具体类型"
+                        else -> "打开后通过 Health Connect 授权步数、睡眠、心率、血氧、体重"
+                    },
+                    checked = healthGranted,
+                    enabled = healthAvailable,
+                    onCheckedChange = { on ->
+                        if (healthAvailable) {
+                            if (on) {
+                                healthPermissionLauncher.launch(HealthMetric.allPermissions.toSet())
+                            } else {
+                                healthScope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            HealthManager.client(context)?.permissionController?.revokeAllPermissions()
+                                        }
+                                    }
+                                    healthGranted = false
+                                }
+                            }
+                        }
+                    },
                 )
                 // [T-android-voice-wake] Voice wake used to be buried inside
                 // the background screen; it stays a direct row here.

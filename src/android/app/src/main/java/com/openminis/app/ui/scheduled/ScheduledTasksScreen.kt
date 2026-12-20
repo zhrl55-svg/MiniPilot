@@ -75,6 +75,8 @@ import java.util.Locale
 fun ScheduledTasksScreen(
     onBack: () -> Unit,
     onEditTask: (taskId: String?) -> Unit,
+    onNewConditionTask: () -> Unit,
+    onEditConditionTask: (taskId: String) -> Unit,
     onViewRuns: (taskId: String) -> Unit,
     onOpenSession: (sessionId: String) -> Unit,
 ) {
@@ -86,6 +88,7 @@ fun ScheduledTasksScreen(
     var pendingDelete by remember { mutableStateOf<ScheduledTask?>(null) }
     val showHomeBadge by vm.showHomeBadge.collectAsState()
     var showMenu by remember { mutableStateOf(false) }
+    var showFabMenu by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -137,8 +140,45 @@ fun ScheduledTasksScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { onEditTask(null) }, shape = CircleShape) {
-                Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.scheduled_task_new))
+            // [T-conditional-trigger] Two creation entry points: a regular
+            // scheduled task (calendar / relative) or a conditional task
+            // (battery / Wi-Fi / geofence / notification). Inline surface
+            // rather than a PopupWindow so the menu stays inside the Activity
+            // window (also reachable by debug.tap / viewTree harnesses).
+            Column(horizontalAlignment = Alignment.End) {
+                if (showFabMenu) {
+                    androidx.compose.material3.Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 3.dp,
+                        shadowElevation = 3.dp,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    ) {
+                        Column {
+                            Text(
+                                text = "新建定时任务",
+                                modifier = Modifier
+                                    .clickable {
+                                        showFabMenu = false
+                                        onEditTask(null)
+                                    }
+                                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                            )
+                            Text(
+                                text = "新建条件任务",
+                                modifier = Modifier
+                                    .clickable {
+                                        showFabMenu = false
+                                        onNewConditionTask()
+                                    }
+                                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                            )
+                        }
+                    }
+                }
+                FloatingActionButton(onClick = { showFabMenu = !showFabMenu }, shape = CircleShape) {
+                    Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.scheduled_task_new))
+                }
             }
         },
     ) { padding ->
@@ -153,11 +193,18 @@ fun ScheduledTasksScreen(
             contentPadding = PaddingValues(vertical = 8.dp),
         ) {
             items(tasks, key = { it.id }) { task ->
+                val editAction: () -> Unit = {
+                    if (task.triggerKind == com.openminis.app.scheduled.ScheduledTriggerKind.CONDITIONAL) {
+                        onEditConditionTask(task.id)
+                    } else {
+                        onEditTask(task.id)
+                    }
+                }
                 ScheduledTaskRow(
                     task = task,
-                    onClick = { onEditTask(task.id) },
+                    onClick = editAction,
                     onToggle = { vm.setEnabled(task.id, it) },
-                    onEdit = { onEditTask(task.id) },
+                    onEdit = editAction,
                     onViewRuns = { onViewRuns(task.id) },
                     onDelete = { pendingDelete = task },
                 )
@@ -326,6 +373,14 @@ internal fun formatScheduleSummary(task: ScheduledTask): String {
         }
         com.openminis.app.scheduled.ScheduledTriggerKind.ON_COMPLETION ->
             return "After ${task.onCompletionOf.orEmpty().take(8)} finishes"
+        // [T-conditional-trigger] Same reasoning as ScheduledTaskDetailModel's
+        // CONDITIONAL arm --  a short, model-free label is enough for the list row.
+        com.openminis.app.scheduled.ScheduledTriggerKind.CONDITIONAL -> {
+            val desc = com.openminis.app.scheduled.ConditionSpec.decode(task.conditionSpec)
+                ?.let { describeCondition(it) }
+                ?: "Conditional trigger"
+            return desc
+        }
         com.openminis.app.scheduled.ScheduledTriggerKind.CALENDAR -> Unit
     }
     val time = "%02d:%02d".format(task.timeOfDayHour, task.timeOfDayMinute)

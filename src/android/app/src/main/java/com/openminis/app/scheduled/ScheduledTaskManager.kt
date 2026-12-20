@@ -38,7 +38,18 @@ class ScheduledTaskManager(private val context: Context) {
             task.copy(anchorMs = System.currentTimeMillis())
         } else task
         store.upsert(armed)
-        if (armed.enabled) registerAlarm(armed)
+        if (armed.enabled) {
+            // [T-conditional-trigger] CONDITIONAL has no clock time
+            // (nextTriggerMs()==null) -- it is driven by
+            // ScheduledConditionTriggers' signal listeners instead of an
+            // AlarmManager entry, exactly like ON_COMPLETION below is driven
+            // by ScheduledCompletionTriggers.
+            if (armed.triggerKind == ScheduledTriggerKind.CONDITIONAL) {
+                ScheduledConditionTriggers.ensureListening(context)
+            } else {
+                registerAlarm(armed)
+            }
+        }
         if (armed.triggerKind == ScheduledTriggerKind.ON_COMPLETION) {
             ScheduledCompletionTriggers.ensureListening(context)
         }
@@ -58,7 +69,14 @@ class ScheduledTaskManager(private val context: Context) {
         cancelAlarm(task.id)
         val merged = store.get(task.id)?.let { prev -> mergeBookkeeping(task, prev) } ?: task
         store.upsert(merged)
-        if (merged.enabled) registerAlarm(merged)
+        if (merged.enabled) {
+            // [T-conditional-trigger] Same branch as create() above.
+            if (merged.triggerKind == ScheduledTriggerKind.CONDITIONAL) {
+                ScheduledConditionTriggers.ensureListening(context)
+            } else {
+                registerAlarm(merged)
+            }
+        }
         return merged
     }
 
@@ -71,11 +89,36 @@ class ScheduledTaskManager(private val context: Context) {
             t.copy(enabled = true, anchorMs = System.currentTimeMillis(), triggeredCount = 0)
         } else if (enabled && t.triggerKind == ScheduledTriggerKind.ON_COMPLETION) {
             t.copy(enabled = true, triggeredCount = 0)
+        } else if (enabled && t.triggerKind == ScheduledTriggerKind.CONDITIONAL) {
+            // [T-conditional-trigger] A fired CONDITIONAL task has
+            // triggeredCount=1 (claimOneShotFire's own transition, below) --
+            // without resetting it here, re-enabling would re-arm the
+            // listeners (via ensureListening further down) but every future
+            // claimOneShotFire would still see triggeredCount>=1 and refuse,
+            // so the task would silently never fire again.
+            t.copy(enabled = true, triggeredCount = 0)
         } else {
             t.copy(enabled = enabled)
         }
         store.upsert(updated)
-        if (enabled) registerAlarm(updated) else cancelAlarm(taskId)
+        if (enabled) {
+            // [T-conditional-trigger] Same branch as create()/update(): a
+            // CONDITIONAL task re-enabled from the list screen re-arms via
+            // the listener singleton, not an alarm.
+            if (updated.triggerKind == ScheduledTriggerKind.CONDITIONAL) {
+                ScheduledConditionTriggers.ensureListening(context)
+            } else {
+                registerAlarm(updated)
+            }
+        } else {
+            cancelAlarm(taskId)
+            // Drop the stale composed-result bookkeeping so a future
+            // re-enable primes fresh instead of reusing a disabled task's
+            // last snapshot (see ScheduledConditionEvaluator.primeTask).
+            if (updated.triggerKind == ScheduledTriggerKind.CONDITIONAL) {
+                ScheduledConditionEvaluator.forgetTask(taskId)
+            }
+        }
     }
 
     /**
@@ -133,8 +176,15 @@ class ScheduledTaskManager(private val context: Context) {
         if (tasks.any { it.enabled && it.triggerKind == ScheduledTriggerKind.ON_COMPLETION }) {
             ScheduledCompletionTriggers.ensureListening(context)
         }
+        // [T-conditional-trigger] Same reasoning -- CONDITIONAL tasks need
+        // ScheduledConditionTriggers' listeners (re)started after a reboot /
+        // app update just like ON_COMPLETION needs ScheduledCompletionTriggers.
+        if (tasks.any { it.enabled && it.triggerKind == ScheduledTriggerKind.CONDITIONAL }) {
+            ScheduledConditionTriggers.ensureListening(context)
+        }
         for (t in tasks) {
             if (!t.enabled) continue
+            if (t.triggerKind == ScheduledTriggerKind.CONDITIONAL) continue
             registerAlarm(t)
             count++
         }
@@ -369,7 +419,11 @@ class ScheduledTaskManager(private val context: Context) {
                     (t.maxFires == null || (t.triggeredCount ?: 0) < t.maxFires) &&
                         anchor + iv * 1000 <= now + ALARM_EARLY_SLACK_MS
                 }
-                ScheduledTriggerKind.ON_COMPLETION, ScheduledTriggerKind.CALENDAR -> true
+                // [T-conditional-trigger] CONDITIONAL never registers an alarm
+                // (registerAlarm short-circuits on nextTriggerMs()==null before
+                // getting here), so this arm is unreachable for it in practice.
+                ScheduledTriggerKind.ON_COMPLETION, ScheduledTriggerKind.CALENDAR,
+                ScheduledTriggerKind.CONDITIONAL -> true
             }
         }
 
@@ -388,7 +442,8 @@ class ScheduledTaskManager(private val context: Context) {
                 val next = t.copy(triggeredCount = n, anchorMs = now)
                 if (t.maxFires != null && n >= t.maxFires) next.copy(enabled = false) to false else next to true
             }
-            ScheduledTriggerKind.ON_COMPLETION, ScheduledTriggerKind.CALENDAR -> null
+            ScheduledTriggerKind.ON_COMPLETION, ScheduledTriggerKind.CALENDAR,
+            ScheduledTriggerKind.CONDITIONAL -> null
         }
 
         /**
@@ -415,7 +470,9 @@ class ScheduledTaskManager(private val context: Context) {
                 ScheduledTriggerKind.AFTER, ScheduledTriggerKind.INTERVAL ->
                     if (t.nextTriggerMs(now) == null) null else "run:${t.triggeredCount ?: 0}"
                 ScheduledTriggerKind.CALENDAR -> t.nextTriggerMs(now)?.let { "slot:$it" }
-                ScheduledTriggerKind.ON_COMPLETION -> null
+                // [T-conditional-trigger] No clock-driven "pending run" concept
+                // for either --  both fire purely off an external event.
+                ScheduledTriggerKind.ON_COMPLETION, ScheduledTriggerKind.CONDITIONAL -> null
             }
         }
 
@@ -428,7 +485,7 @@ class ScheduledTaskManager(private val context: Context) {
          *  - AFTER / INTERVAL: exactly the alarm's own transition
          *    ([afterAlarmFire]) - counted once and re-anchored at [now], so the
          *    next interval runs from the manual run, as from a natural one, and
-         *    --count is used up once.
+         * --count is used up once.
          *  - CALENDAR: the pending slot is recorded as run ([runNowSlotMs]);
          *    ONCE is disabled as its alarm would. The schedule resumes at the
          *    slot after it.
@@ -444,7 +501,9 @@ class ScheduledTaskManager(private val context: Context) {
                     val slot = t.nextTriggerMs(now) ?: return null
                     t.copy(runNowSlotMs = slot, enabled = t.repeatMode != ScheduledRepeatMode.ONCE)
                 }
-                ScheduledTriggerKind.ON_COMPLETION -> null
+                // [T-conditional-trigger] Same as ON_COMPLETION: nothing
+                // clock-pending to take early.
+                ScheduledTriggerKind.ON_COMPLETION, ScheduledTriggerKind.CONDITIONAL -> null
             }
         }
 

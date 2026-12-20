@@ -61,6 +61,12 @@ class MinisNotificationListenerService : NotificationListenerService() {
             extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.forEach { add(it.toString()) }
         }.distinct().joinToString(" ").trim().take(MAX_TEXT)
         if (title.isBlank() && body.isBlank()) return
+        // [T-conditional-trigger] NotificationInbox.add() also emits this
+        // entry on NotificationInbox.events (a SharedFlow) right after
+        // storing it -- ScheduledConditionTriggers subscribes to that flow
+        // for `NotificationKeyword` / `NotificationSemantic` leaves (PLAN
+        // sec.4). Nothing else to do here; the emission point is centralized
+        // in NotificationInbox so every caller of add() gets it for free.
         NotificationInbox.add(
             NotificationInbox.Entry(
                 packageName = sbn.packageName,

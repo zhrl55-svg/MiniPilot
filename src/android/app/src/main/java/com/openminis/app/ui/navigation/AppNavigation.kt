@@ -253,6 +253,10 @@ object Routes {
     const val SCHEDULED_TASK_EDIT = "scheduled_tasks/edit?taskId={taskId}"
     fun scheduledTaskEdit(taskId: String? = null): String =
         if (taskId == null) "scheduled_tasks/edit" else "scheduled_tasks/edit?taskId=$taskId"
+    // [T-conditional-trigger] CONDITIONAL trigger editor (condition tree UI).
+    const val SCHEDULED_TASK_CONDITION_EDIT = "scheduled_tasks/condition_edit?taskId={taskId}"
+    fun scheduledTaskConditionEdit(taskId: String? = null): String =
+        if (taskId == null) "scheduled_tasks/condition_edit" else "scheduled_tasks/condition_edit?taskId=$taskId"
     // [T-android-scheduled-tasks-run-records] per-task execution log.
     const val SCHEDULED_TASK_RUNS = "scheduled_tasks/runs/{taskId}"
     fun scheduledTaskRuns(taskId: String): String = "scheduled_tasks/runs/$taskId"
@@ -1708,6 +1712,12 @@ fun AppNavigation(
                 onEditTask = { taskId ->
                     navController.safeNavigate(Routes.scheduledTaskEdit(taskId))
                 },
+                onNewConditionTask = {
+                    navController.safeNavigate(Routes.scheduledTaskConditionEdit())
+                },
+                onEditConditionTask = { taskId ->
+                    navController.safeNavigate(Routes.scheduledTaskConditionEdit(taskId))
+                },
                 onViewRuns = { taskId ->
                     navController.safeNavigate(Routes.scheduledTaskRuns(taskId))
                 },
@@ -1747,6 +1757,23 @@ fun AppNavigation(
                 onOpenSession = { sessionId ->
                     navController.safeNavigate(Routes.chat(sessionId))
                 },
+            )
+        }
+        // [T-conditional-trigger] CONDITIONAL trigger editor.
+        composable(
+            route = Routes.SCHEDULED_TASK_CONDITION_EDIT,
+            arguments = listOf(
+                navArgument("taskId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+            ),
+        ) { backStackEntry ->
+            val taskId = backStackEntry.arguments?.getString("taskId")
+            com.openminis.app.ui.scheduled.ScheduledConditionEditScreen(
+                taskId = taskId,
+                onBack = { navController.safePopBackStack() },
             )
         }
     }

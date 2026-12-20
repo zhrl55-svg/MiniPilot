@@ -78,8 +78,12 @@ enum class ScheduledRepeatMode { ONCE, DAILY, WEEKDAYS, CUSTOM }
  *  - [ON_COMPLETION]: once, when the scheduled task or agent job named by
  *    [ScheduledTask.onCompletionOf] finishes; `{{result}}` in the prompt is
  *    replaced by that result. No alarm: fired by [ScheduledCompletionTriggers].
+ *  - [CONDITIONAL]: once, when [ScheduledTask.conditionSpec] (a [ConditionSpec])
+ *    becomes true. No alarm either: fired by [ScheduledConditionTriggers] /
+ *    [ScheduledConditionEvaluator], which listen to battery/Wi-Fi/geofence/
+ *    notification signals directly. See `docs/PLAN-conditional-trigger.md`.
  */
-enum class ScheduledTriggerKind { CALENDAR, AFTER, INTERVAL, ON_COMPLETION }
+enum class ScheduledTriggerKind { CALENDAR, AFTER, INTERVAL, ON_COMPLETION, CONDITIONAL }
 
 /**
  * What the task does when it fires. Mirrors the iOS App Intent set.
@@ -200,6 +204,31 @@ data class ScheduledTask(
     /** [ScheduledTriggerKind.ON_COMPLETION]: the task id or agent job id to wait for. */
     val onCompletionOf: String? = null,
     /**
+     * [T-conditional-trigger] [ScheduledTriggerKind.CONDITIONAL]: the condition
+     * tree, encoded via [ConditionSpec.encode]. Either a bare leaf
+     * (`BatteryBelow` etc.) or a combinator (`AllOf`/`AnyOf`) whose children
+     * are leaves or nested combinators --  see `docs/PLAN-conditional-trigger.md`
+     * sec.3. null means the task is malformed (never actually armed); decode
+     * failures are treated the same way by [ScheduledConditionTriggers].
+     */
+    val conditionSpec: String? = null,
+    /**
+     * [T-conditional-trigger] Reserved for a future cooldown between repeated
+     * arms of the same condition (PLAN v4 does not require it --  CONDITIONAL is
+     * one-shot, see [isOneShot] --  but the field is reserved now so a later
+     * "re-arm after N seconds" feature does not need a schema bump).
+     */
+    val conditionCooldownSec: Long? = null,
+    /** [T-conditional-trigger] Wall-clock ms the condition last evaluated true. */
+    val lastConditionMetAt: Long? = null,
+    /**
+     * [T-conditional-trigger] Hourly cap on [ScheduledConditionJudge] calls for
+     * this task's `NotificationSemantic` leaves --  counted PER LEAF, not per
+     * task (PLAN sec.5): a task with two semantic leaves gets this budget for
+     * EACH of them. null -> [ScheduledConditionJudge.DEFAULT_BUDGET_PER_HOUR].
+     */
+    val conditionJudgeBudgetPerHour: Int? = null,
+    /**
      * AFTER / INTERVAL: when the current countdown started — creation, the
      * last alarm fire (INTERVAL), or re-enabling. Absolute, so a reboot or a
      * killed process resumes the same schedule instead of restarting it.
@@ -245,7 +274,7 @@ data class ScheduledTask(
     /** Fires at most once, then disables itself (and stays listed). */
     val isOneShot: Boolean get() = when (triggerKind) {
         ScheduledTriggerKind.CALENDAR -> repeatMode == ScheduledRepeatMode.ONCE
-        ScheduledTriggerKind.AFTER, ScheduledTriggerKind.ON_COMPLETION -> true
+        ScheduledTriggerKind.AFTER, ScheduledTriggerKind.ON_COMPLETION, ScheduledTriggerKind.CONDITIONAL -> true
         ScheduledTriggerKind.INTERVAL -> false
     }
 
@@ -289,6 +318,9 @@ data class ScheduledTask(
             }
             // Event-driven: no clock time at all.
             ScheduledTriggerKind.ON_COMPLETION -> return null
+            // [T-conditional-trigger] Same shape as ON_COMPLETION: no alarm,
+            // no clock time. Fired by ScheduledConditionTriggers directly.
+            ScheduledTriggerKind.CONDITIONAL -> return null
             ScheduledTriggerKind.CALENDAR -> Unit
         }
 
@@ -377,6 +409,10 @@ data class ScheduledTask(
         if (intervalSec != null) put("intervalSec", intervalSec)
         if (maxFires != null) put("maxFires", maxFires)
         if (onCompletionOf != null) put("onCompletionOf", onCompletionOf)
+        if (conditionSpec != null) put("conditionSpec", conditionSpec)
+        if (conditionCooldownSec != null) put("conditionCooldownSec", conditionCooldownSec)
+        if (lastConditionMetAt != null) put("lastConditionMetAt", lastConditionMetAt)
+        if (conditionJudgeBudgetPerHour != null) put("conditionJudgeBudgetPerHour", conditionJudgeBudgetPerHour)
         if (anchorMs != null) put("anchorMs", anchorMs)
         if (triggeredCount != null) put("triggeredCount", triggeredCount)
         if (creatorSessionId != null) put("creatorSessionId", creatorSessionId)
@@ -430,6 +466,14 @@ data class ScheduledTask(
             intervalSec = if (o.has("intervalSec")) o.optLong("intervalSec") else null,
             maxFires = if (o.has("maxFires")) o.optInt("maxFires") else null,
             onCompletionOf = if (o.has("onCompletionOf")) o.optString("onCompletionOf", null) else null,
+            conditionSpec = if (o.has("conditionSpec")) o.optString("conditionSpec", null) else null,
+            conditionCooldownSec = if (o.has("conditionCooldownSec")) o.optLong("conditionCooldownSec") else null,
+            lastConditionMetAt = if (o.has("lastConditionMetAt")) o.optLong("lastConditionMetAt") else null,
+            conditionJudgeBudgetPerHour = if (o.has("conditionJudgeBudgetPerHour")) {
+                o.optInt("conditionJudgeBudgetPerHour")
+            } else {
+                null
+            },
             anchorMs = if (o.has("anchorMs")) o.optLong("anchorMs") else null,
             triggeredCount = if (o.has("triggeredCount")) o.optInt("triggeredCount") else null,
             creatorSessionId = if (o.has("creatorSessionId")) o.optString("creatorSessionId", null) else null,

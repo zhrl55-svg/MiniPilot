@@ -83,6 +83,13 @@ import java.util.Locale
  * an existing chat / re-run a chat from a chosen message), optional model
  * override, time (compact input), repeat, and an optional start/end date
  * window.
+ *
+ * [T-conditional-trigger] Does NOT create/edit a CONDITIONAL trigger task --
+ * that is ScheduledConditionEditScreen, a separate screen (see its own class
+ * doc for why, and for the [TODO(nav)] on wiring it into the FAB / nav
+ * graph). A CONDITIONAL row saved elsewhere still opens here fine for the
+ * fields this editor DOES own (label/prompt/target/model), same as any
+ * other non-calendar trigger -- see `fixedTriggerTask` below.
  */
 private enum class TargetKind { NEW, FOLLOW_UP, RERUN, AGENT }
 
@@ -980,6 +987,16 @@ private fun buildTask(
         onCompletionOf = fixedTrigger?.onCompletionOf,
         anchorMs = fixedTrigger?.anchorMs,
         triggeredCount = fixedTrigger?.triggeredCount,
+        // [T-conditional-trigger] Without these, saving a CONDITIONAL task's
+        // label/prompt/model from this editor would silently wipe its
+        // condition tree back to null (this function rebuilds the task from
+        // scratch and only carries over the fields listed in this block) --
+        // the same class of bug the comment above already flags for the
+        // relative-trigger fields.
+        conditionSpec = fixedTrigger?.conditionSpec,
+        conditionCooldownSec = fixedTrigger?.conditionCooldownSec,
+        lastConditionMetAt = fixedTrigger?.lastConditionMetAt,
+        conditionJudgeBudgetPerHour = fixedTrigger?.conditionJudgeBudgetPerHour,
     )
 }
 

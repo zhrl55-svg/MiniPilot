@@ -92,6 +92,18 @@ object AgentTools {
         add(PocketCapabilityTool.definition())
         // [T-android-notification-summary] 最近通知摘要（只读，需通知访问权限）。
         add(NotificationsTool.definition())
+        // [PLAN-health-connect v2 Step 4] On-demand heart rate / blood
+        // oxygen / weight lookup. Deliberately not gated behind a settings
+        // switch like the other tools here -- Health Connect's own
+        // per-type permission grant is the real gate (see HealthQueryTool).
+        add(HealthQueryTool.definition())
+        // [PLAN-health-connect v2 Step 5] Weight write, gated by its own
+        // once/always confirmation card (HealthWriteApproval) -- never a
+        // silent write. See the plan's section 6 for why this is its own
+        // tool rather than a write mode on health_query: read and write
+        // have very different risk profiles and the model must not be able
+        // to reach a write path while only intending to look something up.
+        add(HealthWriteTool.definition())
         // [T-android-brave-web-search] Brave 网页搜索；Key 未配置时工具会明确提示。
         add(WebSearchTool.definition())
         if (hubEnabled) add(com.openminis.app.hub.HubCallTool.definition(hubDeviceNames))

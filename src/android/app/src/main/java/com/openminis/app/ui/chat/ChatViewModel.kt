@@ -71,9 +71,12 @@ import com.openminis.app.tools.ReadImageTool
 import com.openminis.app.tools.AmapSearchTool
 import com.openminis.app.tools.NewsSearchTool
 import com.openminis.app.tools.NotificationsTool
+import com.openminis.app.tools.HealthQueryTool
+import com.openminis.app.tools.HealthWriteTool
 import com.openminis.app.tools.StockQuoteTool
 import com.openminis.app.tools.WebSearchTool
 import com.openminis.app.pocketagent.PocketCapabilityTool
+
 import com.openminis.app.tools.ToolExecutionResult
 import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.service.SessionActivityTracker
@@ -15895,6 +15898,23 @@ class ChatViewModel(
                 withContext(Dispatchers.IO) {
                     NotificationsTool.execute(context, argsJson)
                 }
+            }
+            HealthQueryTool.NAME -> {
+                // [PLAN-health-connect v2 Step 4] Health Connect IPC is a
+                // binder call into another app's process; keep it off the
+                // caller's dispatcher like every other IO-bound tool here.
+                withContext(Dispatchers.IO) {
+                    HealthQueryTool.execute(context, argsJson)
+                }
+            }
+            HealthWriteTool.NAME -> {
+                // [PLAN-health-connect v2 Step 5] NOT wrapped in
+                // Dispatchers.IO: this call may suspend on the once/always
+                // confirmation card (HealthWriteApproval -> UserAskCenter),
+                // the same direct-call shape used for
+                // Guard.requestApproval above -- wrapping it in IO would
+                // just add an extra thread hop around the same wait.
+                HealthWriteTool.execute(context, argsJson, sessionId = activeSessionId, toolCallId = toolId)
             }
             WebSearchTool.NAME -> {
                 // [T-android-brave-web-search] Brave 搜索；Key 在设置里配置。

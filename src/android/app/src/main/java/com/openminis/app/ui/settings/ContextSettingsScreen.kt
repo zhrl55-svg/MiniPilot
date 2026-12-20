@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import com.openminis.app.icons.outlined.Apps
+import com.openminis.app.icons.outlined.BarChart
 import com.openminis.app.icons.outlined.BatteryFull
 import com.openminis.app.icons.outlined.Cloud
 import com.openminis.app.icons.outlined.Description
@@ -100,6 +101,17 @@ fun ContextSettingsScreen(onBack: () -> Unit) {
                             .refreshAsync(context)
                     }
                 },
+            )
+            // [PLAN-health-connect v2 Step 3] Steps/sleep standing-context
+            // switch (default off; needs Health Connect permission granted
+            // from Settings > 健康数据 as well).
+            SettingsSwitchRow(
+                icon = Icons.Outlined.BarChart,
+                iconColor = Color(0xFFFF2D55),
+                title = "健康数据（步数/睡眠）",
+                subtitle = "在对话上下文中携带昨日步数与昨晚睡眠",
+                checked = contextConfig.health,
+                onCheckedChange = { on -> setContextConfig(contextConfig.copy(health = on)) },
             )
             SettingsSwitchRow(
                 icon = Icons.Outlined.Notifications,

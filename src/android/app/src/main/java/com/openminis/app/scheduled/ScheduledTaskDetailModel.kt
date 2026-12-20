@@ -247,6 +247,11 @@ object ScheduledTaskDetailModel {
                 val of = task.onCompletionOf.orEmpty()
                 return p.onCompletion.format(upstreamName(of) ?: of.take(8))
             }
+            // [T-conditional-trigger] No upstream/duration to word like the
+            // other relative triggers; the editor's own condition-tree
+            // description (ScheduledConditionText, UI phase) is more useful
+            // than a one-line phrase built from `p`, so this just names it.
+            ScheduledTriggerKind.CONDITIONAL -> return "Conditional trigger"
             ScheduledTriggerKind.CALENDAR -> Unit
         }
         val time = formatTime(task.timeOfDayHour, task.timeOfDayMinute)

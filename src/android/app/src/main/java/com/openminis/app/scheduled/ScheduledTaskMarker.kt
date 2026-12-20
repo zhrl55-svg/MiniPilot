@@ -224,6 +224,8 @@ data class ScheduledTaskMarker(
             ScheduledTriggerKind.AFTER -> "once(+${task.delaySec ?: 0}s)"
             ScheduledTriggerKind.INTERVAL -> "loop(${task.intervalSec ?: 0}s×${task.maxFires?.toString() ?: "∞"})"
             ScheduledTriggerKind.ON_COMPLETION -> "onCompletion(${task.onCompletionOf.orEmpty().take(8)})"
+            // [T-conditional-trigger] Mirrors onCompletion's shape --  a short tag naming what it waits on.
+            ScheduledTriggerKind.CONDITIONAL -> "conditional"
             ScheduledTriggerKind.CALENDAR -> {
                 val days = when (task.repeatMode) {
                     ScheduledRepeatMode.ONCE -> null
