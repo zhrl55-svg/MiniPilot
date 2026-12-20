@@ -607,6 +607,8 @@ fun SessionListScreen(
     onRootfsClick: () -> Unit = {},
     // [T-android-scheduled-tasks-design] Entry to the scheduled-tasks list.
     onScheduledTasksClick: () -> Unit = {},
+    /** 今日动态入口（放在顶栏定时任务图标的左边）。 */
+    onDailyFeedClick: () -> Unit = {},
     /** [FEAT-261021-07] A network pill under the title: opens that Settings > Network page (a route). */
     onNetworkPageClick: (String) -> Unit = {},
     /**
@@ -1029,6 +1031,18 @@ fun SessionListScreen(
                         // [T-android-badge-clip] The count badge used to sit INSIDE
                         // the IconButton, whose 40dp circle clip cut off its
                         // top-right corner; BadgedIconButton keeps it outside.
+                        // 今日动态入口：文字标签放在定时任务图标左边。
+                        Text(
+                            text = "动态",
+                            modifier = Modifier
+                                .padding(end = 2.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onDailyFeedClick)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
                         com.openminis.app.ui.components.BadgedIconButton(
                             onClick = onScheduledTasksClick,
                             badge = scheduledBadgeCount?.let { n ->

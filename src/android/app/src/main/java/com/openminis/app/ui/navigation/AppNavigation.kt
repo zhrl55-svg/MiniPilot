@@ -1652,8 +1652,50 @@ fun AppNavigation(
         }
 
         composable(Routes.POCKET_TODAY) {
+            val todayContext = LocalContext.current
             com.openminis.app.ui.settings.PocketTodayScreen(
                 onBack = { navController.safePopBackStack() },
+                onOpenTaskRuns = { taskId ->
+                    navController.safeNavigate(Routes.scheduledTaskRuns(taskId))
+                },
+                onOpenScheduledTasks = {
+                    navController.safeNavigate(Routes.SCHEDULED_TASKS)
+                },
+                onOpenCalendar = {
+                    runCatching {
+                        val intent = android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.provider.CalendarContract.CONTENT_URI,
+                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        todayContext.startActivity(intent)
+                    }
+                },
+                onOpenSettings = {
+                    navController.safeNavigate(Routes.SETTINGS)
+                },
+                onOpenChat = { sessionId ->
+                    navController.safeNavigate(Routes.chat(sessionId))
+                },
+                onAskAgent = { prompt ->
+                    val draftId = com.openminis.app.ui.chat.ChatViewModelStore.newChatDraftId()
+                    com.openminis.app.ui.chat.ChatViewModelStore.stashPendingTransfer(
+                        com.openminis.app.ui.chat.ChatViewModelStore.PendingTransfer(
+                            targetId = draftId,
+                            inputText = prompt,
+                            attachments = emptyList(),
+                        ),
+                    )
+                    navController.safeNavigate(Routes.chat(draftId))
+                },
+                onOpenUrl = { url ->
+                    runCatching {
+                        val intent = android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse(url),
+                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        todayContext.startActivity(intent)
+                    }
+                },
             )
         }
 

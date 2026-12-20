@@ -147,6 +147,26 @@ object NewsSearchTool {
         }
     }
 
+    /**
+     * 结构化搜索入口，供话题跟踪等内部功能直接取结果。
+     * 返回 null 表示数据源不可达（网络失败/超时），空列表表示正常但无结果。
+     * 阻塞调用，调用方应在 IO 线程执行。
+     */
+    internal fun searchItems(
+        query: String,
+        range: String = "7d",
+        limit: Int = 3,
+        now: Long = System.currentTimeMillis(),
+    ): List<NewsItem>? {
+        val q = normalizeQuery(query)
+        if (q.isBlank()) return emptyList()
+        val effectiveRange = if (range == "24h") "1d" else "7d"
+        val feed = fetchFeed(q, effectiveRange)
+        if (!feed.ok) return null
+        val start = now - if (range == "24h") DAY_MS else WEEK_MS
+        return within(feed.items, start, now).take(limit.coerceIn(1, MAX_LIMIT))
+    }
+
     private fun autoRange(
         query: String,
         limit: Int,

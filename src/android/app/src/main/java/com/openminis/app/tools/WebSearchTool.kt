@@ -109,6 +109,33 @@ object WebSearchTool {
         }
     }
 
+    /**
+     * 结构化搜索入口（供话题跟踪内部使用）：返回原始结果列表，失败返回空列表。
+     * 阻塞调用，调用方应在 IO 线程执行。
+     */
+    internal fun searchWithKey(key: String, query: String): List<WebResult> {
+        if (key.isBlank()) return emptyList()
+        val q = normalizeQuery(query)
+        if (q.isBlank()) return emptyList()
+        val url = "$BASE?q=" + URLEncoder.encode(q, StandardCharsets.UTF_8.name()) +
+            "&count=$MAX_RESULTS&country=CN&search_lang=zh-hans&extra_snippets=false"
+        val request = Request.Builder()
+            .url(url)
+            .header("X-Subscription-Token", key)
+            .header("Accept", "application/json")
+            .header("User-Agent", USER_AGENT)
+            .get()
+            .build()
+        return client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                AppLogger.warning(TAG, "searchWithKey HTTP ${response.code}")
+                emptyList()
+            } else {
+                parseResults(response.body?.string().orEmpty())
+            }
+        }
+    }
+
     private fun httpErrorMessage(code: Int): String = when (code) {
         401, 403 -> "网页搜索密钥无效或没有权限（HTTP $code），请在设置里检查 Brave Search API Key。"
         429 -> "网页搜索额度已用完或请求过于频繁（HTTP 429），请稍后再试。"

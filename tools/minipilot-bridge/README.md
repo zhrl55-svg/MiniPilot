@@ -68,8 +68,10 @@ python hub_reply_watch.py --interval 2    # 常驻
 
 - 只回复 `reply` 不为 `false` 的手机消息；回复时带 `reply:false`，循环到此为止。
 - 单实例锁 `.hub-auto.lock`，日志 `hub_auto.log`，游标 `.hub-auto-cursor`。
-- 开机自启：`C:\Users\zhrl5\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\MinisHubAutoReply.vbs`
-  （自包含绝对路径，崩溃 5 秒后重启）。
+- **2026-12-16 已按用户要求取消开机自启**：Startup 里的 `MinisHubAutoReply.vbs`
+  已移到 `.workbuddy-ai/startup-backup/MinisHubAutoReply.vbs.disabled`，常驻进程已停止。
+  需要恢复时把该文件复制回 Startup，或手动运行 `python hub_reply_watch.py --interval 2`。
+- 原开机自启方式（已停用）：`Startup\MinisHubAutoReply.vbs`（自包含绝对路径，崩溃 5 秒后重启）。
 - 代答延迟实测约 10–19 秒（Claude CLI 冷启动 + 推理）；手机端自动回复约 4–5 秒。
 
 ## 实测（2026-12-11，build 59）

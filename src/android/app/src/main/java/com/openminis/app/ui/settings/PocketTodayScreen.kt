@@ -51,6 +51,13 @@ import com.openminis.app.logging.AppLogger
 import com.openminis.app.pocketagent.PocketTodayCard
 import com.openminis.app.pocketagent.PocketTodayEntry
 import com.openminis.app.pocketagent.PocketTodayHidden
+import com.openminis.app.proactive.DailyFeedAction
+import com.openminis.app.proactive.DailyFeedCard
+import com.openminis.app.proactive.DailyFeedHidden
+import com.openminis.app.proactive.DailyFeedItem
+import com.openminis.app.proactive.DailyFeedKind
+import com.openminis.app.proactive.DailyFeedLoader
+import com.openminis.app.proactive.TopicTracker
 import com.openminis.app.ui.theme.ChatColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -72,9 +79,20 @@ import pocketagent.auth.ChainVerification
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-fun PocketTodayScreen(onBack: () -> Unit = {}, modifier: Modifier = Modifier) {
+fun PocketTodayScreen(
+    onBack: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    onOpenTaskRuns: (String) -> Unit = {},
+    onOpenScheduledTasks: () -> Unit = {},
+    onOpenCalendar: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onOpenChat: (String) -> Unit = {},
+    onAskAgent: (String) -> Unit = {},
+    onOpenUrl: (String) -> Unit = {},
+) {
     val context = LocalContext.current
     var card by remember { mutableStateOf<PocketTodayCard?>(null) }
+    var feed by remember { mutableStateOf<DailyFeedCard?>(null) }
     var chain by remember { mutableStateOf<ChainVerification?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -82,6 +100,14 @@ fun PocketTodayScreen(onBack: () -> Unit = {}, modifier: Modifier = Modifier) {
     var confirmClear by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
     var hiddenCount by remember { mutableStateOf(0) }
+
+    // 打开动态卡时在后台刷新到期的话题跟踪；有新增后续动态再重载一次。
+    LaunchedEffect(Unit) {
+        val updated = withContext(Dispatchers.IO) {
+            runCatching { TopicTracker.refreshIfDue(context) }.getOrDefault(false)
+        }
+        if (updated) reload++
+    }
 
     LaunchedEffect(reload) {
         loading = true
@@ -91,6 +117,7 @@ fun PocketTodayScreen(onBack: () -> Unit = {}, modifier: Modifier = Modifier) {
             card = loaded.first
             chain = loaded.second
             hiddenCount = withContext(Dispatchers.IO) { PocketTodayHidden.load(context).size }
+            feed = DailyFeedLoader.load(context)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (problem: Exception) {
@@ -149,12 +176,37 @@ fun PocketTodayScreen(onBack: () -> Unit = {}, modifier: Modifier = Modifier) {
                 error != null -> ErrorState(error.orEmpty())
                 card != null -> TodayContent(
                     card = card!!,
+                    feed = feed,
                     chain = chain,
                     onUndo = { undoFor = it },
                     onRemove = { entry ->
                         PocketTodayHidden.hide(context, entry.key)
                         reload++
                     },
+                    onHideFeed = { key ->
+                        DailyFeedHidden.hide(context, key)
+                        reload++
+                    },
+                    onMuteKind = { kind ->
+                        DailyFeedHidden.muteKind(context, kind)
+                        reload++
+                    },
+                    onRestoreFeed = {
+                        DailyFeedHidden.restoreAll(context)
+                        reload++
+                    },
+                    onOpenAction = { action ->
+                        when (action) {
+                            is DailyFeedAction.OpenTaskRuns -> onOpenTaskRuns(action.taskId)
+                            is DailyFeedAction.OpenChat -> onOpenChat(action.sessionId)
+                            DailyFeedAction.OpenScheduledTasks -> onOpenScheduledTasks()
+                            DailyFeedAction.OpenCalendar -> onOpenCalendar()
+                            DailyFeedAction.OpenSettings -> onOpenSettings()
+                            is DailyFeedAction.OpenUrl -> onOpenUrl(action.url)
+                        }
+                    },
+                    onAskAgent = onAskAgent,
+                    nowMs = System.currentTimeMillis(),
                 )
                 else -> LoadingState()
             }
@@ -248,9 +300,16 @@ private fun ErrorState(message: String) {
 @Composable
 private fun TodayContent(
     card: PocketTodayCard,
+    feed: DailyFeedCard?,
     chain: ChainVerification?,
     onUndo: (PocketTodayEntry) -> Unit,
     onRemove: (PocketTodayEntry) -> Unit,
+    onHideFeed: (String) -> Unit,
+    onMuteKind: (DailyFeedKind) -> Unit,
+    onRestoreFeed: () -> Unit,
+    onOpenAction: (DailyFeedAction) -> Unit,
+    onAskAgent: (String) -> Unit,
+    nowMs: Long,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -258,6 +317,67 @@ private fun TodayContent(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item { SummaryCard(card = card, chain = chain) }
+
+        // [daily-feed] 「今天与你相关」：只读本地来源聚合，每条带来源与时间；
+        // 取不到就不出现，不是待办，可隐藏 / 少看此类 / 交给 MiniPilot。
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "动态 · 与你相关",
+                    color = ChatColors.tertiaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                val hiddenFeed = feed?.hiddenCount ?: 0
+                if (hiddenFeed > 0) {
+                    Text(
+                        "恢复 $hiddenFeed 条",
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onRestoreFeed)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        fontSize = 12.sp,
+                        color = ChatColors.tertiaryText,
+                    )
+                }
+            }
+        }
+        val feedItems = feed?.items.orEmpty()
+        if (feedItems.isEmpty()) {
+            item { FeedEmptyCard() }
+        } else {
+            var lastDayLabel: String? = null
+            feedItems.forEach { item ->
+                val dayLabel = feedDayLabel(item.timeMs, nowMs)
+                if (dayLabel != lastDayLabel) {
+                    item(key = "feed-day:$dayLabel") {
+                        Text(
+                            dayLabel,
+                            color = ChatColors.tertiaryText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 1.dp),
+                        )
+                    }
+                    lastDayLabel = dayLabel
+                }
+                item(key = "feed:${item.key}") {
+                    FeedCard(
+                        item = item,
+                        onHide = { onHideFeed(item.key) },
+                        onMuteKind = { onMuteKind(item.kind) },
+                        onOpenAction = onOpenAction,
+                        onAskAgent = onAskAgent,
+                    )
+                }
+            }
+        }
 
         if (card.entries.isEmpty()) {
             item { EmptyState(cleared = card.hiddenCount > 0) }
@@ -271,11 +391,139 @@ private fun TodayContent(
                     modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
                 )
             }
-            items(card.entries, key = { it.key }) { entry ->
+            items(card.entries, key = { "audit:${it.key}" }) { entry ->
                 EntryCard(entry = entry, onUndo = onUndo, onRemove = onRemove)
             }
         }
     }
+}
+
+@Composable
+private fun FeedEmptyCard() {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(ChatColors.secondaryBg)
+            .padding(horizontal = 16.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text("还没有与你相关的动态", color = ChatColors.primaryText, fontSize = 14.sp)
+        Text(
+            "日程、定时任务、提醒、健康、通知、后台任务和话题跟踪的后续进展都会按时间保留在这里；只读取本机已有数据与真实搜索结果，不推测、不编造。",
+            color = ChatColors.secondaryText,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+        )
+    }
+}
+
+@Composable
+private fun FeedCard(
+    item: DailyFeedItem,
+    onHide: () -> Unit,
+    onMuteKind: () -> Unit,
+    onOpenAction: (DailyFeedAction) -> Unit,
+    onAskAgent: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(ChatColors.secondaryBg)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (item.important) MaterialTheme.colorScheme.error else FEED_DOT),
+            )
+            Spacer(Modifier.width(9.dp))
+            Text(
+                item.sourceLabel,
+                color = ChatColors.secondaryText,
+                fontSize = 11.sp,
+            )
+            Spacer(Modifier.weight(1f))
+            item.timeText?.let {
+                Text(it, color = ChatColors.tertiaryText, fontSize = 11.sp)
+            }
+        }
+        Text(
+            item.title,
+            color = if (item.important) MaterialTheme.colorScheme.error.copy(alpha = 0.9f) else ChatColors.primaryText,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            lineHeight = 20.sp,
+        )
+        item.detail?.takeIf { it.isNotBlank() }?.let {
+            Text(
+                it,
+                color = ChatColors.secondaryText,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (item.action != null) {
+                FeedActionText(if (item.action is DailyFeedAction.OpenUrl) "查看来源" else "打开") {
+                    onOpenAction(item.action)
+                }
+                Spacer(Modifier.width(12.dp))
+            }
+            FeedActionText("问问 MiniPilot") { onAskAgent(feedFollowUpPrompt(item)) }
+            Spacer(Modifier.width(12.dp))
+            FeedActionText("隐藏", onClick = onHide)
+            Spacer(Modifier.width(12.dp))
+            FeedActionText("少看此类", onClick = onMuteKind)
+        }
+    }
+}
+
+@Composable
+private fun FeedActionText(text: String, onClick: () -> Unit) {
+    Text(
+        text,
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        fontSize = 12.sp,
+        color = ChatColors.secondaryText,
+    )
+}
+
+private fun feedDayLabel(timeMs: Long?, nowMs: Long): String {
+    if (timeMs == null) return "当前"
+    val zone = java.time.ZoneId.systemDefault()
+    val date = java.time.Instant.ofEpochMilli(timeMs).atZone(zone).toLocalDate()
+    val today = java.time.Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+    return when (date) {
+        today -> "今天"
+        today.minusDays(1) -> "昨天"
+        else -> if (date.year == today.year) "${date.monthValue}月${date.dayOfMonth}日"
+        else "${date.year}年${date.monthValue}月${date.dayOfMonth}日"
+    }
+}
+
+private fun feedFollowUpPrompt(item: DailyFeedItem): String = buildString {
+    append("我在动态里看到：")
+    append(item.title)
+    item.detail?.takeIf { it.isNotBlank() }?.let {
+        append("（")
+        append(it)
+        append("）")
+    }
+    append("。帮我看看这件事，给我一个简短建议。")
 }
 
 @Composable
@@ -499,4 +747,5 @@ private fun AmountPill(text: String, emphasized: Boolean) {
 }
 
 private val SUCCESS = Color(0xFF34C759)
+private val FEED_DOT = Color(0xFF5AC8FA)
 private const val TAG = "PocketToday"
