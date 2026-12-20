@@ -233,3 +233,14 @@ minis-inbox/dispatch-*.txt
 minis-inbox/task-*.md
 # 传输/临时产物
 tmp/
+
+# --- 2026-12-20 新增：任务过程产物与第三方克隆不入库 ---
+# 第三方项目克隆（自带 .git），仅作参考/实验，不随本仓库入库
+joyride/
+joyride-*.patch
+# 工具运行期产物（任务注册表、浏览器会话日志、归档临时件）
+.box-agent/
+.playwright-mcp/
+archives/
+# 验证证据目录：新产生的 reports/ 默认不入库；需要留档的用 git add -f
+reports/
