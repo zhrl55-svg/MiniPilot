@@ -61,4 +61,33 @@ class MorningBriefComposerTest {
         assertFalse(MorningBriefComposer.shouldStartMusic(isPlaying = true))
         assertTrue(MorningBriefComposer.shouldStartMusic(isPlaying = false))
     }
+
+    @Test
+    fun `compose formats the real prefetch schema`() {
+        val real = """
+            {
+              "date": "2026-12-22",
+              "weather": {"data": {"city": "张掖市", "temp": "-13.7", "humidity": "57%", "quality": "良", "type": "多云", "high": "高温 -2℃", "low": "低温 -12℃", "wind": "东南风2级"}, "source": "itboy"},
+              "news": {
+                "domestic": [{"title": "国内一"}, {"title": "国内二"}],
+                "intl": [{"title": "国际一"}],
+                "finance": [{"title": "财经一"}]
+              },
+              "market": {
+                "a_share": {"s_sh000001": {"name": "上证指数", "price": "3624.2613", "chg": "4.5213", "pct": "0.12"}},
+                "us": {"gb_dji": {"name": "道琼斯", "price": "49799.8281", "pct": "0.45", "time": "2026-12-22 05:44:04"}}
+              }
+            }
+        """.trimIndent()
+        val text = MorningBriefComposer.compose(real, emptyList(), now)
+        assertTrue(text.contains("张掖市"))
+        assertTrue(text.contains("多云"))
+        assertTrue(text.contains("-13.7"))
+        assertTrue(text.contains("国际一"))
+        assertTrue(text.contains("上证指数"))
+        assertTrue(text.contains("+0.12%"))
+        assertFalse(text.contains("\"name\""))
+        assertTrue(text.contains("道琼斯"))
+        assertTrue(text.contains("+0.45%"))
+    }
 }

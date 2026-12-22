@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.DayOfWeek
 import java.time.LocalDateTime
+import java.util.Locale
 
 /**
  * 把 07:30 预抓的晨报 JSON 拼成播报文本（纯函数，可单测）。
@@ -44,7 +45,8 @@ internal object MorningBriefComposer {
                 val titles = titles(news.opt(rawKey))
                 when {
                     key.contains("国内") || key.contains("domestic") -> domestic += titles
-                    key.contains("国际") || key.contains("international") || key.contains("world") -> international += titles
+                    key.contains("国际") || key.contains("intl") ||
+                        key.contains("international") || key.contains("world") -> international += titles
                     key.contains("财经") || key.contains("finance") || key.contains("economy") -> finance += titles
                 }
             }
@@ -92,11 +94,32 @@ internal object MorningBriefComposer {
             val data = value.opt("data")
             when (data) {
                 is String -> data.trim().takeIf { it.isNotBlank() }
-                is JSONObject -> firstText(data)
+                is JSONObject -> weatherFromData(data) ?: firstText(data)
                 else -> firstText(value)
             }
         }
         else -> null
+    }
+
+    /** 真实预抓数据：weather.data = {city,temp,humidity,quality,type,high,low,wind}。 */
+    private fun weatherFromData(data: JSONObject): String? {
+        val city = data.optString("city").trim()
+        val type = data.optString("type").trim()
+        val temp = data.optString("temp").trim()
+        if (city.isBlank() && type.isBlank() && temp.isBlank()) return null
+        val sb = StringBuilder()
+        if (city.isNotBlank()) sb.append(city).append("：")
+        if (type.isNotBlank()) sb.append(type).append("，")
+        if (temp.isNotBlank()) sb.append(temp).append("°C")
+        val high = data.optString("high").trim()
+        val low = data.optString("low").trim()
+        if (high.isNotBlank() || low.isNotBlank()) {
+            val range = listOf(high, low).filter { it.isNotBlank() }.joinToString(" / ")
+            sb.append("（").append(range).append("）")
+        }
+        data.optString("wind").trim().takeIf { it.isNotBlank() }?.let { sb.append("，").append(it) }
+        data.optString("quality").trim().takeIf { it.isNotBlank() }?.let { sb.append("，空气").append(it) }
+        return sb.toString().trim().takeIf { it.isNotBlank() }
     }
 
     private fun firstText(obj: JSONObject): String? {
@@ -146,11 +169,34 @@ internal object MorningBriefComposer {
                 val key = keys.next()
                 val v = value.opt(key)
                 if (v == null || v == JSONObject.NULL) continue
-                val text = v.toString().trim()
-                if (text.isNotBlank()) parts += "$key：$text"
+                val entry = when (v) {
+                    is JSONObject -> marketEntry(v) ?: "$key：${v.toString().trim()}"
+                    is String -> "$key：${v.trim()}"
+                    else -> v.toString().trim()
+                }
+                if (entry.isNotBlank()) parts += entry
             }
             parts.takeIf { it.isNotEmpty() }?.joinToString("；")
         }
         else -> null
+    }
+
+    /** 真实预抓数据：market.a_share/us = {code: {name,price,chg,pct[,time]}}。 */
+    private fun marketEntry(obj: JSONObject): String? {
+        val name = obj.optString("name").trim()
+        if (name.isBlank()) return null
+        val priceRaw = obj.optString("price").trim()
+        val price = priceRaw.toDoubleOrNull()
+            ?.let { String.format(Locale.US, "%.2f", it) } ?: priceRaw
+        val pctRaw = obj.optString("pct").trim().ifBlank { obj.optString("chg").trim() }
+        val pct = pctRaw.toDoubleOrNull()?.let {
+            val sign = if (it >= 0) "+" else ""
+            "$sign${String.format(Locale.US, "%.2f", it)}%"
+        } ?: pctRaw
+        return buildString {
+            append(name)
+            if (price.isNotBlank()) append(' ').append(price)
+            if (pct.isNotBlank()) append("（").append(pct).append("）")
+        }
     }
 }
