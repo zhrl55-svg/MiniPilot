@@ -28,21 +28,43 @@ import java.time.ZoneOffset
  * 通知、后台任务与话题跟踪结果都会按时间跨天展示；话题的网络刷新由
  * [TopicTracker.refreshIfDue] 在后台单独触发，不阻塞这里的加载。
  */
+/** 动态卡里来自本地事实源的原始输入；晨间总结复用同一份读取。 */
+data class DailyFeedInputs(
+    val events: List<CalendarEventInput> = emptyList(),
+    val reminders: List<ReminderInput> = emptyList(),
+    val health: HealthInput? = null,
+    val topics: List<TopicFollowUpInput> = emptyList(),
+)
+
 object DailyFeedLoader {
 
     private const val TAG = "DailyFeed"
     private const val DAY_MS = 86_400_000L
 
+    suspend fun loadInputs(
+        context: Context,
+        now: Long = System.currentTimeMillis(),
+    ): DailyFeedInputs = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val zone = ZoneId.systemDefault()
+        val events = runCatching { readCalendarEvents(app, now, zone) }
+            .onFailure { AppLogger.warning(TAG, "calendar read failed: ${it.message}") }
+            .getOrDefault(emptyList())
+        val reminders = runCatching { readReminders(app) }.getOrDefault(emptyList())
+        val health = runCatching { readHealth(app) }.getOrDefault(null)
+        val topics = runCatching { TopicTracker.loadFollowUps(app) }.getOrDefault(emptyList())
+        DailyFeedInputs(events = events, reminders = reminders, health = health, topics = topics)
+    }
+
     suspend fun load(context: Context, now: Long = System.currentTimeMillis()): DailyFeedCard =
         withContext(Dispatchers.IO) {
             val app = context.applicationContext
             val zone = ZoneId.systemDefault()
-            val events = runCatching { readCalendarEvents(app, now, zone) }
-                .onFailure { AppLogger.warning(TAG, "calendar read failed: ${it.message}") }
-                .getOrDefault(emptyList())
+            val inputs = loadInputs(app, now)
+            val events = inputs.events
             val tasks = runCatching { ScheduledTaskManager(app).list() }.getOrDefault(emptyList())
-            val reminders = runCatching { readReminders(app) }.getOrDefault(emptyList())
-            val health = runCatching { readHealth(app) }.getOrDefault(null)
+            val reminders = inputs.reminders
+            val health = inputs.health
             val notifications = runCatching {
                 NotificationInbox.recent(50).map {
                     NotificationInput(it.packageName, it.appName, it.title, it.postedAt)
@@ -61,7 +83,7 @@ object DailyFeedLoader {
                 }
             }.getOrDefault(emptyList())
 
-            val topics = runCatching { TopicTracker.loadFollowUps(app) }.getOrDefault(emptyList())
+            val topics = inputs.topics
 
             DailyFeedBuilder.build(
                 now = now,
