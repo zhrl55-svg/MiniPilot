@@ -85,6 +85,19 @@ object DailyFeedLoader {
 
             val topics = inputs.topics
 
+            val digestItems = runCatching {
+                val dateKey = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().toString()
+                val sid = MorningDigestStore.sessionId(app)
+                MorningDigestStore.loadItems(app, dateKey).mapIndexed { index, item ->
+                    DigestItemInput(
+                        id = index.toString(),
+                        title = item.title,
+                        detail = item.detail.ifBlank { null },
+                        sessionId = sid,
+                    )
+                }
+            }.getOrDefault(emptyList())
+
             DailyFeedBuilder.build(
                 now = now,
                 zone = zone,
@@ -95,6 +108,7 @@ object DailyFeedLoader {
                 notifications = notifications,
                 jobs = jobs,
                 topics = topics,
+                digestItems = digestItems,
                 hiddenKeys = DailyFeedHidden.loadHidden(app),
                 mutedKinds = DailyFeedHidden.loadMutedKinds(app),
             )

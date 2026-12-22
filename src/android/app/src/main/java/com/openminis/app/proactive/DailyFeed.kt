@@ -30,6 +30,7 @@ enum class DailyFeedKind(val wire: String) {
     BACKGROUND("background"),
     ALERT("alert"),
     TOPIC("topic"),
+    DIGEST("digest"),
 }
 
 sealed class DailyFeedAction {
@@ -58,6 +59,16 @@ data class DailyFeedCard(
     val items: List<DailyFeedItem>,
     /** 被隐藏或被「少看此类」过滤掉的条数（可恢复）。 */
     val hiddenCount: Int = 0,
+)
+
+/** 晨间总结产出的提醒事项，作为动态卡的一类条目展示。 */
+data class DigestItemInput(
+    val id: String,
+    val title: String,
+    val detail: String? = null,
+    val sourceLabel: String = "提醒事项",
+    val timeMs: Long? = null,
+    val sessionId: String? = null,
 )
 
 data class CalendarEventInput(
@@ -120,6 +131,7 @@ internal object DailyFeedBuilder {
         notifications: List<NotificationInput> = emptyList(),
         jobs: List<BackgroundJobInput> = emptyList(),
         topics: List<TopicFollowUpInput> = emptyList(),
+        digestItems: List<DigestItemInput> = emptyList(),
         hiddenKeys: Set<String> = emptySet(),
         mutedKinds: Set<DailyFeedKind> = emptySet(),
     ): DailyFeedCard {
@@ -352,6 +364,21 @@ internal object DailyFeedBuilder {
                 action = followUp.url?.trim()?.takeIf { it.isNotBlank() }
                     ?.let { DailyFeedAction.OpenUrl(it) }
                     ?: followUp.sourceSessionId?.let { DailyFeedAction.OpenChat(it) },
+            )
+        }
+
+        // ── 晨间提醒（模型从短信/动态里挑出的值得提醒事项） ──────────────────
+        digestItems.forEach { d ->
+            raw += DailyFeedItem(
+                key = "digest:$dateKey:${d.id}",
+                kind = DailyFeedKind.DIGEST,
+                sourceLabel = d.sourceLabel,
+                title = d.title,
+                detail = d.detail?.trim()?.takeIf { it.isNotBlank() }?.take(160),
+                timeText = d.timeMs?.let(::displayTime) ?: "今天",
+                timeMs = d.timeMs,
+                important = true,
+                action = d.sessionId?.let { DailyFeedAction.OpenChat(it) },
             )
         }
 

@@ -250,4 +250,43 @@ class DailyFeedTest {
         assertTrue(card.items.isEmpty())
         assertEquals(0, card.hiddenCount)
     }
+
+    @Test
+    fun `digest items render as important reminder entries linking to the digest session`() {
+        val card = DailyFeedBuilder.build(
+            now = now,
+            zone = zone,
+            digestItems = listOf(
+                DigestItemInput(id = "0", title = "交电费", detail = "今天截止", sessionId = "sess-1"),
+                DigestItemInput(id = "1", title = "快递到驿站"),
+            ),
+        )
+        val digest = card.items.filter { it.kind == DailyFeedKind.DIGEST }
+        assertEquals(2, digest.size)
+        assertTrue(digest.all { it.important })
+        assertEquals("提醒事项", digest.first().sourceLabel)
+        assertEquals(DailyFeedAction.OpenChat("sess-1"), digest.first { it.title == "交电费" }.action)
+        assertEquals(null, digest.first { it.title == "快递到驿站" }.action)
+    }
+
+    @Test
+    fun `digest kind respects mute and hidden filters`() {
+        val muted = DailyFeedBuilder.build(
+            now = now,
+            zone = zone,
+            digestItems = listOf(DigestItemInput(id = "0", title = "交电费")),
+            mutedKinds = setOf(DailyFeedKind.DIGEST),
+        )
+        assertTrue(muted.items.none { it.kind == DailyFeedKind.DIGEST })
+        assertEquals(1, muted.hiddenCount)
+        val hidden = DailyFeedBuilder.build(
+            now = now,
+            zone = zone,
+            digestItems = listOf(DigestItemInput(id = "0", title = "交电费")),
+            hiddenKeys = setOf("digest:${cardDateKey()}:0"),
+        )
+        assertTrue(hidden.items.none { it.kind == DailyFeedKind.DIGEST })
+    }
+
+    private fun cardDateKey() = "2026-12-20"
 }
