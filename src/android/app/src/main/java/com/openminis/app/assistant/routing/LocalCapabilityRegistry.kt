@@ -351,6 +351,12 @@ object LocalCapabilityRegistry {
             "app_launch", "Open app",
             mapOf("open" to action("open", false, slots = arrayOf(slot("app", SlotType.VERBATIM_TEXT)))),
         ),
+        // [morning-digest] 晨报快路径：读预抓 JSON 播报日期/天气/新闻/行情/提醒事项，
+        // 同时播放音乐；无破坏性副作用，永不确认。
+        LocalCapability(
+            "morning_brief", "Morning brief",
+            mapOf("play" to action("play", false, CapabilityRisk.LOW)),
+        ),
     ).associateBy { it.id }
 
     /**
@@ -366,7 +372,7 @@ object LocalCapabilityRegistry {
     val inProcessCapabilities: Set<String> = linkedSetOf(
         "calendar", "alarm", "reminder", "note", "settings",
         "scheduled_task", "weather", "device", "flashlight", "volume",
-        "media", "contacts", "app_launch",
+        "media", "contacts", "app_launch", "morning_brief",
     )
 
     val all: List<LocalCapability> get() = capabilities.values.toList()

@@ -1,7 +1,7 @@
 package com.openminis.app.assistant.routing
 
 object DefaultAssistantRoutes {
-    const val SEED_VERSION = 15
+    const val SEED_VERSION = 16
 
     private val RETIRED_AT_V3 = setOf("life.media")
 
@@ -449,6 +449,20 @@ object DefaultAssistantRoutes {
         r(
             "life.scheduled-cancel", "Cancel scheduled task", "life", "scheduled_task", "cancel", 200,
             listOf("取消定时任务", "删掉定时任务", "cancel scheduled task"),
+        ),
+        // [morning-digest] 晨报快路径：只靠锚定整句的 patterns 命中，keywords 留空
+        // （AssistantRouteMatcher 里关键词单独命中即算命中，含「早上好」的长句会误触）。
+        r(
+            "life.morning-brief", "Morning brief", "life", "morning_brief", "play", 230,
+            keywords = emptyList(),
+            patterns = listOf(
+                """^(?:早上好|早安|早间播报|晨报|morning brief)[!.,~～\s]*$""",
+                """^(?:来|开始|播放|播报|放一下)?\s*(?:早间播报|晨报|morning brief)\s*[!.,~～]?$""",
+                """^(?:早上好|早安)[,!.!\s]*(?:播报|早间播报|晨报).*$""",
+            ),
+            exclude = listOf("讨论", "代码", "功能", "实现", "方案", "定时", "每天", "文案", "设计", "接口"),
+            examples = listOf("早上好", "早间播报"),
+            confirm = ConfirmMode.NEVER,
         ),
         r(
             "life.weather", "Weather", "life", "weather", "current", 160,

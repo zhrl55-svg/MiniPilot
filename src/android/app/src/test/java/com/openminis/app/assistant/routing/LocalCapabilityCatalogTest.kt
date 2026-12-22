@@ -17,7 +17,7 @@ class LocalCapabilityCatalogTest {
 
     @Test
     fun `registry contains the full surface`() {
-        assertEquals(28, LocalCapabilityCatalog.totalCapabilityCount)
+        assertEquals(29, LocalCapabilityCatalog.totalCapabilityCount)
     }
 
     @Test
@@ -25,7 +25,7 @@ class LocalCapabilityCatalogTest {
         val fromExecutor = LocalCapabilityExecutor.SUPPORTED_CAPABILITIES
         val fromCatalog = LocalCapabilityCatalog.invokableCapabilityIds.toSet()
         assertEquals(fromExecutor, fromCatalog)
-        assertEquals(13, fromCatalog.size)
+        assertEquals(14, fromCatalog.size)
     }
 
     @Test
