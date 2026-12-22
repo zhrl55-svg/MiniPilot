@@ -18,6 +18,7 @@ import org.json.JSONObject
 object LocalSpokenSummary {
 
     private const val MAX_CHARS = 220
+    private const val MORNING_BRIEF_MAX_CHARS = 800
 
     private val ARRAY_KEYS = listOf(
         "items", "notes", "reminders", "notifications", "events", "contacts",
@@ -71,9 +72,12 @@ object LocalSpokenSummary {
             } else {
                 ""
             }
+            // [morning-digest] 晨报正文本身就是播报稿，整段念（上限 800，见下）。
+            "morning_brief" -> answer
             else -> ""
         }
-        return text.trim().take(MAX_CHARS)
+        val cap = if (capability == "morning_brief") MORNING_BRIEF_MAX_CHARS else MAX_CHARS
+        return text.trim().take(cap)
     }
 
     /** Summary for a non-life tool executed through ChatViewModel.executeTool. */

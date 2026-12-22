@@ -11,7 +11,9 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.openminis.app.assistant.notes.NotesRepository
 import com.openminis.app.assistant.routing.RouteDecision
+import com.openminis.app.llm.mnn.AssistantFastPath
 import com.openminis.app.logging.AppLogger
+import com.openminis.app.media.music.MusicPlayerController
 import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.offload.MediaPlayerManager
 import com.openminis.app.offload.ShizukuManager
@@ -27,6 +29,9 @@ import com.openminis.app.sandbox.offload.NotificationOffloadHandler
 import com.openminis.app.sandbox.offload.OpenOffloadHandler
 import com.openminis.app.sandbox.offload.PlayerOffloadHandler
 import com.openminis.app.sandbox.offload.WeatherOffloadHandler
+import com.openminis.app.proactive.DailyFeedLoader
+import com.openminis.app.proactive.MorningDigestStore
+import com.openminis.app.proactive.ReminderState
 import com.openminis.app.scheduled.ScheduledRepeatMode
 import com.openminis.app.scheduled.ScheduledTargetMode
 import com.openminis.app.scheduled.ScheduledTask
@@ -38,7 +43,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -173,6 +181,7 @@ class LocalCapabilityExecutor(private val context: Context) {
                 }
                 "contacts" -> contacts(decision.action, args)
                 "app_launch" -> appLaunch(decision.action, args)
+                "morning_brief" -> morningBrief(decision.action, args)
                 else -> NativeOffloadResult(2, "Unsupported local capability: ${decision.capability}")
             }
         } catch (t: Throwable) {
@@ -864,6 +873,62 @@ class LocalCapabilityExecutor(private val context: Context) {
         val line = outcome.line
             ?: return NativeOffloadResult(1, outcome.error ?: "天气查询失败。")
         return NativeOffloadResult(0, line)
+    }
+
+    /**
+     * [morning-digest] 晨报快路径：读 07:30 预抓的 JSON 拼播报稿，
+     * 没在放音乐时开始播放公共榜单；正文经 spokenSummary 交给现有朗读器播报。
+     */
+    private suspend fun morningBrief(action: String, args: JSONObject): NativeOffloadResult {
+        val now = System.currentTimeMillis()
+        val zone = ZoneId.systemDefault()
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val file = File(File(context.filesDir, "minis-global/shared/morning-brief"), "$today.json")
+        val briefJson = if (file.isFile) runCatching { file.readText() }.getOrNull() else null
+        val digestItems = MorningDigestStore.loadItems(context, today.toString())
+        val reminderLines = if (digestItems.isNotEmpty()) {
+            digestItems.map { if (it.detail.isBlank()) it.title else "${it.title}：${it.detail}" }
+        } else {
+            fallbackReminderLines(context, now, zone)
+        }
+        val localNow = Instant.ofEpochMilli(now).atZone(zone).toLocalDateTime()
+        val text = MorningBriefComposer.compose(
+            briefJson = briefJson,
+            reminderLines = reminderLines,
+            now = localNow,
+            beforePrefetch = localNow.toLocalTime().isBefore(LocalTime.of(7, 30)),
+        )
+        val music = MusicPlayerController.get(context)
+        if (MorningBriefComposer.shouldStartMusic(music.state.value.isPlaying)) {
+            runCatching {
+                withContext(Dispatchers.Main) { music.playRequest("none", "", "", "") }
+            }.onFailure {
+                AppLogger.warning(TAG, "morning-brief music failed: ${it.message}")
+            }
+        }
+        AssistantFastPath.trace(
+            context,
+            "morning-brief: file=${file.isFile} reminders=${reminderLines.size}",
+        )
+        return NativeOffloadResult(0, text)
+    }
+
+    /** 今天总结还没生成时，用今日日程与待处理提醒兜底。 */
+    private suspend fun fallbackReminderLines(context: Context, now: Long, zone: ZoneId): List<String> {
+        val inputs = DailyFeedLoader.loadInputs(context, now)
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val startMs = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        val endMs = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val cal = inputs.events
+            .filter { it.startMs in startMs until endMs }
+            .map { it.title.trim() }
+        val rem = inputs.reminders
+            .filter {
+                (it.state == ReminderState.PENDING || it.state == ReminderState.DELIVERING) &&
+                    it.triggerAtMs in startMs until endMs
+            }
+            .map { it.title.trim() }
+        return (cal + rem).filter { it.isNotBlank() }.distinct()
     }
 
     private fun device(action: String, args: JSONObject): NativeOffloadResult {

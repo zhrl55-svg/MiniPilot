@@ -183,4 +183,21 @@ class LocalSpokenSummaryTest {
         val summary = LocalSpokenSummary.summarize(longLine)
         assertTrue(summary.length <= 220)
     }
+
+    @Test
+    fun `morning brief speaks the whole answer up to its longer cap`() {
+        val long = "早".repeat(700)
+        assertEquals(
+            long,
+            LocalSpokenSummary.forCapability(
+                capability = "morning_brief",
+                action = "play",
+                output = long,
+                answer = long,
+                success = true,
+            ),
+        )
+        assertEquals(800, LocalSpokenSummary.forCapability("morning_brief", "play", "", "早".repeat(900), true).length)
+        assertEquals("", LocalSpokenSummary.forCapability("morning_brief", "play", "", "早报", false))
+    }
 }
