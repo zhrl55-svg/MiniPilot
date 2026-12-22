@@ -1,5 +1,8 @@
 package com.openminis.app.ui.settings
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -57,6 +61,8 @@ import com.openminis.app.proactive.DailyFeedHidden
 import com.openminis.app.proactive.DailyFeedItem
 import com.openminis.app.proactive.DailyFeedKind
 import com.openminis.app.proactive.DailyFeedLoader
+import com.openminis.app.proactive.MorningDigestStore
+import com.openminis.app.proactive.SmsInboxReader
 import com.openminis.app.proactive.TopicTracker
 import com.openminis.app.ui.theme.ChatColors
 import kotlinx.coroutines.CancellationException
@@ -317,6 +323,7 @@ private fun TodayContent(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item { SummaryCard(card = card, chain = chain) }
+        item { MorningDigestSettingsCard() }
 
         // [daily-feed] 「今天与你相关」：只读本地来源聚合，每条带来源与时间；
         // 取不到就不出现，不是待办，可隐藏 / 少看此类 / 交给 MiniPilot。
@@ -749,3 +756,63 @@ private fun AmountPill(text: String, emphasized: Boolean) {
 private val SUCCESS = Color(0xFF34C759)
 private val FEED_DOT = Color(0xFF5AC8FA)
 private const val TAG = "PocketToday"
+
+/** 今日卡顶部的晨间提醒设置：开关与 READ_SMS 授权入口。 */
+@Composable
+private fun MorningDigestSettingsCard() {
+    val context = LocalContext.current
+    var enabled by remember { mutableStateOf(MorningDigestStore.isEnabled(context)) }
+    var hasSms by remember { mutableStateOf(SmsInboxReader.hasPermission(context)) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted -> hasSms = granted }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(ChatColors.secondaryBg)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "晨间提醒",
+                    color = ChatColors.primaryText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    "每天 08:00–11:00 首次打开时，从短信、日程、提醒、健康、话题中总结值得提醒的事",
+                    color = ChatColors.secondaryText,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = { checked ->
+                    enabled = checked
+                    MorningDigestStore.setEnabled(context, checked)
+                },
+            )
+        }
+        if (!hasSms) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "未授权读取短信，总结将不包含短信",
+                    color = ChatColors.secondaryText,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = {
+                    permissionLauncher.launch(Manifest.permission.READ_SMS)
+                }) {
+                    Text("授权读取短信", fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
