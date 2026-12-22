@@ -90,4 +90,38 @@ class MorningBriefComposerTest {
         assertTrue(text.contains("道琼斯"))
         assertTrue(text.contains("+0.45%"))
     }
+
+    @Test
+    fun `json null fields never render as the literal word null`() {
+        val withNulls = """
+            {
+              "weather": {"data": {"city": null, "type": null, "temp": null}},
+              "news": {"domestic": [{"title": null}, {"title": "有效标题"}]},
+              "market": {"a_share": {"s_sh000001": {"name": null, "price": "1"}}}
+            }
+        """.trimIndent()
+        val text = MorningBriefComposer.compose(withNulls, emptyList(), now)
+        assertTrue(text.contains("有效标题"))
+        assertFalse(text.contains("null"))
+    }
+
+    @Test
+    fun `reminders come before news so the 800 char speech cap keeps them`() {
+        val title = "这是一个相当长的新闻标题用于把播报稿撑到八百字以上第"
+        val manyNews = (1..6).joinToString(",") { "{\"title\":\"${title}${it}条超过三十字长度测试\"}" }
+        val big = """
+            {
+              "weather": {"data": {"city": "张掖市", "type": "多云", "temp": "-13.7"}},
+              "news": {"domestic": [$manyNews], "intl": [$manyNews], "finance": [$manyNews]},
+              "market": {"a_share": {"a": {"name": "上证指数", "price": "3624.26", "pct": "0.12"}}}
+            }
+        """.trimIndent()
+        val text = MorningBriefComposer.compose(big, listOf("重要提醒：交电费今天截止"), now)
+        assertTrue(text.contains("今日提醒事项"))
+        assertTrue(
+            "reminders must precede news",
+            text.indexOf("今日提醒事项") < text.indexOf("国内新闻"),
+        )
+        assertTrue(text.take(800).contains("重要提醒：交电费今天截止"))
+    }
 }

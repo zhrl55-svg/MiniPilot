@@ -35,6 +35,11 @@ class MorningDigestTest {
         assertNull(MorningDigestParser.parse("{\"other\":1}"))
         val noTitle = MorningDigestParser.parse("{\"items\":[{\"detail\":\"x\"},{\"title\":\"ok\"}]}")
         assertEquals(listOf(DigestItem("ok")), noTitle)
+        val nullFields = MorningDigestParser.parse(
+            "{\"items\":[{\"title\":null,\"detail\":null,\"source\":null,\"timeHint\":null}," +
+                "{\"title\":\"ok\",\"detail\":null,\"source\":\"sms\",\"timeHint\":null}]}",
+        )
+        assertEquals(listOf(DigestItem("ok", "", "sms", "")), nullFields)
         val many = (1..12).joinToString(",") { "{\"title\":\"t$it\"}" }
         assertEquals(MorningDigestParser.MAX_ITEMS, MorningDigestParser.parse("{\"items\":[$many]}")!!.size)
     }

@@ -35,6 +35,9 @@ internal object MorningBriefComposer {
 
         extractWeather(obj.opt("weather"))?.let { append("\n天气：").append(it).append("。") }
 
+        // 提醒事项紧跟日期/天气：播报稿有 800 字上限，放末尾会被新闻/行情挤掉。
+        appendReminders(reminderLines)
+
         val news = obj.optJSONObject("news")
         if (news != null) {
             val domestic = ArrayList<String>()
@@ -60,8 +63,6 @@ internal object MorningBriefComposer {
             marketSummary(market.opt("a_share"))?.let { append("\nA股：").append(it).append("。") }
             marketSummary(market.opt("us"))?.let { append("\n美股：").append(it).append("。") }
         }
-
-        appendReminders(reminderLines)
     }
 
     fun shouldStartMusic(isPlaying: Boolean): Boolean = !isPlaying
@@ -88,6 +89,10 @@ internal object MorningBriefComposer {
         DayOfWeek.SUNDAY -> "星期日"
     }
 
+    /** Android 的 `optString` 对 JSON `null` 会返回字面量 `"null"`，这里统一按空串处理。 */
+    private fun JSONObject.str(key: String): String =
+        if (has(key) && !isNull(key)) optString(key).trim() else ""
+
     private fun extractWeather(value: Any?): String? = when (value) {
         is String -> value.trim().takeIf { it.isNotBlank() }
         is JSONObject -> {
@@ -103,28 +108,28 @@ internal object MorningBriefComposer {
 
     /** 真实预抓数据：weather.data = {city,temp,humidity,quality,type,high,low,wind}。 */
     private fun weatherFromData(data: JSONObject): String? {
-        val city = data.optString("city").trim()
-        val type = data.optString("type").trim()
-        val temp = data.optString("temp").trim()
+        val city = data.str("city").trim()
+        val type = data.str("type").trim()
+        val temp = data.str("temp").trim()
         if (city.isBlank() && type.isBlank() && temp.isBlank()) return null
         val sb = StringBuilder()
         if (city.isNotBlank()) sb.append(city).append("：")
         if (type.isNotBlank()) sb.append(type).append("，")
         if (temp.isNotBlank()) sb.append(temp).append("°C")
-        val high = data.optString("high").trim()
-        val low = data.optString("low").trim()
+        val high = data.str("high").trim()
+        val low = data.str("low").trim()
         if (high.isNotBlank() || low.isNotBlank()) {
             val range = listOf(high, low).filter { it.isNotBlank() }.joinToString(" / ")
             sb.append("（").append(range).append("）")
         }
-        data.optString("wind").trim().takeIf { it.isNotBlank() }?.let { sb.append("，").append(it) }
-        data.optString("quality").trim().takeIf { it.isNotBlank() }?.let { sb.append("，空气").append(it) }
+        data.str("wind").trim().takeIf { it.isNotBlank() }?.let { sb.append("，").append(it) }
+        data.str("quality").trim().takeIf { it.isNotBlank() }?.let { sb.append("，空气").append(it) }
         return sb.toString().trim().takeIf { it.isNotBlank() }
     }
 
     private fun firstText(obj: JSONObject): String? {
         for (key in listOf("summary", "text", "description", "today", "weather")) {
-            val v = obj.optString(key).trim()
+            val v = obj.str(key)
             if (v.isNotBlank()) return v
         }
         return null
@@ -136,7 +141,7 @@ internal object MorningBriefComposer {
         for (i in 0 until arr.length()) {
             if (out.size >= 3) break
             val title = when (val e = arr.opt(i)) {
-                is JSONObject -> e.optString("title").trim().ifBlank { e.optString("name").trim() }
+                is JSONObject -> e.str("title").trim().ifBlank { e.str("name").trim() }
                 is String -> e.trim()
                 else -> ""
             }
@@ -153,9 +158,9 @@ internal object MorningBriefComposer {
                 if (parts.size >= 3) break
                 val s = when (val e = value.opt(i)) {
                     is String -> e.trim()
-                    is JSONObject -> e.optString("title").trim()
-                        .ifBlank { e.optString("name").trim() }
-                        .ifBlank { e.optString("summary").trim() }
+                    is JSONObject -> e.str("title").trim()
+                        .ifBlank { e.str("name").trim() }
+                        .ifBlank { e.str("summary").trim() }
                     else -> ""
                 }
                 if (s.isNotBlank()) parts += s
@@ -170,10 +175,10 @@ internal object MorningBriefComposer {
                 val v = value.opt(key)
                 if (v == null || v == JSONObject.NULL) continue
                 val entry = when (v) {
-                    is JSONObject -> marketEntry(v) ?: "$key：${v.toString().trim()}"
+                    is JSONObject -> marketEntry(v)
                     is String -> "$key：${v.trim()}"
                     else -> v.toString().trim()
-                }
+                } ?: continue
                 if (entry.isNotBlank()) parts += entry
             }
             parts.takeIf { it.isNotEmpty() }?.joinToString("；")
@@ -183,12 +188,12 @@ internal object MorningBriefComposer {
 
     /** 真实预抓数据：market.a_share/us = {code: {name,price,chg,pct[,time]}}。 */
     private fun marketEntry(obj: JSONObject): String? {
-        val name = obj.optString("name").trim()
+        val name = obj.str("name")
         if (name.isBlank()) return null
-        val priceRaw = obj.optString("price").trim()
+        val priceRaw = obj.str("price")
         val price = priceRaw.toDoubleOrNull()
             ?.let { String.format(Locale.US, "%.2f", it) } ?: priceRaw
-        val pctRaw = obj.optString("pct").trim().ifBlank { obj.optString("chg").trim() }
+        val pctRaw = obj.str("pct").ifBlank { obj.str("chg") }
         val pct = pctRaw.toDoubleOrNull()?.let {
             val sign = if (it >= 0) "+" else ""
             "$sign${String.format(Locale.US, "%.2f", it)}%"

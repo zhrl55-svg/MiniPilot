@@ -5,8 +5,12 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.openminis.app.MinisApp
+import com.openminis.app.data.MemoryGlobalPrefs
+import com.openminis.app.data.model.ModelEntry
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.service.SessionUnreadStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,7 +32,12 @@ object MorningDigestRunner {
     private const val SESSION_TITLE = "晨间提醒"
 
     private val running = AtomicBoolean(false)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, t ->
+            // 早晨前台启动阶段不能让任何异常升级成进程崩溃。
+            AppLogger.warning(TAG, "uncaught in scope: ${t.message ?: t.javaClass.simpleName}")
+        },
+    )
     @Volatile private var installed = false
 
     /** 从 MinisApp.onCreate（主线程）调用，幂等。 */
@@ -46,7 +55,18 @@ object MorningDigestRunner {
     }
 
     suspend fun maybeRun(context: Context, now: Long = System.currentTimeMillis()): Boolean {
-        val app = context.applicationContext
+        return try {
+            runMaybe(context, now)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            AppLogger.warning(TAG, "maybeRun failed: ${t.message ?: t.javaClass.simpleName}")
+            false
+        }
+    }
+
+    private suspend fun runMaybe(context: Context, now: Long): Boolean {
+        val app = context.applicationContext ?: return false
         val zone = ZoneId.systemDefault()
         val dateKey = MorningDigestPolicy.dateKey(now, zone)
         val shouldRun = MorningDigestPolicy.shouldRun(
@@ -76,16 +96,24 @@ object MorningDigestRunner {
                 return true
             }
             MorningDigestStore.saveItems(app, dateKey, items)
-            val sessionId = ensureSession(app)
+            val sessionId = runCatching { ensureSession(app) }.getOrElse { e ->
+                AppLogger.warning(TAG, "ensureSession failed: ${e.message ?: e.javaClass.simpleName}")
+                ""
+            }
             val repo = (app as? MinisApp)?.chatRepositoryOrNull
             if (sessionId.isNotBlank() && repo != null) {
                 val text = MorningDigestMessage.format(dateLabel(dateKey), items)
-                repo.appendMessage(
-                    sessionId = sessionId,
-                    role = "assistant",
-                    partsJson = MorningDigestMessage.partsJson(text),
-                )
-                SessionUnreadStore.markUnread(sessionId)
+                runCatching {
+                    repo.appendMessage(
+                        sessionId = sessionId,
+                        role = "assistant",
+                        partsJson = MorningDigestMessage.partsJson(text),
+                    )
+                }.onSuccess {
+                    SessionUnreadStore.markUnread(sessionId)
+                }.onFailure { e ->
+                    AppLogger.warning(TAG, "append digest message failed: ${e.message ?: e.javaClass.simpleName}")
+                }
             } else {
                 AppLogger.warning(TAG, "chat repository unavailable; skipping session message")
             }
@@ -102,13 +130,24 @@ object MorningDigestRunner {
         MorningDigestStore.sessionId(context)?.let { existing ->
             if (repo.getSession(existing) != null) return existing
         }
-        val modelId = runCatching {
-            minis.providerRepository.resolvedAgentLoopEntries().firstOrNull()?.id
-        }.getOrNull().orEmpty()
-        val session = repo.createSession(modelId = modelId, title = SESSION_TITLE)
+        val modelId = runCatching { sessionModelId(minis.providerRepository.resolvedAgentLoopEntries()) }
+            .getOrDefault("")
+        val session = repo.createSession(
+            modelId = modelId,
+            title = SESSION_TITLE,
+            memoryEnabled = runCatching { MemoryGlobalPrefs.isGlobalEnabled(minis) }.getOrDefault(true),
+        )
         MorningDigestStore.saveSessionId(context, session.id)
         return session.id
     }
+
+    /**
+     * 新建会话的 modelId 语义是底层模型 id（`ChatViewModel` / `ScheduledAgentRunner`
+     * 都用 `entry.model.id`）；`ModelEntry.id` 只是 entry 的 uuid，传错会让会话
+     * 打开时模型恢复失败。
+     */
+    internal fun sessionModelId(entries: List<ModelEntry>): String =
+        entries.firstOrNull()?.model?.id.orEmpty()
 
     internal fun dateLabel(dateKey: String): String {
         val date = runCatching { LocalDate.parse(dateKey) }.getOrNull() ?: return dateKey

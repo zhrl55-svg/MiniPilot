@@ -141,17 +141,21 @@ internal object MorningDigestParser {
         for (i in 0 until arr.length()) {
             if (out.size >= MAX_ITEMS) break
             val item = arr.optJSONObject(i) ?: continue
-            val title = item.optString("title").trim()
+            val title = item.str("title")
             if (title.isBlank()) continue
             out += DigestItem(
                 title = title,
-                detail = item.optString("detail").trim(),
-                source = item.optString("source").trim(),
-                timeHint = item.optString("timeHint").trim(),
+                detail = item.str("detail"),
+                source = item.str("source"),
+                timeHint = item.str("timeHint"),
             )
         }
         return out
     }
+
+    /** Android 的 `optString` 对 JSON `null` 会返回字面量 `"null"`，这里统一按空串处理。 */
+    private fun JSONObject.str(key: String): String =
+        if (has(key) && !isNull(key)) optString(key).trim() else ""
 
     private fun extractJson(raw: String): String? {
         var text = raw.trim()
