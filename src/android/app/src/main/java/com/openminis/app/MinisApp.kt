@@ -674,6 +674,9 @@ class MinisApp : Application(), ImageLoaderFactory {
         // foreground, throttled (24 h stable / 6 h beta); off on store builds.
         runCatching { com.openminis.app.data.UpdateAutoChecker.install(this) }
             .onFailure { Log.w("MinisApp", "update auto-check install failed: ${it.message}") }
+        // [morning-digest] 08:00–11:00 首次前台激活时总结短信与动态并主动提醒。
+        runCatching { com.openminis.app.proactive.MorningDigestRunner.install(this) }
+            .onFailure { Log.w("MinisApp", "morning digest install failed: ${it.message}") }
         } catch (t: Throwable) {
             // subsystemsInitialized stays false — MainActivity will show the
             // crash-share dialog rather than composing against unassigned
