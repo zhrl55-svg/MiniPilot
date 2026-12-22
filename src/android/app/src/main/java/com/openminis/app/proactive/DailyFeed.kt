@@ -386,7 +386,9 @@ internal object DailyFeedBuilder {
         val hiddenCount = raw.size - filtered.size
         val sorted = filtered
             .sortedWith(
-                compareBy<DailyFeedItem> { it.timeMs == null }
+                // [morning-digest] 晨间提醒事项置顶，不被历史动态淹没。
+                compareBy<DailyFeedItem> { it.kind != DailyFeedKind.DIGEST }
+                    .thenBy { it.timeMs == null }
                     .thenByDescending { it.timeMs ?: 0L }
                     .thenBy { it.key },
             )

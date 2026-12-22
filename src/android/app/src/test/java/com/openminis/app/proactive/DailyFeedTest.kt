@@ -288,5 +288,16 @@ class DailyFeedTest {
         assertTrue(hidden.items.none { it.kind == DailyFeedKind.DIGEST })
     }
 
+    @Test
+    fun `digest items sort to the top above timed items`() {
+        val card = DailyFeedBuilder.build(
+            now = now,
+            zone = zone,
+            events = listOf(CalendarEventInput(1, "牙医", startOfDay + 3 * 3_600_000L, null, false, null)),
+            digestItems = listOf(DigestItemInput(id = "0", title = "交电费")),
+        )
+        assertEquals(DailyFeedKind.DIGEST, card.items.first().kind)
+    }
+
     private fun cardDateKey() = "2026-12-20"
 }
