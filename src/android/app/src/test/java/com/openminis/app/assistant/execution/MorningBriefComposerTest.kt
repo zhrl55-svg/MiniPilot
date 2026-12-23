@@ -140,6 +140,27 @@ class MorningBriefComposerTest {
     }
 
     @Test
+    fun `dynamic text sentence enders are neutralized inside categories`() {
+        val tricky = """
+            {
+              "weather": {"data": {"city": "张掖市。", "type": "多云！", "temp": "-13.7", "wind": "北风\n3级"}},
+              "news": {
+                "domestic": [{"title": "标题一！"}, {"title": "U.S. 观察？"}],
+                "intl": [{"title": "含换行\n标题"}],
+                "finance": [{"title": "正常标题"}]
+              },
+              "market": {"a_share": {"s_sh000001": {"name": "上证指数。", "price": "3624.2613", "pct": "0.12"}}}
+            }
+        """.trimIndent()
+        val text = MorningBriefComposer.compose(tricky, listOf("提醒一。内部句号！", "提醒二\n换行"), now)
+        val sentences = com.openminis.app.speech.SpeechSentenceSplitter
+            .extractCompleteSentences(StringBuilder(text), streaming = false)
+        assertEquals(7, sentences.size)
+        assertTrue(text.contains("3624.26"))
+        assertTrue(text.contains("US 观察"))
+    }
+
+    @Test
     fun `reminder trailing periods are stripped so no sentence ender appears mid-category`() {
         val text = MorningBriefComposer.compose(null, listOf("交电费：今天截止。", "牙医 09:30。"), now)
         val sentences = com.openminis.app.speech.SpeechSentenceSplitter

@@ -1,8 +1,15 @@
 package com.openminis.app.assistant.execution
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
 
 class MorningBriefFetcherTest {
 
@@ -50,5 +57,48 @@ class MorningBriefFetcherTest {
     fun `news block is null when every category is unreachable or empty`() {
         assertEquals(null, MorningBriefFetcher.newsBlock(null, null, null))
         assertEquals(null, MorningBriefFetcher.newsBlock(emptyList(), null, emptyList()))
+    }
+
+    @Test
+    fun `fetch merges available sources and omits failed ones`() = runBlocking {
+        val now = LocalDate.of(2026, 12, 23).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val w = JSONObject("""{"data":{"city":"张掖市"}}""")
+        val m = JSONObject("""{"a_share":{"s_sh000001":{"name":"上证指数"}}}""")
+        val out = MorningBriefFetcher.fetch(
+            now = now,
+            weather = { w },
+            news = { null },
+            market = { m },
+            budgetMs = 5000L,
+        )!!
+        assertEquals("张掖市", out.getJSONObject("weather").getJSONObject("data").getString("city"))
+        assertTrue(out.has("market"))
+        assertFalse(out.has("news"))
+        assertEquals("2026-12-23", out.getString("date"))
+    }
+
+    @Test
+    fun `fetch returns null when every source fails`() = runBlocking {
+        val out = MorningBriefFetcher.fetch(
+            now = 0L,
+            weather = { throw RuntimeException("boom") },
+            news = { null },
+            market = { null },
+        )
+        assertNull(out)
+    }
+
+    @Test
+    fun `fetch respects the total budget`() = runBlocking {
+        val start = System.currentTimeMillis()
+        val out = MorningBriefFetcher.fetch(
+            now = 0L,
+            weather = { null },
+            news = { delay(10_000); null },
+            market = { null },
+            budgetMs = 200L,
+        )
+        assertNull(out)
+        assertTrue(System.currentTimeMillis() - start < 3_000)
     }
 }

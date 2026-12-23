@@ -884,16 +884,11 @@ class LocalCapabilityExecutor(private val context: Context) {
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         val dateKey = today.toString()
         val dir = MorningBriefCache.dir(context)
-        var briefJson = MorningBriefCache.read(dir, dateKey)
-        var fetched = false
-        if (briefJson == null) {
-            briefJson = runCatching { MorningBriefFetcher.fetch(context, now) }
-                .getOrNull()?.toString()
-            if (briefJson != null) {
-                MorningBriefCache.write(dir, dateKey, briefJson)
-                fetched = true
-            }
+        val loaded = MorningBriefLoader.loadOrFetch(dir, dateKey) {
+            MorningBriefFetcher.fetch(context, now)
         }
+        val briefJson = loaded.json
+        val fetched = loaded.fetched
         val digestItems = MorningDigestStore.loadItems(context, dateKey)
         val reminderLines = if (digestItems.isNotEmpty()) {
             digestItems.map { if (it.detail.isBlank()) it.title else "${it.title}：${it.detail}" }

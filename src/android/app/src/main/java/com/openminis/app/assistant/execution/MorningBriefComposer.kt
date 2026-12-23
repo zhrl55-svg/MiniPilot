@@ -31,7 +31,7 @@ internal object MorningBriefComposer {
             return@buildString
         }
 
-        extractWeather(obj.opt("weather"))?.let { append("\n天气：").append(it).append("。") }
+        extractWeather(obj.opt("weather"))?.let { append("\n天气：").append(sanitizeInline(it)).append("。") }
 
         // 提醒事项紧跟日期/天气：播报稿有 800 字上限，放末尾会被新闻/行情挤掉。
         appendReminders(reminderLines)
@@ -58,12 +58,28 @@ internal object MorningBriefComposer {
 
         val market = obj.optJSONObject("market")
         if (market != null) {
-            marketSummary(market.opt("a_share"))?.let { append("\nA股：").append(it).append("。") }
-            marketSummary(market.opt("us"))?.let { append("\n美股：").append(it).append("。") }
+            marketSummary(market.opt("a_share"))?.let { append("\nA股：").append(sanitizeInline(it)).append("。") }
+            marketSummary(market.opt("us"))?.let { append("\n美股：").append(sanitizeInline(it)).append("。") }
         }
     }
 
     fun shouldStartMusic(isPlaying: Boolean): Boolean = !isPlaying
+
+    /** 把动态文本里的句末标点与换行折成类内停顿符，保证 TTS 只在类末切句。 */
+    internal fun sanitizeInline(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (i in raw.indices) {
+            val ch = raw[i]
+            if (ch == '。' || ch == '！' || ch == '？' || ch == '!' || ch == '?' || ch == '\n' || ch == '\r') {
+                sb.append('，')
+            } else if (ch == '.' && !(i > 0 && i + 1 < raw.length && raw[i - 1].isDigit() && raw[i + 1].isDigit())) {
+                // 非数字间的小数点（如 U.S. / 句末点）直接删除
+            } else {
+                sb.append(ch)
+            }
+        }
+        return sb.toString().replace(Regex("，{2,}"), "，").trim('，', ' ', '　')
+    }
 
     private fun StringBuilder.appendNews(label: String, items: List<String>) {
         if (items.isEmpty()) return
@@ -73,7 +89,7 @@ internal object MorningBriefComposer {
     /** TTS 按句号/换行切句（每句一次合成），类内不能出现句号/换行，否则 minimax 播报停顿过长。 */
     private fun StringBuilder.appendReminders(reminderLines: List<String>) {
         val lines = reminderLines
-            .map { it.trim().trimEnd('。', '.', '；', ';') }
+            .map { sanitizeInline(it.trim()).trimEnd('；', ';') }
             .filter { it.isNotBlank() }
         if (lines.isEmpty()) return
         append("\n今日提醒事项：").append(lines.joinToString("；")).append("。")
@@ -130,7 +146,7 @@ internal object MorningBriefComposer {
     private fun firstText(obj: JSONObject): String? {
         for (key in listOf("summary", "text", "description", "today", "weather")) {
             val v = obj.str(key)
-            if (v.isNotBlank()) return v
+            if (v.isNotBlank()) return sanitizeInline(v)
         }
         return null
     }
@@ -145,22 +161,24 @@ internal object MorningBriefComposer {
                 is String -> e.trim()
                 else -> ""
             }
-            if (title.isNotBlank()) out += title
+            if (title.isNotBlank()) out += sanitizeInline(title)
         }
         return out
     }
 
     private fun marketSummary(value: Any?): String? = when (value) {
-        is String -> value.trim().takeIf { it.isNotBlank() }
+        is String -> sanitizeInline(value.trim()).takeIf { it.isNotBlank() }
         is JSONArray -> {
             val parts = ArrayList<String>()
             for (i in 0 until value.length()) {
                 if (parts.size >= 3) break
                 val s = when (val e = value.opt(i)) {
-                    is String -> e.trim()
-                    is JSONObject -> e.str("title").trim()
-                        .ifBlank { e.str("name").trim() }
-                        .ifBlank { e.str("summary").trim() }
+                    is String -> sanitizeInline(e.trim())
+                    is JSONObject -> sanitizeInline(
+                        e.str("title").trim()
+                            .ifBlank { e.str("name").trim() }
+                            .ifBlank { e.str("summary").trim() },
+                    )
                     else -> ""
                 }
                 if (s.isNotBlank()) parts += s
@@ -176,7 +194,7 @@ internal object MorningBriefComposer {
                 if (v == null || v == JSONObject.NULL) continue
                 val entry = when (v) {
                     is JSONObject -> marketEntry(v)
-                    is String -> "$key：${v.trim()}"
+                    is String -> "$key：${sanitizeInline(v.trim())}"
                     else -> v.toString().trim()
                 } ?: continue
                 if (entry.isNotBlank()) parts += entry
@@ -188,7 +206,7 @@ internal object MorningBriefComposer {
 
     /** 真实预抓数据：market.a_share/us = {code: {name,price,chg,pct[,time]}}。 */
     private fun marketEntry(obj: JSONObject): String? {
-        val name = obj.str("name")
+        val name = sanitizeInline(obj.str("name"))
         if (name.isBlank()) return null
         val priceRaw = obj.str("price")
         val price = priceRaw.toDoubleOrNull()
