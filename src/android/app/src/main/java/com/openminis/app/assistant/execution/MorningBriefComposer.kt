@@ -19,7 +19,7 @@ internal object MorningBriefComposer {
         now: LocalDateTime,
         beforePrefetch: Boolean = false,
     ): String = buildString {
-        append("早上好！今天是")
+        append("早上好，今天是")
             .append(now.monthValue).append("月").append(now.dayOfMonth).append("日 ")
             .append(weekdayZh(now.dayOfWeek)).append("。")
 
@@ -72,11 +72,11 @@ internal object MorningBriefComposer {
         append('\n').append(label).append("：").append(items.joinToString("；")).append("。")
     }
 
+    /** TTS 按句号/换行切句（每句一次合成），类内不能换行，否则 minimax 播报停顿过长。 */
     private fun StringBuilder.appendReminders(reminderLines: List<String>) {
         val lines = reminderLines.map { it.trim() }.filter { it.isNotBlank() }
         if (lines.isEmpty()) return
-        append("\n\n今日提醒事项：")
-        lines.forEach { append("\n- ").append(it) }
+        append("\n今日提醒事项：").append(lines.joinToString("；")).append("。")
     }
 
     private fun weekdayZh(day: DayOfWeek): String = when (day) {
