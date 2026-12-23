@@ -1,0 +1,92 @@
+package com.openminis.app.assistant.execution
+
+import com.openminis.app.logging.AppLogger
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.nio.charset.Charset
+import java.util.concurrent.TimeUnit
+
+/**
+ * 晨报快路径的现场抓取器：天气（复用 WeatherFastAnswer）、新闻（NewsSearchTool）、
+ * 行情（新浪 hq.sinajs.cn）。每类失败返回 null，由调用方省略该类。
+ */
+internal object MorningBriefFetcher {
+
+    private const val TAG = "MorningBriefFetcher"
+    private const val SINA_BASE = "https://hq.sinajs.cn/list="
+    private const val SINA_REFERER = "https://finance.sina.com.cn"
+    private const val SINA_UA =
+        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36"
+    private const val SINA_CODES =
+        "s_sh000001,s_sz399001,s_sz399006,s_sh000300,gb_dji,gb_ixic,gb_inx"
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
+        .build()
+
+    private val lineRegex = Regex("""var hq_str_(\w+)="([^"]*)"""")
+    private val timeRegex = Regex("""\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}""")
+
+    internal fun parseSinaMarket(raw: String): JSONObject {
+        val aShare = JSONObject()
+        val us = JSONObject()
+        for (match in lineRegex.findAll(raw)) {
+            val code = match.groupValues[1]
+            val fields = match.groupValues[2].split(',')
+            if (fields.size < 4 || fields[0].isBlank()) continue
+            val name = fields[0].trim()
+            val price = fields[1].trim()
+            when {
+                code.startsWith("s_") -> aShare.put(
+                    code,
+                    JSONObject()
+                        .put("name", name)
+                        .put("price", price)
+                        .put("chg", fields[2].trim())
+                        .put("pct", fields[3].trim()),
+                )
+                code.startsWith("gb_") -> {
+                    val time = fields.firstOrNull { timeRegex.matches(it.trim()) }?.trim().orEmpty()
+                    us.put(
+                        code,
+                        JSONObject()
+                            .put("name", name)
+                            .put("price", price)
+                            .put("pct", fields[2].trim())
+                            .put("time", time),
+                    )
+                }
+            }
+        }
+        return JSONObject().apply {
+            if (aShare.length() > 0) put("a_share", aShare)
+            if (us.length() > 0) put("us", us)
+        }
+    }
+
+    private fun fetchMarket(): JSONObject? {
+        return runCatching {
+            val request = Request.Builder()
+                .url(SINA_BASE + SINA_CODES)
+                .header("Referer", SINA_REFERER)
+                .header("User-Agent", SINA_UA)
+                .get()
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    AppLogger.warning(TAG, "sina market HTTP ${response.code}")
+                    null
+                } else {
+                    val raw = response.body?.bytes()?.toString(Charset.forName("GBK")).orEmpty()
+                    parseSinaMarket(raw).takeIf { it.length() > 0 }
+                }
+            }
+        }.getOrElse {
+            AppLogger.warning(TAG, "sina market failed: ${it.javaClass.simpleName}")
+            null
+        }
+    }
+}
