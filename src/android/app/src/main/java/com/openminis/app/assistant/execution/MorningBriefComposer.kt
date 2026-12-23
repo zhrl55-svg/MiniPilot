@@ -70,9 +70,11 @@ internal object MorningBriefComposer {
         append('\n').append(label).append("：").append(items.joinToString("；")).append("。")
     }
 
-    /** TTS 按句号/换行切句（每句一次合成），类内不能换行，否则 minimax 播报停顿过长。 */
+    /** TTS 按句号/换行切句（每句一次合成），类内不能出现句号/换行，否则 minimax 播报停顿过长。 */
     private fun StringBuilder.appendReminders(reminderLines: List<String>) {
-        val lines = reminderLines.map { it.trim() }.filter { it.isNotBlank() }
+        val lines = reminderLines
+            .map { it.trim().trimEnd('。', '.', '；', ';') }
+            .filter { it.isNotBlank() }
         if (lines.isEmpty()) return
         append("\n今日提醒事项：").append(lines.joinToString("；")).append("。")
     }

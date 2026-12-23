@@ -140,6 +140,16 @@ class MorningBriefComposerTest {
     }
 
     @Test
+    fun `reminder trailing periods are stripped so no sentence ender appears mid-category`() {
+        val text = MorningBriefComposer.compose(null, listOf("交电费：今天截止。", "牙医 09:30。"), now)
+        val sentences = com.openminis.app.speech.SpeechSentenceSplitter
+            .extractCompleteSentences(StringBuilder(text), streaming = false)
+        assertTrue(sentences.contains("今日提醒事项：交电费：今天截止；牙医 09:30。"))
+        assertFalse(text.contains("。。"))
+        assertFalse(text.contains("。；"))
+    }
+
+    @Test
     fun `reminders come before news so the 800 char speech cap keeps them`() {
         val title = "这是一个相当长的新闻标题用于把播报稿撑到八百字以上第"
         val manyNews = (1..6).joinToString(",") { "{\"title\":\"${title}${it}条超过三十字长度测试\"}" }
