@@ -10,6 +10,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.nio.charset.Charset
 import java.time.Instant
 import java.time.ZoneId
@@ -147,6 +148,34 @@ internal object MorningBriefFetcher {
             w?.let { put("weather", it) }
             n?.let { put("news", it) }
             m?.let { put("market", it) }
+        }
+    }
+}
+
+internal object MorningBriefCache {
+    fun dir(context: Context): File =
+        File(context.filesDir, "minis-global/shared/morning-brief")
+
+    /** 读当天缓存；文件缺失、为空或不是合法 JSON 一律返回 null（视同缺失，触发重新抓取）。 */
+    fun read(dir: File, dateKey: String): String? {
+        val file = File(dir, "$dateKey.json")
+        if (!file.isFile) return null
+        val text = runCatching { file.readText() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        return if (runCatching { JSONObject(text) }.isSuccess) text else null
+    }
+
+    /** 先写 .tmp 再 rename，避免半截 JSON 落成正式缓存。 */
+    fun write(dir: File, dateKey: String, json: String) {
+        runCatching {
+            dir.mkdirs()
+            val tmp = File(dir, "$dateKey.json.tmp")
+            tmp.writeText(json)
+            val target = File(dir, "$dateKey.json")
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                target.writeText(json)
+                tmp.delete()
+            }
         }
     }
 }

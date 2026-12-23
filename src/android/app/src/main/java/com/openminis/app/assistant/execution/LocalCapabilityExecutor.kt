@@ -46,7 +46,6 @@ import org.json.JSONObject
 import java.io.File
 import java.time.Instant
 import java.time.LocalDateTime
-import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -876,16 +875,26 @@ class LocalCapabilityExecutor(private val context: Context) {
     }
 
     /**
-     * [morning-digest] 晨报快路径：读 07:30 预抓的 JSON 拼播报稿，
-     * 没在放音乐时开始播放公共榜单；正文经 spokenSummary 交给现有朗读器播报。
+     * [morning-digest] 晨报快路径：读当天缓存；缺失时现场抓天气/新闻/行情并写入缓存，
+     * 再拼播报稿。没在放音乐时开始播放公共榜单；正文经 spokenSummary 交给现有朗读器播报。
      */
     private suspend fun morningBrief(action: String, args: JSONObject): NativeOffloadResult {
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-        val file = File(File(context.filesDir, "minis-global/shared/morning-brief"), "$today.json")
-        val briefJson = if (file.isFile) runCatching { file.readText() }.getOrNull() else null
-        val digestItems = MorningDigestStore.loadItems(context, today.toString())
+        val dateKey = today.toString()
+        val dir = MorningBriefCache.dir(context)
+        var briefJson = MorningBriefCache.read(dir, dateKey)
+        var fetched = false
+        if (briefJson == null) {
+            briefJson = runCatching { MorningBriefFetcher.fetch(context, now) }
+                .getOrNull()?.toString()
+            if (briefJson != null) {
+                MorningBriefCache.write(dir, dateKey, briefJson)
+                fetched = true
+            }
+        }
+        val digestItems = MorningDigestStore.loadItems(context, dateKey)
         val reminderLines = if (digestItems.isNotEmpty()) {
             digestItems.map { if (it.detail.isBlank()) it.title else "${it.title}：${it.detail}" }
         } else {
@@ -896,7 +905,6 @@ class LocalCapabilityExecutor(private val context: Context) {
             briefJson = briefJson,
             reminderLines = reminderLines,
             now = localNow,
-            beforePrefetch = localNow.toLocalTime().isBefore(LocalTime.of(7, 30)),
         )
         val music = MusicPlayerController.get(context)
         if (MorningBriefComposer.shouldStartMusic(music.state.value.isPlaying)) {
@@ -908,7 +916,7 @@ class LocalCapabilityExecutor(private val context: Context) {
         }
         AssistantFastPath.trace(
             context,
-            "morning-brief: file=${file.isFile} reminders=${reminderLines.size}",
+            "morning-brief: cached=${!fetched && briefJson != null} fetched=$fetched reminders=${reminderLines.size}",
         )
         return NativeOffloadResult(0, text)
     }

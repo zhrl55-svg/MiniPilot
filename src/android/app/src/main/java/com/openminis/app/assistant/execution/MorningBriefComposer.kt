@@ -17,7 +17,6 @@ internal object MorningBriefComposer {
         briefJson: String?,
         reminderLines: List<String>,
         now: LocalDateTime,
-        beforePrefetch: Boolean = false,
     ): String = buildString {
         append("早上好，今天是")
             .append(now.monthValue).append("月").append(now.dayOfMonth).append("日 ")
@@ -27,8 +26,7 @@ internal object MorningBriefComposer {
             ?.takeIf { it.isNotBlank() }
             ?.let { runCatching { JSONObject(it) }.getOrNull() }
         if (obj == null) {
-            append("\n今天的晨报资料还没准备好")
-            if (beforePrefetch) append("（预抓任务 07:30 才开始运行）") else append("，稍后再试一次。")
+            append("\n今天的晨报资料暂时没取到，稍后再试一次。")
             appendReminders(reminderLines)
             return@buildString
         }

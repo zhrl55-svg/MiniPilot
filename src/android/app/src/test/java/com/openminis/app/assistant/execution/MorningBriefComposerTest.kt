@@ -39,13 +39,13 @@ class MorningBriefComposerTest {
 
     @Test
     fun `missing or broken brief degrades gracefully`() {
-        val text = MorningBriefComposer.compose(null, listOf("牙医 09:30"), now, beforePrefetch = true)
+        val text = MorningBriefComposer.compose(null, listOf("牙医 09:30"), now)
         assertTrue(text.contains("12月22日 星期二"))
-        assertTrue(text.contains("晨报资料还没准备好"))
-        assertTrue(text.contains("07:30"))
+        assertTrue(text.contains("晨报资料暂时没取到"))
+        assertTrue(text.contains("稍后再试一次"))
         assertTrue(text.contains("牙医 09:30"))
         val broken = MorningBriefComposer.compose("{not json", emptyList(), now)
-        assertTrue(broken.contains("晨报资料还没准备好"))
+        assertTrue(broken.contains("晨报资料暂时没取到"))
         assertFalse(broken.contains("提醒事项"))
     }
 
