@@ -276,7 +276,11 @@ object WeatherFastAnswer {
 
     // ── 数据源：高德（与 Pilot 一致） ──────────────────────────────────
 
-    private fun fetchAmap(context: Context, latitude: Double, longitude: Double): String? {
+    private fun fetchAmap(context: Context, latitude: Double, longitude: Double): String? =
+        fetchAmapLives(context, latitude, longitude)?.let { lineFromAmap(it) }
+
+    /** 高德 weatherInfo 原始 JSON（`lives[0]`），供快答与晨报结构化抓取共用。 */
+    private fun fetchAmapLives(context: Context, latitude: Double, longitude: Double): JSONObject? {
         val key = runCatching { AmapSearchTool.readKey(context) }.getOrDefault("")
         if (key.isBlank()) return null
         val code = resolveAdcode(key, longitude, latitude) ?: return null
@@ -287,7 +291,7 @@ object WeatherFastAnswer {
             AppLogger.warning(TAG, "amap weather status=${json.optString("status")} ${json.optString("info")}")
             return null
         }
-        return lineFromAmap(json)
+        return json
     }
 
     private fun resolveAdcode(key: String, longitude: Double, latitude: Double): String? {
@@ -339,14 +343,74 @@ object WeatherFastAnswer {
 
     // ── 数据源：Open-Meteo（只取 current，精简报文） ──────────────────
 
-    private fun fetchOpenMeteo(latitude: Double, longitude: Double): String? {
+    private fun fetchOpenMeteo(latitude: Double, longitude: Double): String? =
+        fetchOpenMeteoJson(latitude, longitude)?.let { lineFromOpenMeteo(it) }
+
+    private fun fetchOpenMeteoJson(
+        latitude: Double,
+        longitude: Double,
+        includeDaily: Boolean = false,
+    ): JSONObject? {
+        val daily = if (includeDaily) "&daily=temperature_2m_max,temperature_2m_min&forecast_days=1" else ""
         val url = "https://api.open-meteo.com/v1/forecast?" +
             "latitude=$latitude&longitude=$longitude" +
             "&current=temperature_2m,relative_humidity_2m,apparent_temperature," +
             "precipitation,weather_code,wind_speed_10m,wind_direction_10m" +
-            "&timezone=auto"
-        val json = getJson(url) ?: return null
-        return lineFromOpenMeteo(json)
+            "&timezone=auto" + daily
+        return getJson(url)
+    }
+
+    // ── 晨报结构化抓取（Task 2 / morning-brief） ────────────────────────
+
+    internal fun weatherDataFromAmap(json: JSONObject): JSONObject? {
+        val lives = json.optJSONArray("lives")?.optJSONObject(0) ?: return null
+        val data = JSONObject()
+        lives.optString("city").trim().takeIf { it.isNotBlank() }?.let { data.put("city", it) }
+        lives.optString("weather").trim().takeIf { it.isNotBlank() }?.let { data.put("type", it) }
+        lives.optString("temperature").trim().takeIf { it.isNotBlank() }?.let { data.put("temp", it) }
+        lives.optString("humidity").trim().takeIf { it.isNotBlank() }?.let { data.put("humidity", "$it%") }
+        val dir = lives.optString("winddirection").trim()
+        val power = lives.optString("windpower").trim()
+        if (dir.isNotBlank()) data.put("wind", if (power.isNotBlank()) "${dir}风${power}级" else "${dir}风")
+        if (data.length() == 0) return null
+        return JSONObject().put("data", data).put("source", "amap")
+    }
+
+    internal fun weatherDataFromOpenMeteo(json: JSONObject): JSONObject? {
+        val current = json.optJSONObject("current") ?: return null
+        val data = JSONObject()
+        if (current.has("temperature_2m")) data.put("temp", current.optDouble("temperature_2m").toString())
+        if (current.has("relative_humidity_2m")) data.put("humidity", "${current.optInt("relative_humidity_2m")}%")
+        if (current.has("weather_code")) data.put("type", openMeteoCodeToType(current.optInt("weather_code")))
+        val daily = json.optJSONObject("daily")
+        daily?.optJSONArray("temperature_2m_max")?.optDouble(0)?.takeIf { !it.isNaN() }
+            ?.let { data.put("high", "高温 ${formatTemp(it)}℃") }
+        daily?.optJSONArray("temperature_2m_min")?.optDouble(0)?.takeIf { !it.isNaN() }
+            ?.let { data.put("low", "低温 ${formatTemp(it)}℃") }
+        if (!data.has("temp") && !data.has("type")) return null
+        return JSONObject().put("data", data).put("source", "open-meteo")
+    }
+
+    /** 整数温度不带小数点（1.0 → "1"），与预抓数据的「高温 -2℃」格式一致。 */
+    private fun formatTemp(value: Double): String =
+        if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
+
+    private fun openMeteoCodeToType(code: Int): String = when (code) {
+        0 -> "晴"
+        1, 2, 3 -> "多云"
+        45, 48 -> "雾"
+        in 51..67, in 80..82 -> "雨"
+        in 71..77 -> "雪"
+        in 95..99 -> "雷雨"
+        else -> "阴"
+    }
+
+    internal fun weatherDataForBrief(context: Context, now: Long): JSONObject? {
+        val location = locationForFastPath(context) ?: return null
+        fetchAmapLives(context, location.latitude, location.longitude)
+            ?.let { weatherDataFromAmap(it) }?.let { return it }
+        return fetchOpenMeteoJson(location.latitude, location.longitude, includeDaily = true)
+            ?.let { weatherDataFromOpenMeteo(it) }
     }
 
     /**
