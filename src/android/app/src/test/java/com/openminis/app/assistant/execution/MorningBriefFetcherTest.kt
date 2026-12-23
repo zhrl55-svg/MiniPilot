@@ -34,4 +34,21 @@ class MorningBriefFetcherTest {
         assertFalse(out.has("a_share"))
         assertFalse(out.has("us"))
     }
+
+    @Test
+    fun `news block keeps reachable categories and drops unreachable ones`() {
+        fun item(title: String) = com.openminis.app.tools.NewsSearchTool.NewsItem(
+            title = title, source = "s", link = "", publishedAt = 0L, description = "",
+        )
+        val out = MorningBriefFetcher.newsBlock(listOf(item("国内一")), null, listOf(item("财经一")))!!
+        assertEquals("国内一", out.getJSONArray("domestic").getJSONObject(0).getString("title"))
+        assertEquals("财经一", out.getJSONArray("finance").getJSONObject(0).getString("title"))
+        assertFalse(out.has("intl"))
+    }
+
+    @Test
+    fun `news block is null when every category is unreachable or empty`() {
+        assertEquals(null, MorningBriefFetcher.newsBlock(null, null, null))
+        assertEquals(null, MorningBriefFetcher.newsBlock(emptyList(), null, emptyList()))
+    }
 }

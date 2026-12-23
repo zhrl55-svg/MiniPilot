@@ -1,10 +1,18 @@
 package com.openminis.app.assistant.execution
 
+import android.content.Context
 import com.openminis.app.logging.AppLogger
+import com.openminis.app.tools.NewsSearchTool
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.charset.Charset
+import java.time.Instant
+import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 
 /**
@@ -87,6 +95,58 @@ internal object MorningBriefFetcher {
         }.getOrElse {
             AppLogger.warning(TAG, "sina market failed: ${it.javaClass.simpleName}")
             null
+        }
+    }
+
+    internal fun newsBlock(
+        domestic: List<NewsSearchTool.NewsItem>?,
+        intl: List<NewsSearchTool.NewsItem>?,
+        finance: List<NewsSearchTool.NewsItem>?,
+    ): JSONObject? {
+        fun toArray(items: List<NewsSearchTool.NewsItem>?): JSONArray? {
+            val valid = items.orEmpty().filter { it.title.isNotBlank() }
+            if (valid.isEmpty()) return null
+            return JSONArray().apply {
+                valid.forEach { put(JSONObject().put("title", it.title.trim())) }
+            }
+        }
+        val d = toArray(domestic)
+        val i = toArray(intl)
+        val f = toArray(finance)
+        if (d == null && i == null && f == null) return null
+        return JSONObject().apply {
+            d?.let { put("domestic", it) }
+            i?.let { put("intl", it) }
+            f?.let { put("finance", it) }
+        }
+    }
+
+    private fun fetchNews(now: Long): JSONObject? {
+        fun search(query: String) = runCatching {
+            NewsSearchTool.searchItems(query, range = "24h", limit = 3, now = now)
+        }.getOrNull()
+        return newsBlock(search("国内"), search("国际"), search("财经"))
+    }
+
+    suspend fun fetch(context: Context, now: Long): JSONObject? = coroutineScope {
+        val app = context.applicationContext ?: context
+        val weather = async(Dispatchers.IO) {
+            runCatching { WeatherFastAnswer.weatherDataForBrief(app, now) }.getOrNull()
+        }
+        val news = async(Dispatchers.IO) { runCatching { fetchNews(now) }.getOrNull() }
+        val market = async(Dispatchers.IO) { runCatching { fetchMarket() }.getOrNull() }
+        val w = weather.await()
+        val n = news.await()
+        val m = market.await()
+        if (w == null && n == null && m == null) return@coroutineScope null
+        val zone = ZoneId.systemDefault()
+        val date = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().toString()
+        JSONObject().apply {
+            put("generated_at", Instant.ofEpochMilli(now).toString())
+            put("date", date)
+            w?.let { put("weather", it) }
+            n?.let { put("news", it) }
+            m?.let { put("market", it) }
         }
     }
 }
