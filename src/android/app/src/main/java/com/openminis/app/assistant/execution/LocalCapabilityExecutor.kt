@@ -181,6 +181,7 @@ class LocalCapabilityExecutor(private val context: Context) {
                 "contacts" -> contacts(decision.action, args)
                 "app_launch" -> appLaunch(decision.action, args)
                 "morning_brief" -> morningBrief(decision.action, args)
+                "good_night" -> goodNight()
                 else -> NativeOffloadResult(2, "Unsupported local capability: ${decision.capability}")
             }
         } catch (t: Throwable) {
@@ -927,6 +928,16 @@ class LocalCapabilityExecutor(private val context: Context) {
                 " volume=${MorningBriefComposer.VOLUME_PERCENT} music=${musicRequest?.let { "${it.first}:${it.second}" } ?: "keep-current"}",
         )
         return NativeOffloadResult(0, text)
+    }
+
+    /**
+     * 晚安快路径：这里只登记 token 并返回问候正文（作为 spokenSummary 立即播报）。
+     * 调音量/放助眠音乐/挂 15 分钟定时/开免打扰全部等问候播报结束后再执行，
+     * 见 [GoodNightCoordinator] 与 `ChatViewModel` 的 `onFinished` 回调。
+     */
+    private fun goodNight(): NativeOffloadResult {
+        GoodNightCoordinator.get(context).arm()
+        return NativeOffloadResult(0, GoodNightRoutine.GREETING)
     }
 
     /** 今天总结还没生成时，用今日日程与待处理提醒兜底。 */

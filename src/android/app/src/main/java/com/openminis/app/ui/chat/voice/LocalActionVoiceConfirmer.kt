@@ -202,9 +202,12 @@ class LocalActionVoiceConfirmer(context: Context) {
      * No microphone is opened: this is a one-way readout after the turn
      * already ran.
      */
-    fun announceSummary(text: String) {
-        if (text.isBlank()) return
-        announce(text)
+    fun announceSummary(text: String, onFinished: () -> Unit = {}) {
+        if (text.isBlank()) {
+            runCatching { onFinished() }
+            return
+        }
+        announce(text, onFinished)
     }
 
     /**
@@ -237,43 +240,52 @@ class LocalActionVoiceConfirmer(context: Context) {
 
     private var announceJob: Job? = null
 
-    private fun announce(text: String) {
-        if (text.isBlank()) return
+    private fun announce(text: String, onFinished: () -> Unit = {}) {
+        if (text.isBlank()) {
+            runCatching { onFinished() }
+            return
+        }
         val generation = ++announceGeneration
         announceJob?.cancel()
         announceJob = scope.launch {
             try {
-                // 稍等一拍：唤醒确认的短应答可能还在播，避免两个 TTS 实例抢话。
-                delay(ANNOUNCE_DELAY_MS)
-                AppLogger.info(TAG, "announce: $text")
-                com.openminis.app.llm.mnn.AssistantFastPath.trace(appContext, "voice: announce $text")
-                val reader = player
-                VoiceOutputState.registerPlayer(reader)
                 try {
-                    reader.speakLocal(text)
-                    if (reader.isSpeaking.value) {
-                        // Wait for the queue to drain. The cap is generous:
-                        // a full news readout is ~200 Chinese characters and
-                        // a slow voice can take close to a minute. Stopping
-                        // on timeout also resets the capsule state, so a
-                        // wedged engine cannot leave the speaker UI stuck.
-                        val finished = withTimeoutOrNull(ANNOUNCE_TIMEOUT_MS) {
-                            reader.isSpeaking.first { !it }
-                        } != null
-                        if (!finished) reader.stop()
+                    // 稍等一拍：唤醒确认的短应答可能还在播，避免两个 TTS 实例抢话。
+                    delay(ANNOUNCE_DELAY_MS)
+                    AppLogger.info(TAG, "announce: $text")
+                    com.openminis.app.llm.mnn.AssistantFastPath.trace(appContext, "voice: announce $text")
+                    val reader = player
+                    VoiceOutputState.registerPlayer(reader)
+                    try {
+                        reader.speakLocal(text)
+                        if (reader.isSpeaking.value) {
+                            // Wait for the queue to drain. The cap is generous:
+                            // a full news readout is ~200 Chinese characters and
+                            // a slow voice can take close to a minute. Stopping
+                            // on timeout also resets the capsule state, so a
+                            // wedged engine cannot leave the speaker UI stuck.
+                            val finished = withTimeoutOrNull(ANNOUNCE_TIMEOUT_MS) {
+                                reader.isSpeaking.first { !it }
+                            } != null
+                            if (!finished) reader.stop()
+                        }
+                    } finally {
+                        // Only the latest announcement may hand the capsule back;
+                        // a stale finally must not unregister the player while
+                        // its replacement is still speaking.
+                        if (generation == announceGeneration) {
+                            VoiceOutputState.unregisterPlayer(reader)
+                        }
                     }
-                } finally {
-                    // Only the latest announcement may hand the capsule back;
-                    // a stale finally must not unregister the player while
-                    // its replacement is still speaking.
-                    if (generation == announceGeneration) {
-                        VoiceOutputState.unregisterPlayer(reader)
-                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    AppLogger.warning(TAG, "announce failed: ${t.javaClass.simpleName}: ${t.message}")
                 }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                AppLogger.warning(TAG, "announce failed: ${t.javaClass.simpleName}: ${t.message}")
+            } finally {
+                // 播完、超时停止、或手动/新指令打断都回调（非挂起安全）。
+                // 重复/过期 token 由 GoodNightRoutine 幂等去重。
+                runCatching { onFinished() }
             }
         }
     }

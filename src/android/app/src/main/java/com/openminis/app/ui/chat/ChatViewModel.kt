@@ -11987,7 +11987,19 @@ class ChatViewModel(
         // （那串文本是快路径写进聊天的气泡标题，念出来既没信息量又重复）。
         if (execution.spokenSummary.isNotBlank()) {
             com.openminis.app.speech.wake.VoiceTurnSpeech.markAnnounced()
-            localActionVoice.announceSummary(execution.spokenSummary)
+            if (local.capability == "good_night") {
+                val coordinator = com.openminis.app.assistant.execution.GoodNightCoordinator.get(context)
+                val token = coordinator.lastArmedToken
+                if (token != 0L) {
+                    localActionVoice.announceSummary(execution.spokenSummary, onFinished = {
+                        coordinator.onGreetingFinished(token)
+                    })
+                } else {
+                    localActionVoice.announceSummary(execution.spokenSummary)
+                }
+            } else {
+                localActionVoice.announceSummary(execution.spokenSummary)
+            }
         } else if (
             com.openminis.app.assistant.execution.LocalActionSpeech.shouldSpeakCompletion(
                 local.capability,

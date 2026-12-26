@@ -398,6 +398,8 @@ object LocalCapabilityRegistry {
      * 退回原 label。
      */
     fun displayLabel(capability: String, action: String): String? {
+        if (capability == "good_night" && action == "play") return "晚安问候"
+        if (capability == "morning_brief" && action == "play") return "晨报播报"
         val noun = when (capability) {
             "settings" -> "系统设置"
             "calendar" -> "日程"
