@@ -31,7 +31,7 @@ class GoodNightWiringSourceTest {
     }
 
     @Test
-    fun `announceSummary exposes onFinished and fires it once per announcement job`() {
+    fun `announceSummary exposes onFinished callback`() {
         val src = read("com/openminis/app/ui/chat/voice/LocalActionVoiceConfirmer.kt")
         assertTrue(src.contains("fun announceSummary(text: String, onFinished: () -> Unit = {})"))
         val idx = src.indexOf("fun announceSummary(text: String, onFinished: () -> Unit = {})")
@@ -59,8 +59,20 @@ class GoodNightWiringSourceTest {
         assertTrue(f.isFile)
         val src = f.readText(Charsets.UTF_8).replace("\r\n", "\n")
         assertFalse(src.contains("openSettings("))
+        assertFalse(src.contains("SystemSettingsBridge.write"))
+        assertTrue(src.contains("currentInterruptionFilter"))
+        assertTrue(src.contains("setInterruptionFilter"))
         assertFalse(src.contains("startActivity("))
         assertTrue(src.contains("set_dnd"))
         assertTrue(src.contains("scheduleSleepTimer"))
+    }
+
+    @Test
+    fun `toggle resume cancels sleep timer like resume does`() {
+        val src = read("com/openminis/app/media/music/MusicPlayerController.kt")
+        val start = src.indexOf("fun toggle() {")
+        val end = src.indexOf("fun pause() {", start)
+        assertTrue(start >= 0 && end > start)
+        assertTrue(src.substring(start, end).contains("sleepTimer.cancel()"))
     }
 }

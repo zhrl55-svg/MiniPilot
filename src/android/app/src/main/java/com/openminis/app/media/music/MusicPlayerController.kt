@@ -389,6 +389,7 @@ class MusicPlayerController private constructor(
             // capture pause, so it must win: otherwise a "暂停播放" command
             // during a voice turn would be resumed when the turn ends.
             suspendedForCapture = false
+            sleepTimer.cancel()
             if (exo.isPlaying) {
                 exo.pause()
                 _state.update { it.copy(isPlaying = false) }

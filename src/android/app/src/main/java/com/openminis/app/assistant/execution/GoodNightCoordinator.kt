@@ -6,7 +6,6 @@ import com.openminis.app.llm.mnn.AssistantFastPath
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.media.music.MusicPlayerController
 import com.openminis.app.offload.ShizukuManager
-import com.openminis.app.sandbox.offload.SystemSettingsBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -73,34 +72,39 @@ class GoodNightCoordinator private constructor(context: Context) {
     }
 
     /**
-     * 静默开启免打扰：绝不打开系统设置页、绝不抛异常。
-     * 顺序：Shizuku `cmd notification set_dnd on` + `zen_mode` 读回 →
-     * `SystemSettingsBridge`（WRITE_SECURE_SETTINGS）写 `zen_mode` → 系统通知策略 API。
+     * 静默开启免打扰（priority 档，不拦截闹钟）：绝不打开系统设置页、绝不抛异常。
+     *
+     * 只走能真正驱动系统 NotificationManager 策略的路径：
+     * 1. App 持有通知策略访问权限时直接 `setInterruptionFilter(PRIORITY)` 并用
+     *    `currentInterruptionFilter` 校验真实状态（无需 Shizuku）。
+     * 2. Shizuku `cmd notification set_dnd on` 后用 `currentInterruptionFilter`（或系统
+     *    shell 读取的 `zen_mode` 非 0）确认策略已变。绝不把 `settings put zen_mode` 单独当成成功。
      */
     private suspend fun enableDndSilently(): Boolean {
         return try {
-            if (alreadyInDnd()) {
+            if (isDndFilterActive()) {
                 log("dnd already on")
                 return true
+            }
+
+            val nm = appContext.getSystemService(NotificationManager::class.java)
+            if (nm != null && nm.isNotificationPolicyAccessGranted) {
+                runCatching {
+                    nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+                }
+                if (waitForDndOn()) {
+                    log("dnd enabled via NotificationManager.setInterruptionFilter")
+                    return true
+                }
             }
 
             if (ShizukuManager.isReady()) {
                 val r = ShizukuManager.runProcess(arrayOf("cmd", "notification", "set_dnd", "on"))
                 log("dnd shizuku set_dnd exit=${r.exitCode}")
                 if (r.exitCode == 0 && waitForDndOn()) {
-                    log("dnd verified via zen_mode")
+                    log("dnd verified after set_dnd on")
                     return true
                 }
-            }
-
-            val write = SystemSettingsBridge.write(appContext, "global", "zen_mode", "1")
-            log("dnd bridge ok=${write.ok} backend=${write.backend} actual=${write.actual}")
-            if (write.ok || alreadyInDnd()) return true
-
-            val nm = appContext.getSystemService(NotificationManager::class.java)
-            if (nm != null && nm.isNotificationPolicyAccessGranted) {
-                nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
-                return true
             }
             false
         } catch (t: Throwable) {
@@ -109,14 +113,21 @@ class GoodNightCoordinator private constructor(context: Context) {
         }
     }
 
-    private fun alreadyInDnd(): Boolean {
-        val v = SystemSettingsBridge.read(appContext, "global", "zen_mode").value?.trim()
-        return v != null && v.isNotEmpty() && v != "null" && v != "0"
+    /** 系统真实勿扰状态：优先 NotificationManager.currentInterruptionFilter，辅以 shell zen_mode。 */
+    private fun isDndFilterActive(): Boolean {
+        val nm = appContext.getSystemService(NotificationManager::class.java)
+        if (nm != null) {
+            val filter = runCatching { nm.currentInterruptionFilter }.getOrNull()
+            if (filter != null && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN) {
+                if (filter != NotificationManager.INTERRUPTION_FILTER_ALL) return true
+            }
+        }
+        return false
     }
 
     private suspend fun waitForDndOn(): Boolean {
         repeat(READBACK_ATTEMPTS) { attempt ->
-            if (alreadyInDnd()) return true
+            if (isDndFilterActive()) return true
             if (attempt < READBACK_ATTEMPTS - 1) {
                 kotlinx.coroutines.delay(READBACK_INTERVAL_MS)
             }

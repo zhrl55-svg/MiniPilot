@@ -31,9 +31,14 @@ data class GoodNightHooks(
 class GoodNightRoutine(
     private val scope: CoroutineScope,
     private val hooks: GoodNightHooks,
-    private val fallbackDelayMs: Long = 20_000L,
+    private val fallbackDelayMs: Long = DEFAULT_FALLBACK_DELAY_MS,
 ) {
     companion object {
+        /**
+         * 兜底触发延时：必须大于播报器 1.2s 延迟 + 60s 播报超时上限（75s）。
+         * 正常情况（包括 TTS 根本不朗读）都会由播报结束回调立即触发，这个兜底只防回调丢失。
+         */
+        const val DEFAULT_FALLBACK_DELAY_MS: Long = 75_000L
         const val GREETING = "晚安，辛苦了一天，祝你今晚好梦，睡个好觉。"
         const val VOLUME_PERCENT = 50
         const val SLEEP_DURATION_MS: Long = 15 * 60 * 1000L
@@ -48,6 +53,7 @@ class GoodNightRoutine(
     private var nextToken = 0L
     private var pendingToken = 0L
     private var fallbackJob: Job? = null
+    private var activeRunJob: Job? = null
 
     fun onGreetingReady(): Long {
         val token: Long
@@ -56,6 +62,7 @@ class GoodNightRoutine(
             token = nextToken
             pendingToken = token
             fallbackJob?.cancel()
+            activeRunJob?.cancel()
             fallbackJob = scope.launch {
                 delay(fallbackDelayMs)
                 trigger(token)
@@ -78,7 +85,8 @@ class GoodNightRoutine(
         }
         // 先取消等待 job，再用全新的子协程跑执行体，避免在 fallbackJob 自身被 cancel 的上下文里挂起。
         jobToCancel?.cancel()
-        scope.launch { executeRoutineSafely() }
+        val runJob = scope.launch { executeRoutineSafely() }
+        synchronized(lock) { activeRunJob = runJob }
     }
 
     private suspend fun executeRoutineSafely() {
@@ -97,30 +105,20 @@ class GoodNightRoutine(
         }
         safeLog("volume=$VOLUME_PERCENT ok=$volumeOk")
 
-        var foundPlaylist = false
-        var anyStarted = false
         for ((kind, query) in CANDIDATE_MUSIC) {
             val attempt = try {
                 hooks.playMusic(kind, query)
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 null
-            }
-            if (attempt != null) {
-                anyStarted = anyStarted || attempt.startedTrack
-                safeLog("music $kind/$query playlist=${attempt.foundPlaylist} started=${attempt.startedTrack}")
-                if (attempt.foundPlaylist) {
-                    foundPlaylist = true
-                    break
-                }
-            }
+            } ?: continue
+            safeLog("music $kind/$query playlist=${attempt.foundPlaylist} started=${attempt.startedTrack}")
+            // 一旦已经放出声音（即便内部回退热歌榜），不再继续切下一候选打断重放；
+            // 只有完全没放出声音才继续尝试下一个候选关键词。
+            if (attempt.startedTrack || attempt.foundPlaylist) break
         }
-        if (foundPlaylist || anyStarted) {
-            hooks.scheduleStop(SLEEP_DURATION_MS)
-            safeLog("sleep-timer scheduled ms=$SLEEP_DURATION_MS")
-        } else {
-            safeLog("no-sleep-music started; skip sleep timer")
-        }
+        hooks.scheduleStop(SLEEP_DURATION_MS)
+        safeLog("sleep-timer scheduled ms=$SLEEP_DURATION_MS")
 
         val dndOk = try {
             hooks.enableDnd()
