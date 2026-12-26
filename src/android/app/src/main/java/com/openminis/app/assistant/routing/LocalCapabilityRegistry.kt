@@ -357,6 +357,11 @@ object LocalCapabilityRegistry {
             "morning_brief", "Morning brief",
             mapOf("play" to action("play", false, CapabilityRisk.LOW)),
         ),
+        // 晚安快路径：先语音问候，播完再调音量/放助眠音乐/挂 15 分钟定时/开免打扰。
+        LocalCapability(
+            "good_night", "Good night",
+            mapOf("play" to action("play", false, CapabilityRisk.LOW)),
+        ),
     ).associateBy { it.id }
 
     /**
@@ -372,7 +377,7 @@ object LocalCapabilityRegistry {
     val inProcessCapabilities: Set<String> = linkedSetOf(
         "calendar", "alarm", "reminder", "note", "settings",
         "scheduled_task", "weather", "device", "flashlight", "volume",
-        "media", "contacts", "app_launch", "morning_brief",
+        "media", "contacts", "app_launch", "morning_brief", "good_night",
     )
 
     val all: List<LocalCapability> get() = capabilities.values.toList()

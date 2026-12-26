@@ -1,7 +1,7 @@
 package com.openminis.app.assistant.routing
 
 object DefaultAssistantRoutes {
-    const val SEED_VERSION = 16
+    const val SEED_VERSION = 17
 
     private val RETIRED_AT_V3 = setOf("life.media")
 
@@ -462,6 +462,18 @@ object DefaultAssistantRoutes {
             ),
             exclude = listOf("讨论", "代码", "功能", "实现", "方案", "定时", "每天", "文案", "设计", "接口"),
             examples = listOf("早上好", "早间播报"),
+            confirm = ConfirmMode.NEVER,
+        ),
+        // 晚安快路径：与晨报同理只锚定整句，避免「讲个晚安故事」「晚安文案」误触。
+        r(
+            "life.good-night", "Good night", "life", "good_night", "play", 240,
+            keywords = emptyList(),
+            patterns = listOf(
+                """^(?:晚安(?:\s*[,，]?\s*好梦)?|晚安啦|晚安咯|晚安安)[!.,~～\s啦咯吧呀啊呢]*$""",
+                """^(?:good\s*night|nighty\s*night|night)[!.,~～\s]*$""",
+            ),
+            exclude = listOf("讨论", "文案", "功能", "实现", "方案", "定时", "每天", "故事", "模式"),
+            examples = listOf("晚安", "晚安好梦"),
             confirm = ConfirmMode.NEVER,
         ),
         r(

@@ -200,4 +200,14 @@ class LocalSpokenSummaryTest {
         assertEquals(800, LocalSpokenSummary.forCapability("morning_brief", "play", "", "早".repeat(900), true).length)
         assertEquals("", LocalSpokenSummary.forCapability("morning_brief", "play", "", "早报", false))
     }
+
+    @Test
+    fun `good night speaks the greeting text verbatim`() {
+        val greeting = "晚安，辛苦了一天，祝你今晚好梦，睡个好觉。"
+        assertEquals(
+            greeting,
+            LocalSpokenSummary.forCapability("good_night", "play", greeting, greeting, true),
+        )
+        assertEquals("", LocalSpokenSummary.forCapability("good_night", "play", greeting, greeting, false))
+    }
 }

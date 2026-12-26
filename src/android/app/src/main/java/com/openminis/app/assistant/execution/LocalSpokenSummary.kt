@@ -74,6 +74,8 @@ object LocalSpokenSummary {
             }
             // [morning-digest] 晨报正文本身就是播报稿，整段念（上限 800，见下）。
             "morning_brief" -> answer
+            // 晚安问候语本身就是要播报的文本。
+            "good_night" -> answer
             else -> ""
         }
         val cap = if (capability == "morning_brief") MORNING_BRIEF_MAX_CHARS else MAX_CHARS

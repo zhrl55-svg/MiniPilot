@@ -207,7 +207,7 @@ class AssistantRouteCorpusTest {
         cloud("explain quantum physics"),
         cloud("tell me a story"),
         cloud("谢谢"),
-        cloud("晚安"),
+        local("晚安", "good_night", "play"),
         // 提到「天气」/「电池」不等于要查询：长句或讨论性语境留在云端。
         cloud("可以直接对接高德地图的天气接口"),
         cloud("天气完成了过程，没有把结果显示出来"),
