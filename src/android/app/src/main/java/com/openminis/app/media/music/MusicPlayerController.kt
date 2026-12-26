@@ -95,6 +95,7 @@ class MusicPlayerController private constructor(
     private var consecutiveErrors = 0
     private var tickerJob: Job? = null
     private var suspendedForCapture = false
+    private val sleepTimer = SleepTimer(scope)
 
     init {
         com.openminis.app.speech.VoiceOutputState.registerCaptureSuspendable(this)
@@ -122,6 +123,7 @@ class MusicPlayerController private constructor(
      * 「播放最近」：网易云账号的最近播放 + 本地缓存，去重。
      */
     suspend fun playRecent(): MusicTrack? {
+        sleepTimer.cancel()
         val remote = runCatching { api.recentSongs(PLAYLIST_LIMIT) }.getOrDefault(emptyList())
         val songs = (remote + MusicHistoryStore.recent(appContext, PLAYLIST_LIMIT))
             .distinctBy { it.id }
@@ -131,6 +133,7 @@ class MusicPlayerController private constructor(
 
     /** 「每日推荐」（需登录）。 */
     suspend fun playDaily(): MusicTrack? {
+        sleepTimer.cancel()
         val songs = runCatching { api.dailyRecommendations(PLAYLIST_LIMIT) }
             .getOrDefault(emptyList())
         return startList(songs, "每日推荐")
@@ -138,12 +141,14 @@ class MusicPlayerController private constructor(
 
     /** 「我喜欢的音乐」（需登录）。 */
     suspend fun playLiked(): MusicTrack? {
+        sleepTimer.cancel()
         val songs = runCatching { api.likedSongs(PLAYLIST_LIMIT) }.getOrDefault(emptyList())
         return startList(songs, "我喜欢的音乐")
     }
 
     /** 官方榜：热歌 / 新歌 / 飙升。 */
     suspend fun playChart(chart: MusicChart): MusicTrack? {
+        sleepTimer.cancel()
         val songs = runCatching { api.chartSongs(chart.id, PLAYLIST_LIMIT) }
             .getOrDefault(emptyList())
         return startList(songs, chart.label)
@@ -165,6 +170,7 @@ class MusicPlayerController private constructor(
         artist: String = "",
         chart: String = "",
     ): MusicPlayback? {
+        sleepTimer.cancel()
         val keyword = query.trim()
         return when (kind.trim().lowercase(Locale.ROOT)) {
             "genre", "scene" -> playPlaylist(keyword, kind.trim().lowercase(Locale.ROOT))
@@ -345,8 +351,25 @@ class MusicPlayerController private constructor(
 
     // ─────────────────────────────────────────────── transport
 
+    // ─────────────────────────────────────────────── sleep timer
+
+    /** 睡眠定时：到点停止播放（释放播放器并收起音乐条），不影响系统免打扰。 */
+    fun scheduleSleepTimer(durationMs: Long) {
+        sleepTimer.start(durationMs) { stop() }
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimer.cancel()
+    }
+
+    val isSleepTimerActive: Boolean
+        get() = sleepTimer.isActive
+
+    // ─────────────────────────────────────────────── transport
+
     /** Replace the queue and start playing at [startIndex]. */
     fun playTracks(tracks: List<MusicTrack>, startIndex: Int = 0) {
+        sleepTimer.cancel()
         if (tracks.isEmpty()) return
         scope.launch {
             _state.update { it.copy(queue = tracks, error = null) }
@@ -385,6 +408,7 @@ class MusicPlayerController private constructor(
     }
 
     fun resume() {
+        sleepTimer.cancel()
         scope.launch {
             suspendedForCapture = false
             if (_state.value.track == null) return@launch
@@ -399,10 +423,12 @@ class MusicPlayerController private constructor(
     }
 
     fun next() {
+        sleepTimer.cancel()
         scope.launch { advance(automatic = false) }
     }
 
     fun previous() {
+        sleepTimer.cancel()
         scope.launch {
             val current = _state.value
             if (current.queue.isEmpty()) return@launch
@@ -419,6 +445,7 @@ class MusicPlayerController private constructor(
     }
 
     fun playAt(index: Int) {
+        sleepTimer.cancel()
         scope.launch {
             if (index !in _state.value.queue.indices) return@launch
             if (index == _state.value.index) return@launch
@@ -471,6 +498,7 @@ class MusicPlayerController private constructor(
 
     /** Release the player. Only used when the process is going away. */
     fun release() {
+        sleepTimer.cancel()
         tickerJob?.cancel()
         scope.cancel()
         runCatching { player?.release() }
