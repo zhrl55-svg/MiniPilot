@@ -63,7 +63,15 @@ internal object MorningBriefComposer {
         }
     }
 
-    fun shouldStartMusic(isPlaying: Boolean): Boolean = !isPlaying
+    const val VOLUME_PERCENT: Int = 86
+    const val MUSIC_KIND: String = "genre"
+    const val MUSIC_QUERY: String = "轻音乐"
+
+    fun shouldStartMusic(isPlaying: Boolean): Boolean = musicRequest(isPlaying) != null
+
+    /** 晨报音乐策略：未在播放音乐时才播放「轻音乐」流派歌单，正在播放时不打断。 */
+    fun musicRequest(isPlaying: Boolean): Pair<String, String>? =
+        if (isPlaying) null else MUSIC_KIND to MUSIC_QUERY
 
     /** 把动态文本里的句末标点与换行折成类内停顿符，保证 TTS 只在类末切句。 */
     internal fun sanitizeInline(raw: String): String {

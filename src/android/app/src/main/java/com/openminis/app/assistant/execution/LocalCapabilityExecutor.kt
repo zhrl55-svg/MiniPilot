@@ -901,17 +901,30 @@ class LocalCapabilityExecutor(private val context: Context) {
             reminderLines = reminderLines,
             now = localNow,
         )
+        val volumeResult = runCatching {
+            VolumeController.get(context).set(MorningBriefComposer.VOLUME_PERCENT)
+        }.onFailure {
+            AppLogger.warning(TAG, "morning-brief volume failed: ${it.message}")
+        }.getOrNull()
+        if (volumeResult != null && !volumeResult.success) {
+            AppLogger.warning(TAG, "morning-brief volume not applied: ${volumeResult.message}")
+        }
+
         val music = MusicPlayerController.get(context)
-        if (MorningBriefComposer.shouldStartMusic(music.state.value.isPlaying)) {
+        val musicRequest = MorningBriefComposer.musicRequest(music.state.value.isPlaying)
+        if (musicRequest != null) {
             runCatching {
-                withContext(Dispatchers.Main) { music.playRequest("none", "", "", "") }
+                withContext(Dispatchers.Main) {
+                    music.playRequest(musicRequest.first, musicRequest.second, "", "")
+                }
             }.onFailure {
                 AppLogger.warning(TAG, "morning-brief music failed: ${it.message}")
             }
         }
         AssistantFastPath.trace(
             context,
-            "morning-brief: cached=${!fetched && briefJson != null} fetched=$fetched reminders=${reminderLines.size}",
+            "morning-brief: cached=${!fetched && briefJson != null} fetched=$fetched reminders=${reminderLines.size}" +
+                " volume=${MorningBriefComposer.VOLUME_PERCENT} music=${musicRequest?.let { "${it.first}:${it.second}" } ?: "keep-current"}",
         )
         return NativeOffloadResult(0, text)
     }

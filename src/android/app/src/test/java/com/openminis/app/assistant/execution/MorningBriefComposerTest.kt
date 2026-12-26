@@ -189,4 +189,11 @@ class MorningBriefComposerTest {
         )
         assertTrue(text.take(800).contains("重要提醒：交电费今天截止"))
     }
+
+    @Test
+    fun `morning brief volume target is 86 percent and idle music is light music genre`() {
+        assertEquals(86, MorningBriefComposer.VOLUME_PERCENT)
+        assertEquals("genre" to "轻音乐", MorningBriefComposer.musicRequest(isPlaying = false))
+        assertEquals(null, MorningBriefComposer.musicRequest(isPlaying = true))
+    }
 }
