@@ -13,8 +13,8 @@ Shell、浏览器自动化、技能、持久记忆、语音、音乐、计划任
 应用免费且完全开源，采用 GPLv3。
 
 MiniPilot 是 **[OpenMinis](https://github.com/OpenMinis/OpenMinis) 的
-Android 优先分支**。日常开发集中在 Android 线，当前版本为 `1.21-dev`
-（build 57）。iOS 代码仍保留在仓库中并可持续构建；上游正式版见
+Android 优先分支**。日常开发集中在 Android 线，当前版本为 `1.22-dev`
+（build 60）。iOS 代码仍保留在仓库中并可持续构建；上游正式版见
 [openminis.app](https://openminis.app)。
 
 > **兼容性约定** — MiniPilot 保留所有承载用户数据与深链的标识：Android 包名
@@ -68,6 +68,7 @@ Android 优先分支**。日常开发集中在 Android 线，当前版本为 `1.
 | **真正的 Linux Shell** | Alpine Linux 在设备本机运行——Android 走 PRoot，iOS 走 iSH。持久 Shell、PTY、安装软件包、真实文件、挂载目录与 `minis://` 资源。 |
 | **Agent 运行时** | 技能（`SKILL.md`）、人格与持久记忆、混合检索、子代理协助、计划任务、HTTP / SSE / STDIO 三种 MCP 服务器，以及破坏性操作前的风险确认。 |
 | **系统能力** | Android：通知、日历、闹钟、剪贴板、媒体、无障碍 UI 自动化，可选 Shizuku 能力后端。iOS：HealthKit、日历、提醒事项、通讯录、HomeKit 等。 |
+| **UI 自动化** | 无障碍驱动的流程：内容级断言、带读回校验的输入、多步 `seq` 序列、触摸打断、屏幕点击位置叠加层，以及 MediaProjection 备选截屏。 |
 | **语音** | Android 端侧 SenseVoice 语音识别、服务商 ASR/TTS、唤醒对话、按句朗读，以及多候选指令的语音确认。 |
 | **网络与信息** | 浏览器自动化、Brave 网页搜索、新闻、天气、股票行情与 12306 余票查询。 |
 | **音乐** | 内置网易云音源播放器，停靠在聊天页上方，可在对话中直接语音点歌。 |
@@ -77,12 +78,17 @@ Android 优先分支**。日常开发集中在 Android 线，当前版本为 `1.
 
 ## 这个分支做了什么
 
-- **Android 优先迭代**：构建在真机上验证；应用内 stable/beta 更新通道指向本仓库的 Release。
+- **Android 优先迭代**：构建在真机上验证；应用内 stable/beta 更新通道指向本仓库的 Release。当前版本为 `1.22-dev`（build 60），每个构建的具体改动见 [Releases](https://github.com/zhrl55-svg/MiniPilot/releases)。
 - **独立品牌**：双端采用 MiniPilot 名称与 “Convergence” 图标，同时保持所有兼容标识不变。
 - **更清晰的设置模型**：主设置收敛为六组；模型配置拆成“服务商 → 模型组 → 默认模型 → 运行时模型”四层——可复用路由方案、各角色绑定的模型、Agent 运行中可切换的模型，现在各自独立。
+- **UI 自动化流程（`a11yflow`）**：不止单步点击，Agent 可以一条命令跑完整个多步流程——控件树上的内容级断言、每次输入后的读回校验（失败回退剪贴板）、设备执行锁、会话 TTL、触摸打断时的确认弹窗、显示点击位置的屏幕叠加层，以及无障碍截屏失败时用 MediaProjection 兜底的备选采集。
+- **`android-a11y-cli`**：同一套能力挂在沙箱里的命令行——`ui dump/info`、`tap`、`input`（带读回校验）、`seq`（多步序列，返回每步耗时）、`screenshot`，可在沙箱 Shell 或技能中直接调用。
+- **能力契约（`pocket-agent`）**：手机能力以带版本、哈希锁定的契约声明（参数、授权等级、写操作门禁）。读操作直接执行，L2 写操作停下等用户确认；未登记或未验证的契约直接拒绝，不做静默兜底。
+- **跨设备 hub**：通过 hub 服务把活派给同一账号下的另一台设备——在 PC 上编译、读它的日志、跑一条 Shell 命令、弹通知，并在那台设备上按审批策略执行。
+- **语音不出手机**：唤醒词监听、声纹校验门禁、按句流式朗读、按住说话，基于 SenseVoice 端侧识别与 arm64 的 MNN 运行时。
+- **计划任务与触发器**：定时提示即使 App 被关闭也通过系统闹钟触发；条件触发器（通知、健康数据、时间）与 Health Connect 数据都是一等工具。
+- **自我改进闭环**：每日复盘失败的工具调用，把结构化问题单写到 `/var/minis/shared/self-improve/`，并维护一份 Agent 可读的 harness 规则文件——见 `docs/specs/self-improve-*.md`。
 - **端侧能力**：可选的设备本机助理与语音识别路径（arm64 的 MNN / SenseVoice）、带混合检索的记忆索引、SkillStore 语义检索、语音确认、通知摘要、无障碍自动化与定时投递。
-
-每个构建的具体改动见 [Releases](https://github.com/zhrl55-svg/MiniPilot/releases)。
 
 ## 获取 MiniPilot
 
@@ -172,6 +178,7 @@ src/shared/       双端共享资产与契约（CLI、Markdown、语音、备份
 deps/             原生依赖构建脚本与内置分支（proot、ish、ffmpeg、lame、rclone）
 docs/specs/       接口与架构规范（minis://、调试服务器、hub、沙箱）
 scripts/          rootfs 准备与开发者工具
+tools/            hub、浏览器与设备辅助工具
 assets/           品牌资产、图标与预览图
 ```
 
@@ -198,7 +205,10 @@ Agent 循环：服务商、技能、记忆、MCP、计划任务、风险确认
 相关规范：[`minis://` URL Scheme](docs/specs/minis-url-scheme.md)、
 [调试服务器 API](docs/specs/debug-server-api.md)、
 [hub 契约](docs/specs/hub-contract.md)、
-[iSH 沙箱说明](docs/specs/ios-sandbox-ish-summary.md)。
+[iSH 沙箱说明](docs/specs/ios-sandbox-ish-summary.md)、
+[a11y CLI 规范](src/shared/cli/a11y-cli.md)、
+[自我改进闭环](docs/specs/self-improve-loop.md)、
+[harness 规则](docs/specs/harness-rules-file.md)。
 
 ## 致谢
 

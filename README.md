@@ -15,7 +15,7 @@ source under GPLv3.
 
 MiniPilot is an **Android-first fork of [OpenMinis](https://github.com/OpenMinis/OpenMinis)**.
 The Android line is where daily development happens — the current build is
-`1.21-dev` (build 57). The iOS app remains in-tree and buildable; upstream
+`1.22-dev` (build 60). The iOS app remains in-tree and buildable; upstream
 releases live at [openminis.app](https://openminis.app).
 
 > **Compatibility contract** — MiniPilot keeps the identifiers that carry user
@@ -83,6 +83,7 @@ machines.
 | **A real Linux shell** | Alpine Linux runs on-device — PRoot on Android, iSH on iOS. Persistent shell, PTY, package installs, real files, mounted folders and `minis://` resources. |
 | **Agent runtime** | Skills (`SKILL.md`), persona and persistent memory with hybrid retrieval, sub-agent helpers, scheduled runs, MCP servers over HTTP / SSE / STDIO, and risk-aware confirmation before destructive actions. |
 | **Device integration** | Android: notifications, calendar, alarms, clipboard, media, accessibility-driven UI automation and optional Shizuku offloads. iOS: HealthKit, Calendar, Reminders, Contacts, HomeKit and more. |
+| **UI automation** | Accessibility-driven flows: content-level assertions, verified input, multi-step `seq` runs, touch-to-interrupt, an on-screen pointer overlay and a MediaProjection fallback capture. |
 | **Voice** | On-device SenseVoice speech recognition on Android, provider ASR/TTS, wake-word interaction, sentence-split read-aloud, and spoken confirmation for ambiguous commands. |
 | **Web & knowledge** | Browser automation, Brave-backed web search, news, weather, stock quotes and 12306 train availability. |
 | **Music** | A built-in NetEase-backed player docked above the chat, controllable by voice without leaving the conversation. |
@@ -93,13 +94,41 @@ machines.
 ## What this fork adds
 
 - **Android-first iteration.** Builds are exercised on physical devices, with an
-  in-app stable/beta updater pointed at this repository's releases.
+  in-app stable/beta updater pointed at this repository's releases. The latest
+  release is `1.22-dev` (build 60); see the
+  [releases page](https://github.com/zhrl55-svg/MiniPilot/releases) for the exact
+  changes in each build.
 - **A distinct identity.** MiniPilot naming and the “Convergence” icon set on
   both platforms, while every compatibility identifier stays unchanged.
 - **A simpler settings model.** Six top-level sections, with model setup split
   into Providers → Model Groups → Default Models → Runtime Models: reusable
   routing plans, the models each role uses, and the models the agent may switch
   to mid-task are now separate concepts.
+- **UI automation flows (`a11yflow`).** Beyond single taps, the agent can run a
+  whole multi-step flow in one call: content-level assertions on the UI tree,
+  read-back verification after every input (with clipboard fallback), a device
+  execution lock, session TTL, touch-to-interrupt with a confirmation prompt, an
+  on-screen pointer overlay showing where it taps, and a MediaProjection fallback
+  capture path when the accessibility screenshot fails.
+- **`android-a11y-cli`.** A mounted CLI for the same surface — `ui dump/info`,
+  `tap`, `input` (with read-back verification), `seq` (multi-step sequences with
+  per-step timing) and `screenshot` — usable from the sandbox shell or skills.
+- **Capability contracts (`pocket-agent`).** Phone capabilities are declared as
+  versioned, hash-pinned contracts (parameters, auth level, write gating). Reads
+  run directly; L2 writes stop for the user's confirmation. Unregistered or
+  unverified contracts are refused rather than silently falling back.
+- **Cross-device hub.** A hub service lets the phone hand work to another machine
+  signed in to the same account — build on the PC, read its logs, run a shell
+  command, pop a notification — with an approval policy on that device.
+- **Voice that stays on device.** Wake-word listening, speaker verification
+  (voiceprint) gating, sentence-split streaming read-aloud and hold-to-talk,
+  backed by SenseVoice ASR and the MNN arm64 runtime.
+- **Scheduling and triggers.** Scheduled prompts fire through system alarms even
+  when the app is closed; conditional triggers (notification, health, time) and
+  Health Connect data are available as first-class tools.
+- **Self-improvement loop.** Daily diagnosis of failed tool calls, structured
+  issue tickets under `/var/minis/shared/self-improve/`, and a harness-rules file
+  the agent can read — see `docs/specs/self-improve-*.md`.
 - **Local capabilities.** Optional on-device assistant and ASR paths (MNN /
   SenseVoice on arm64), memory indexing with hybrid search, SkillStore retrieval,
   voice confirmation, notification summaries, accessibility automation and
@@ -201,6 +230,7 @@ src/shared/       Cross-platform assets and contracts (CLI, markdown, voice, bac
 deps/             Native dependency build scripts and vendored forks (proot, ish, ffmpeg, lame, rclone)
 docs/specs/       Interface and architecture specs (minis://, debug server, hub, sandbox)
 scripts/          Rootfs preparation and developer tooling
+tools/            Hub, browser and device helper tooling
 assets/           Brand assets, icons and previews
 ```
 
@@ -228,7 +258,10 @@ main chat, sub-tasks, voice input/output and vision to concrete models, and
 Useful specs: [`minis://` URL scheme](docs/specs/minis-url-scheme.md),
 [debug server API](docs/specs/debug-server-api.md),
 [hub contract](docs/specs/hub-contract.md),
-[iSH sandbox notes](docs/specs/ios-sandbox-ish-summary.md).
+[iSH sandbox notes](docs/specs/ios-sandbox-ish-summary.md),
+[a11y CLI spec](src/shared/cli/a11y-cli.md),
+[self-improve loop](docs/specs/self-improve-loop.md),
+[harness rules](docs/specs/harness-rules-file.md).
 
 ## Credits
 
