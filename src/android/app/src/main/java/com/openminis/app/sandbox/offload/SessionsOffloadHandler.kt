@@ -198,7 +198,25 @@ class SessionsOffloadHandler(
                     OffloadOutput.formatBody(err.toString(2), args) + "\n" + HELP_TEXT,
                 )
             }
-        val limit = parseLimit(args)
+        val requestedLimit = args.getInt("limit")
+        val limit = requestedLimit?.coerceIn(1, MAX_LIMIT) ?: DEFAULT_LIMIT
+        val limitClamped = requestedLimit != null && requestedLimit > MAX_LIMIT
+        val rawTail = args.getInt("tail")
+        if (rawTail != null && args.get("offset") != null) {
+            val err = errorEnvelope("messages", "INVALID_ARGS", "--tail and --offset cannot be combined.")
+            return NativeOffloadResult(EXIT_INVALID_ARGS, OffloadOutput.formatBody(err.toString(), args) + "\n")
+        }
+        if (rawTail != null && rawTail <= 0) {
+            val err = errorEnvelope("messages", "INVALID_ARGS", "--tail must be a positive number.")
+            return NativeOffloadResult(EXIT_INVALID_ARGS, OffloadOutput.formatBody(err.toString(), args) + "\n")
+        }
+        // --tail N: the LAST N messages of the (optionally date-filtered)
+        // session, oldest-first. Without it `messages` always starts at
+        // --offset 0, so reading the end of a long session took two calls
+        // (list total, then offset=total-N) and a bare call silently showed
+        // the head — which once made a report describe stale messages as the
+        // session's end.
+        val tail = rawTail?.coerceIn(1, MAX_LIMIT)
         val offset = (args.getInt("offset") ?: 0).coerceAtLeast(0)
         // [T-android-sessions-cli-full] --full lifts the per-message text cap
         // from the default 600 to 50000 chars (iOS parity). Previously the flag
@@ -217,21 +235,22 @@ class SessionsOffloadHandler(
         // unchanged (iOS 7af22b59f).
         val tools = args.hasFlag("tools")
 
-        val (page, total) = runBlocking {
-            // Single coroutine block so the two reads see a consistent
-            // snapshot — ordering matters less than ensuring we don't
-            // surface a `total` that disagrees with the slice we
-            // returned (e.g. another session interleaving inserts mid-
-            // call). Room serializes via the suspending dispatcher so
-            // these run sequentially in the same coroutine.
+        val (meta, total, effectiveOffset, effectiveLimit) = runBlocking {
+            // Single coroutine block so the reads see a consistent snapshot.
             // Both reads take the SAME date range on purpose: an unfiltered
             // count next to a filtered page would make `total` describe the
             // whole session while the slice covers only the matches, so
-            // `hasMore` would lie. iOS 8f3189a73 calls this out explicitly.
-            repo.loadMessagePage(sessionId, offset, limit, maxChars, startMs, endMs, includeTools = tools) to
-                repo.messageCountInRange(sessionId, startMs, endMs)
+            // `hasMore` would lie.
+            val total = repo.messageCountInRange(sessionId, startMs, endMs)
+            val effOffset = if (tail != null) (total - tail).coerceAtLeast(0) else offset
+            val effLimit = if (tail != null) tail else limit
+            val meta = repo.loadMessagePageMeta(
+                sessionId, effOffset, effLimit, maxChars, startMs, endMs, includeTools = tools,
+            )
+            MessageSlice(meta, total, effOffset, effLimit)
         }
 
+        val page = meta.items
         val msgs = JSONArray()
         for (m in page) {
             val obj = JSONObject()
@@ -250,17 +269,36 @@ class SessionsOffloadHandler(
         }
         val data = JSONObject()
             .put("session_id", sessionId)
-            .put("offset", offset)
-            .put("limit", limit)
+            .put("offset", effectiveOffset)
+            .put("limit", effectiveLimit)
             .put("full", full)
             .put("max_chars", maxChars)
             .put("total", total)
             .put("count", msgs.length())
+            // Blank-only rows are skipped from `messages` but still occupy
+            // DB positions: a full page may return fewer items than `limit`.
+            // `has_more` / `next_offset` are the authority for paging —
+            // `count < limit` is NOT an end-of-session signal.
+            .put("scanned", meta.scanned)
+            .put("skipped", meta.scanned - msgs.length())
+            .put("has_more", effectiveOffset + meta.scanned < total)
             .put("messages", msgs)
+        if (effectiveOffset + meta.scanned < total) {
+            data.put("next_offset", effectiveOffset + meta.scanned)
+        }
+        if (limitClamped) data.put("limit_clamped", true)
+        if (tail != null) data.put("tail", tail)
         // Only when on, so the default envelope keeps exactly its old keys.
         if (tools) data.put("tools", true)
         return emit("messages", data, args)
     }
+
+    private data class MessageSlice(
+        val meta: com.openminis.app.data.repository.MessagePageMeta,
+        val total: Int,
+        val offset: Int,
+        val limit: Int,
+    )
 
     /**
      * [T-subagent-termination] `status --id <session_id>`: is it running, what
@@ -660,10 +698,17 @@ OPTIONS:
                         input JSON (e.g. the exact shell command), and
                         tool_results [{tool_use_id, success, output}].
                         Same per-field cap as text (600, or 50000 with --full).
-  --offset <n>          Skip first n messages, 0-based (default: 0)
+  --offset <n>          Skip first n messages, 0-based (default: 0).
+                        (messages: rows are oldest-first; page with has_more /
+                        next_offset from the reply, not count < limit, because
+                        blank-only rows are skipped and make count short.)
+  --tail <n>            (messages only) Return the LAST n messages of the
+                        session (or of the --start/--end range), oldest-first.
+                        Cannot be combined with --offset.
   --start <YYYY-MM-DD>  Filter results after this date (inclusive)
   --end <YYYY-MM-DD>    Filter results before this date (inclusive, end of day)
-  --limit <n>           Max results (default: 50, max: 100)
+  --limit <n>           Max results (default: 50, max: 100; larger values are
+                        clamped and flagged with limit_clamped: true)
   --group <name>        (list only) Only sessions in this group (exact name);
                         "" = only ungrouped sessions
   --help, -h            Show this help message
@@ -717,15 +762,20 @@ OUTPUT (messages):
   Each message includes: message_id, role, created_at, text (up to 600 chars
   by default; up to 50000 with --full). Messages longer than the cap carry
   "truncated": true. Response also includes: session_id, offset, limit, full,
-  max_chars, total (total message count). With --tools each message also
-  has tool_calls / tool_results (input_truncated / output_truncated when cut)
-  and the response carries "tools": true.
+  max_chars, total (total message count), count (items in messages),
+  scanned (raw rows this page covered), skipped (blank-only rows left out),
+  has_more, next_offset (present while has_more is true), tail (when --tail
+  was used), limit_clamped (when --limit exceeded the max). With --tools each
+  message also has tool_calls / tool_results (input_truncated /
+  output_truncated when cut) and the response carries "tools": true.
 
 WORKFLOW:
   1. Use 'list' or 'list --keywords <topic>' to find relevant sessions
   2. Use 'search --keywords <terms>' to find specific messages
   3. Use 'messages --id <session_id>' to read a conversation
-  4. Use --offset to paginate through long conversations
+  4. To page through a long conversation pass the previous reply's next_offset
+     back as --offset until has_more is false; to inspect the newest messages
+     directly use --tail <n>
 
 EXAMPLES:
   minis-sessions-cli list

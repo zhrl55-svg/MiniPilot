@@ -312,16 +312,33 @@ class MinisAccessibilityService : AccessibilityService() {
     }
 
     fun rootNodes(): List<AccessibilityNodeInfo> {
-        val out = ArrayList<AccessibilityNodeInfo>()
+        val raw = ArrayList<AccessibilityNodeInfo>()
+        val ws = try { windows ?: emptyList() } catch (_: Throwable) { emptyList() }
         try {
-            for (w in windows ?: emptyList()) {
-                w.root?.let { out.add(it) }
+            for (w in ws) {
+                w.root?.let { raw.add(it) }
             }
         } catch (_: Throwable) {}
-        if (out.isEmpty()) {
-            try { rootInActiveWindow?.let { out.add(it) } } catch (_: Throwable) {}
+        if (raw.isEmpty()) {
+            try { rootInActiveWindow?.let { raw.add(it) } } catch (_: Throwable) {}
         }
-        return out
+        if (raw.isEmpty()) return raw
+        // `windows` also lists MiniPilot's own leftover/overlay windows while
+        // another app is in front. Their nodes leaked into `ui dump` of other
+        // apps, so clicks taken from those coordinates hit the wrong window.
+        // Keep only the foreground app's roots; unknown foreground keeps the
+        // old unfiltered behaviour.
+        val foreground = try {
+            val eligible = ws.filter {
+                it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION ||
+                    it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM
+            }
+            eligible.firstOrNull { it.isActive }?.root?.packageName?.toString()?.takeIf { it.isNotBlank() }
+                ?: rootInActiveWindow?.packageName?.toString()?.takeIf { it.isNotBlank() }
+                ?: lastActivePackage?.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) { lastActivePackage?.takeIf { it.isNotBlank() } }
+        val kept = A11yRootFilter.keepIndices(raw.map { it.packageName?.toString() }, foreground, packageName)
+        return kept.map { raw[it] }
     }
 
     fun windowInfos(): List<Map<String, Any?>> {

@@ -190,6 +190,17 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
             .put("created", taskJson(task))
             .put("delivery", ScheduledTargetDelivery.sentence(destination, defaulted))
             .put("deliveryTarget", JSONObject(ScheduledTargetDelivery.summary(destination, defaulted)))
+        // --time without --repeat still creates a one-shot task (kept for
+        // compatibility), but the reply used to look identical to a daily one
+        // and a caller asking for "every day 07:30" silently got a task that
+        // never fired again. Spell it out when the default kicked in.
+        if (needsOneShotReminder(args, trigger)) {
+            out.put(
+                "reminder",
+                "--time without --repeat creates a ONE-TIME task (repeat=once), not a daily one. " +
+                    "To repeat, delete this task and create it again with --repeat daily|weekdays|custom.",
+            )
+        }
         return NativeOffloadResult(0, out.toString(2))
     }
 
@@ -405,6 +416,16 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
             }
         }
 
+        /**
+         * True when `--time` was given without `--repeat`/`--trigger`, so the
+         * compatibility default made it a one-shot calendar task. The create
+         * reply then carries a `reminder` explaining how to make it repeat.
+         */
+        internal fun needsOneShotReminder(args: OffloadArgs, trigger: Trigger): Boolean =
+            args.get("repeat", "r") == null && args.get("trigger") == null &&
+                trigger.kind == ScheduledTriggerKind.CALENDAR &&
+                trigger.repeat == ScheduledRepeatMode.ONCE
+
         private fun calendar(args: OffloadArgs, defaultRepeat: ScheduledRepeatMode): Trigger {
             val (hour, minute) = parseTime(
                 args.get("time", "t") ?: throw IllegalArgumentException("--time HH:MM required"),
@@ -568,7 +589,10 @@ class ScheduledTaskOffloadHandler(private val context: Context) : NativeOffloadH
                    --after 30m                               once, after a delay (90s, 30m, 2h)
                    --interval 10m [--count N]                every interval (>= 60s), N times (default: until deleted)
                    --time HH:MM [--repeat once|daily|weekdays|custom --days mon,tue,...]
-                                                             at a time of day (default once)
+                                                             at a time of day (default once; add
+                                                             --repeat daily for a daily task — the
+                                                             create reply carries a reminder when
+                                                             --repeat was omitted)
                    --trigger on-completion --of <taskId|jobId>
                                                              once, when that task or agent job finishes;
                                                              a task finishes when its schedule is over

@@ -813,6 +813,43 @@ class ChatRepository(internal val dao: ChatDao) {
      * content, all-tool-use turns) so the agent sees a contiguous
      * user-visible transcript.
      */
+    /**
+     * Same page as [loadMessagePage], plus how many raw rows the page covered.
+     * Blank-only messages are dropped from [items], so a full page can come
+     * back with fewer than `limit` items; callers that paginate must advance
+     * by [MessagePageMeta.scanned] (offset + scanned rows consumed) instead of
+     * assuming `items.size < limit` means the end.
+     */
+    suspend fun loadMessagePageMeta(
+        sessionId: String,
+        offset: Int,
+        limit: Int,
+        maxChars: Int = MESSAGE_TEXT_MAX,
+        startMs: Long? = null,
+        endMs: Long? = null,
+        includeTools: Boolean = false,
+    ): MessagePageMeta {
+        val rows = if (startMs == null && endMs == null) {
+            dao.loadMessagesPage(sessionId, offset, limit)
+        } else {
+            dao.loadMessagesPageInRange(sessionId, offset, limit, startMs, endMs)
+        }
+        val items = rows.mapNotNull { e ->
+            val text = extractTextForOffload(e.partsJson)
+            if (text.isBlank()) return@mapNotNull null
+            val tools = if (includeTools) decodeToolParts(e.partsJson) else null
+            MessagePageItem(
+                e.id, e.role, e.createdAt, text.take(maxChars),
+                // Mark messages that exceeded the cap so the caller can emit
+                // "truncated": true (mirrors iOS SessionsOffloadBridge).
+                truncated = text.length > maxChars,
+                toolUses = tools?.first.orEmpty(),
+                toolResults = tools?.second.orEmpty(),
+            )
+        }
+        return MessagePageMeta(items, scanned = rows.size)
+    }
+
     suspend fun loadMessagePage(
         sessionId: String,
         offset: Int,
@@ -830,26 +867,9 @@ class ChatRepository(internal val dao: ChatDao) {
         // toolUse / toolResult parts UNSUMMARIZED (iOS 7af22b59f). `text` and
         // the skip rule are unchanged either way; the lists stay empty when off.
         includeTools: Boolean = false,
-    ): List<MessagePageItem> {
-        val rows = if (startMs == null && endMs == null) {
-            dao.loadMessagesPage(sessionId, offset, limit)
-        } else {
-            dao.loadMessagesPageInRange(sessionId, offset, limit, startMs, endMs)
-        }
-        return rows.mapNotNull { e ->
-            val text = extractTextForOffload(e.partsJson)
-            if (text.isBlank()) return@mapNotNull null
-            val tools = if (includeTools) decodeToolParts(e.partsJson) else null
-            MessagePageItem(
-                e.id, e.role, e.createdAt, text.take(maxChars),
-                // Mark messages that exceeded the cap so the caller can emit
-                // "truncated": true (mirrors iOS SessionsOffloadBridge).
-                truncated = text.length > maxChars,
-                toolUses = tools?.first.orEmpty(),
-                toolResults = tools?.second.orEmpty(),
-            )
-        }
-    }
+    ): List<MessagePageItem> = loadMessagePageMeta(
+        sessionId, offset, limit, maxChars, startMs, endMs, includeTools,
+    ).items
 
     suspend fun messageCount(sessionId: String): Int = dao.messageCountForSession(sessionId)
 
@@ -1268,6 +1288,12 @@ data class MessageSearchMatch(
     val role: String,
     val createdAt: Long,
     val snippet: String,
+)
+
+/** One paginated page plus the raw rows it covered (blank-only rows included). */
+data class MessagePageMeta(
+    val items: List<MessagePageItem>,
+    val scanned: Int,
 )
 
 /** T188: a single message in the paginated transcript returned by
