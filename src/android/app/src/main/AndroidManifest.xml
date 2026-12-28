@@ -570,7 +570,6 @@
             </intent-filter>
         </activity>
 
-<<<<<<< HEAD
         <!-- [PLAN-health-connect v2 §5] Health Connect's mandatory
              permission-rationale page. See the class doc in
              HealthPermissionsRationaleActivity.kt for why both intent-filters
@@ -591,12 +590,11 @@
                 <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
             </intent-filter>
         </activity>
-=======
+
         <service
             android:name=".accessibility.MediaProjectionForegroundService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
->>>>>>> 0b8828ae (fix(a11yflow): 复核修复 JR-10 备选截屏采集)
 
         <!-- Agent foreground service -->
         <!-- T-android-fgs-timeout-crash: type=mediaPlayback to escape the
