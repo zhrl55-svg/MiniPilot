@@ -51,6 +51,24 @@ object PowerOptimizationManager {
     }
 
     /**
+     * True while the system Battery Saver ("省电模式") is on. Under it phones
+     * freeze background processes and defer exact alarms, so scheduled tasks
+     * can fire tens of minutes late; the settings screen surfaces this row so
+     * the person can turn it off when they rely on timed tasks.
+     */
+    fun isPowerSaveMode(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return pm.isPowerSaveMode
+    }
+
+    /** Open the system Battery Saver settings page. */
+    fun openPowerSaveSettings(activity: Activity): Boolean {
+        val intent = Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return tryStartActivity(activity, intent)
+    }
+
+    /**
      * Open the system settings page where the user can grant a
      * battery-optimisation exemption. Uses
      * `ACTION_REQUEST_IGNORE_BATTERY_OPTIMISATIONS` (the direct dialog)

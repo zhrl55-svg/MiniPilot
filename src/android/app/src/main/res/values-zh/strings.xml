@@ -146,6 +146,8 @@
     <string name="battery_opt_row_title">允许后台运行</string>
     <string name="battery_opt_already_exempt">已允许</string>
     <string name="battery_opt_request_subtitle">点击允许 MiniPilot 不被中断地运行</string>
+    <string name="power_save_row_title">省电模式已开启</string>
+    <string name="power_save_row_subtitle">省电模式下手机可能推迟定时任务。点此打开电池设置。</string>
     <string name="rom_autostart_section_title">自启动权限</string>
     <string name="rom_autostart_section_footer">某些 Android 系统（%1$s）在标准系统设置之外还需要额外的自启动权限。否则 MiniPilot 可能在进入后台几分钟内被杀掉。</string>
     <string name="rom_autostart_row_title">打开自启动设置</string>

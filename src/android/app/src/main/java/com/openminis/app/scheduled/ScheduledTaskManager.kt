@@ -335,8 +335,19 @@ class ScheduledTaskManager(private val context: Context) {
         }
         val pi = buildPendingIntent(task.id, triggerAt)
         try {
-            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-            AppLogger.info(TAG, "registered task=${task.id} label=\"${task.label}\" triggerAt=$triggerAt")
+            if (usesAlarmClock(task.triggerKind)) {
+                // [self-improve 2026-12-15..27 threshold] Wall-clock tasks are
+                // the ones that must land on a set minute (market open, train
+                // check). setAlarmClock is the strongest alarm class: it wakes
+                // through Doze and OEM battery savers that freeze the process
+                // and defer plain setExactAndAllowWhileIdle broadcasts by tens
+                // of minutes. Cost: the system shows its next-alarm indicator.
+                alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, alarmClockShowIntent()), pi)
+                AppLogger.info(TAG, "registered task=${task.id} label=\"${task.label}\" triggerAt=$triggerAt via=alarm-clock")
+            } else {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                AppLogger.info(TAG, "registered task=${task.id} label=\"${task.label}\" triggerAt=$triggerAt")
+            }
         } catch (e: SecurityException) {
             // S+ users may have revoked SCHEDULE_EXACT_ALARM — fall back
             // to inexact so we still fire eventually rather than dropping.
@@ -356,6 +367,16 @@ class ScheduledTaskManager(private val context: Context) {
         val pi = buildPendingIntent(taskId)
         alarmManager.cancel(pi)
         pi.cancel()
+    }
+
+    /** Shown when the person taps the system's next-alarm indicator. */
+    private fun alarmClockShowIntent(): PendingIntent {
+        val intent = Intent(context, com.openminis.app.MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        return PendingIntent.getActivity(
+            context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     private fun buildPendingIntent(taskId: String, triggerAt: Long? = null): PendingIntent {
@@ -426,6 +447,15 @@ class ScheduledTaskManager(private val context: Context) {
                 ScheduledTriggerKind.CONDITIONAL -> true
             }
         }
+
+        /**
+         * Whether a trigger is armed with [AlarmManager.setAlarmClock] (the
+         * strongest, Doze/OEM-freezer-resistant alarm class) instead of
+         * setExactAndAllowWhileIdle. Calendar tasks are pinned to a wall-clock
+         * minute, so they get it; relative triggers keep the quieter API.
+         */
+        internal fun usesAlarmClock(kind: ScheduledTriggerKind): Boolean =
+            kind == ScheduledTriggerKind.CALENDAR
 
         /**
          * [T-android-scheduled-triggers] What a relative trigger's row becomes

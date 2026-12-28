@@ -175,6 +175,8 @@
     <string name="battery_opt_row_title">Allow background work</string>
     <string name="battery_opt_already_exempt">Already allowed</string>
     <string name="battery_opt_request_subtitle">Tap to allow MiniPilot to run uninterrupted</string>
+    <string name="power_save_row_title">Power saving mode is on</string>
+    <string name="power_save_row_subtitle">Scheduled tasks can fire late while power saving is on. Tap to open battery settings.</string>
     <string name="rom_autostart_section_title">Autostart permission</string>
     <string name="rom_autostart_section_footer">Some Android skins (%1$s) require an extra autostart permission on top of the standard system settings. Without it, MiniPilot can be killed within minutes of going to background.</string>
     <string name="rom_autostart_row_title">Open autostart settings</string>

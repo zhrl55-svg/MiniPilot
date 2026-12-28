@@ -105,6 +105,11 @@ fun BackgroundSettingsScreen(
     var ignoringOptimizations by remember {
         mutableStateOf(PowerOptimizationManager.isIgnoringBatteryOptimizations(context))
     }
+    // Battery Saver defers exact alarms on many phones (scheduled tasks then
+    // fire tens of minutes late); show it here so the person can turn it off.
+    var powerSaveOn by remember {
+        mutableStateOf(PowerOptimizationManager.isPowerSaveMode(context))
+    }
     var canDrawOverlays by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
@@ -125,6 +130,7 @@ fun BackgroundSettingsScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 ignoringOptimizations =
                     PowerOptimizationManager.isIgnoringBatteryOptimizations(context)
+                powerSaveOn = PowerOptimizationManager.isPowerSaveMode(context)
                 canDrawOverlays =
                     Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
                         Settings.canDrawOverlays(context)
@@ -312,6 +318,19 @@ fun BackgroundSettingsScreen(
                 },
             )
             BgFooter(stringResource(R.string.battery_opt_section_footer))
+
+            if (powerSaveOn) {
+                Spacer(Modifier.size(8.dp))
+                BgRow(
+                    icon = Icons.Outlined.Bolt,
+                    iconColor = Color(0xFFFF9500),
+                    title = stringResource(R.string.power_save_row_title),
+                    subtitle = stringResource(R.string.power_save_row_subtitle),
+                    onClick = {
+                        if (activity != null) PowerOptimizationManager.openPowerSaveSettings(activity)
+                    },
+                )
+            }
 
             if (needsOemGuidance) {
                 Spacer(Modifier.size(16.dp))
