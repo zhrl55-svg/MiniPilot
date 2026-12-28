@@ -42,8 +42,8 @@ android {
         applicationId = "com.openminis.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 59
-        versionName = "1.21"
+        versionCode = 60
+        versionName = "1.22"
 
         // [T-conditional-trigger] AMap Android platform Key for
         // com.amap.api.v2.apikey in AndroidManifest.xml. Read from the
