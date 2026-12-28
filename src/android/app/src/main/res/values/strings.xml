@@ -997,6 +997,8 @@
     <string name="perm_a11y_system_ready">Service enabled</string>
     <string name="perm_a11y_system_disabled">Service not enabled</string>
     <string name="perm_allow_minis_config">Allow minis-config</string>
+    <string name="perm_a11y_screenshot_fallback">Fallback screenshot capture</string>
+    <string name="perm_a11y_screenshot_fallback_desc">When the Accessibility screenshot fails, ask for MediaProjection permission and use it to capture the screen. Prompted only when you turn this on.</string>
     <string name="perm_minis_config_desc">When disabled, the Agent cannot read or modify any settings via minis-config. The change history at Logs → Config Changes remains accessible. The Agent will receive a permission_denied error and can guide you via deep links instead.</string>
     <string name="perm_section_privacy">Privacy</string>
     <string name="perm_section_media">Media</string>

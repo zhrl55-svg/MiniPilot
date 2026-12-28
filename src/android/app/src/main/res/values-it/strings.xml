@@ -760,6 +760,8 @@
     <string name="perm_level_ask_once">Una volta per avvio</string>
     <string name="perm_level_not_allowed">Non consentito</string>
     <string name="perm_section_config_tool">Strumento di configurazione</string>
+    <string name="perm_a11y_screenshot_fallback">Fallback screenshot capture</string>
+    <string name="perm_a11y_screenshot_fallback_desc">When the Accessibility screenshot fails, ask for MediaProjection permission and use it to capture the screen. Prompted only when you turn this on.</string>
     <string name="perm_tool_a11y_cli">android-a11y-cli</string>
     <string name="perm_tool_shizuku_cli">android-shizuku-cli</string>
     <string name="perm_section_a11y">Accessibilità</string>

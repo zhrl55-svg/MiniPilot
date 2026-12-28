@@ -5,15 +5,18 @@ import com.openminis.app.accessibility.A11yInputVerify
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
+import com.openminis.app.a11yflow.mapToScreen
 import com.openminis.app.accessibility.A11yJournal
 import com.openminis.app.accessibility.A11yLabels
 import com.openminis.app.accessibility.AccessibilityRecoveryManager
+import com.openminis.app.accessibility.MediaProjectionAuthorization
 import com.openminis.app.accessibility.MinisAccessibilityService
 import com.openminis.app.accessibility.NodeRegistry
 import com.openminis.app.accessibility.RestrictedSettingsManager
@@ -554,28 +557,53 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
     }
 
     private fun uiScreenshot(args: OffloadArgs, sessionId: String?): NativeOffloadResult {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+        val fallback = if (MediaProjectionAuthorization.isEnabled(context))
+            MediaProjectionAuthorization.activeCapture()?.latestFrame()
+        else null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && fallback == null) {
             return err(args, "NOT_SUPPORTED",
                 "ui screenshot requires Android 11 (API 30); use `android-shizuku-cli exec screencap` instead.")
         }
-        val svc = svcOrThrow()
         val scale = (args.getDouble("scale") ?: 0.5).toFloat().coerceIn(0.05f, 1.0f)
         val displayId = args.getInt("display") ?: Display.DEFAULT_DISPLAY
         val inline = args.hasFlag("inline", "b")
 
-        val shot = svc.captureScreenshot(displayId)
-        val raw = shot.bitmap
-            ?: return err(args, shot.errorCode ?: "TAKE_SCREENSHOT_FAILED",
-                shot.errorMessage ?: "takeScreenshot failed")
+        val primary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            svcOrThrow().captureScreenshot(displayId)
+        } else null
+        val raw: Bitmap? = primary?.bitmap
+        val fallbackJpeg = if (raw == null) fallback?.jpeg else null
+        val fallbackSpec = if (raw == null) fallback?.spec else null
+        if (raw == null && fallbackJpeg == null) {
+            val shot = primary
+            return err(args, shot?.errorCode ?: "TAKE_SCREENSHOT_FAILED",
+                shot?.errorMessage ?: "takeScreenshot failed")
+        }
 
-        val origW = raw.width
-        val origH = raw.height
-        val scaled: Bitmap = if (scale == 1.0f) raw else {
-            val w = (origW * scale).toInt().coerceAtLeast(1)
-            val h = (origH * scale).toInt().coerceAtLeast(1)
-            val s = Bitmap.createScaledBitmap(raw, w, h, true)
-            if (s !== raw) raw.recycle()
-            s
+        val origW: Int
+        val origH: Int
+        val scaled: Bitmap = if (raw != null) {
+            origW = raw.width
+            origH = raw.height
+            if (scale == 1.0f) raw else {
+                val w = (origW * scale).toInt().coerceAtLeast(1)
+                val h = (origH * scale).toInt().coerceAtLeast(1)
+                val s = Bitmap.createScaledBitmap(raw, w, h, true)
+                if (s !== raw) raw.recycle()
+                s
+            }
+        } else {
+            val spec = fallbackSpec!!
+            val jpeg = fallbackJpeg!!
+            val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                ?: return err(args, "FALLBACK_DECODE_FAILED", "MediaProjection frame decode failed")
+            origW = mapToScreen(spec.width.toFloat(), 0f, spec).first.toInt()
+            origH = mapToScreen(0f, spec.height.toFloat(), spec).second.toInt()
+            val w = (spec.width * scale).toInt().coerceAtLeast(1)
+            val h = (spec.height * scale).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
         }
 
         val baos = java.io.ByteArrayOutputStream()
