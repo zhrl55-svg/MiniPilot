@@ -1,5 +1,7 @@
 package com.openminis.app.sandbox.offload
 
+import com.openminis.app.accessibility.A11yInputVerify
+
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.graphics.Bitmap
@@ -81,6 +83,7 @@ Groups:
   ui        dump | find | info | node | screenshot
   tap       node | xy | text | id
   input     text | clear | key
+  seq       --steps '<json array>' (multi-step flow in one call)
   scroll    node | xy | to-text
   gesture   swipe | pinch | path
   wait      appear | disappear | stable | activity
@@ -130,7 +133,11 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         private const val JOURNAL_HELP = "journal tail [--limit N] | clear\n"
         private const val TAP_HELP = "tap node <id> | tap xy <x> <y> | tap text <s> | tap id <res>\n"
         private const val MAX_EDITABLE_DEPTH = 40
-        private const val INPUT_HELP = "input text <s> [--node id] [--clear|--append] | input clear | input key BACK|HOME|RECENTS|NOTIFICATIONS\n"
+        /** How long a write may take to show up in the field before read-back gives up. */
+        private const val READBACK_TIMEOUT_MS = 800L
+        private const val READBACK_POLL_MS = 50L
+        private const val INPUT_HELP = "input text <s> [--node id] [--clear|--append] [--via auto|node|paste] | input clear | input key BACK|HOME|RECENTS|NOTIFICATIONS\n"
+        private const val SEQ_HELP = "seq --steps '<json array>' : run steps in order, stop at the first failure. ops: waitText{text,timeout} | assertText{text} | tapText{text,contains} | inputText{text,node,append,via} | sleep{ms}\n"
         private const val SCROLL_HELP = "scroll node <id> [--direction up|down|left|right] [--times n] | scroll xy <x> <y> | scroll to-text <s>\n"
         private const val GESTURE_HELP = "gesture swipe <x1> <y1> <x2> <y2> | gesture pinch <cx> <cy> [--scale f] | gesture path \"x,y:x,y\"\n"
         private const val WAIT_HELP = "wait appear | disappear | stable | activity\n"
@@ -251,6 +258,7 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
                 "scroll"    -> scrollSub(args)
                 "gesture"   -> gestureSub(args)
                 "wait"      -> waitSub(args)
+                "seq"       -> seqSub(args)
                 "event"     -> eventSub(args)
                 "notify"    -> notifySub(args)
                 "dialog"    -> dialogSub(args)
@@ -814,15 +822,37 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         val finalText = base + text
         val before = probeBefore(svc, args)
         val target = targetJson(node)
-        if (!svc.setNodeText(node, finalText)) {
-            return err(args, "ACTION_FAILED", "ACTION_SET_TEXT failed (node may not be editable)")
+        val via = args.get("via")?.lowercase().orEmpty()
+        if (via.isNotEmpty() && via != "auto" && via != "node" && via != "paste") {
+            return err(args, "INVALID_ARGS", "--via must be auto, node or paste")
+        }
+        val attempt = setAndVerify(svc, node, finalText, forcePaste = via == "paste")
+        if (!attempt.accepted) {
+            val why = if (via == "paste") "ACTION_PASTE failed (node may not be editable)"
+                      else "ACTION_SET_TEXT failed (node may not be editable)"
+            return errData(
+                args, "ACTION_FAILED", why,
+                JSONObject().put("verified", false).put("tried", org.json.JSONArray(attempt.tried)),
+            )
+        }
+        if (!attempt.verified) {
+            return errData(
+                args, "INPUT_NOT_VERIFIED",
+                "the field accepted the input but does not read back as expected; not reporting success",
+                verifyJson(node, finalText, attempt),
+            )
         }
         val data = JSONObject()
             .put("chars", finalText.length)
             .put("action", "setText")
-            .put("via", "node")
+            .put("via", attempt.via)
             .put("target", target)
-        if (node.isPassword) data.put("password", true)
+            .put("verified", true)
+        if (node.isPassword) {
+            data.put("password", true).put("readbackChars", attempt.actual?.length ?: 0)
+        } else {
+            data.put("readback", if (attempt.hint) "" else attempt.actual.orEmpty())
+        }
         return ok(args, finishAction(
             svc, args, "input.text", before, data, target, chars = finalText.length,
         ))
@@ -837,11 +867,240 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         if (!svc.setNodeText(node, "")) {
             return err(args, "ACTION_FAILED", "ACTION_SET_TEXT('') failed")
         }
-        return ok(args, finishAction(
-            svc, args, "input.clear", before,
-            JSONObject().put("action", "clear").put("via", "node").put("target", target),
-            target,
-        ))
+        val rb = awaitReadBack(node) { A11yInputVerify.clearMatches(it.text, it.hint) }
+        if (!A11yInputVerify.clearMatches(rb.text, rb.hint)) {
+            return errData(
+                args, "INPUT_NOT_VERIFIED", "clear was accepted but the field still has text",
+                JSONObject().put("verified", false).put("actualChars", rb.text?.length ?: -1),
+            )
+        }
+        val data = JSONObject()
+            .put("action", "clear")
+            .put("via", "node")
+            .put("target", target)
+            .put("verified", true)
+        return ok(args, finishAction(svc, args, "input.clear", before, data, target))
+    }
+
+    private class ReadBack(val text: String?, val hint: Boolean)
+
+    private class InputAttempt(
+        val accepted: Boolean,
+        val verified: Boolean,
+        val via: String,
+        val actual: String?,
+        val hint: Boolean,
+        val tried: List<String>,
+    )
+
+    /** Re-reads the live field until [match] accepts it. Never throws. */
+    private fun awaitReadBack(node: AccessibilityNodeInfo, match: (ReadBack) -> Boolean): ReadBack =
+        A11yInputVerify.pollUntil(READBACK_TIMEOUT_MS, READBACK_POLL_MS, { readBack(node) }, match)
+
+    /** Re-reads the live field. Never throws: an unreadable field reads as unknown. */
+    private fun readBack(node: AccessibilityNodeInfo): ReadBack = try {
+        node.refresh()
+        ReadBack(node.text?.toString(), node.isShowingHintText)
+    } catch (_: Throwable) {
+        ReadBack(null, false)
+    }
+
+    /**
+     * Writes [expected] into [node] and reads it back. Channels run in order and
+     * stop at the first whose read-back matches:
+     * 1. ACTION_SET_TEXT
+     * 2. ACTION_FOCUS, then ACTION_SET_TEXT again
+     * 3. clear, then clipboard paste (ACTION_PASTE)
+     * `--via paste` skips 1 and 2 and runs only 3.
+     * A channel that is accepted but does not read back is not a success.
+     */
+    private fun setAndVerify(
+        svc: MinisAccessibilityService,
+        node: AccessibilityNodeInfo,
+        expected: String,
+        forcePaste: Boolean = false,
+    ): InputAttempt {
+        val tried = mutableListOf<String>()
+        var accepted = false
+        var last = ReadBack(null, false)
+
+        fun settle(channel: String): Boolean {
+            tried += channel
+            last = awaitReadBack(node) { A11yInputVerify.textMatches(expected, it.text, it.hint) }
+            return A11yInputVerify.textMatches(expected, last.text, last.hint)
+        }
+
+        if (!forcePaste) {
+            if (svc.setNodeText(node, expected)) {
+                accepted = true
+                if (settle("set-text")) return InputAttempt(true, true, "node", last.text, last.hint, tried)
+            } else {
+                tried += "set-text:refused"
+            }
+
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            if (svc.setNodeText(node, expected)) {
+                accepted = true
+                if (settle("focus+set-text")) return InputAttempt(true, true, "node-refocus", last.text, last.hint, tried)
+            } else {
+                tried += "focus+set-text:refused"
+            }
+        }
+
+        if (pasteViaClipboard(node, expected)) {
+            accepted = true
+            if (settle("clipboard-paste")) return InputAttempt(true, true, "clipboard-paste", last.text, last.hint, tried)
+        } else {
+            tried += "clipboard-paste:refused"
+        }
+
+        return InputAttempt(accepted, false, "none", last.text, last.hint, tried)
+    }
+
+    /**
+     * Clipboard paste channel. Paste inserts at the caret, so the field is
+     * emptied first and [text] is pasted whole. Android only honours the
+     * clipboard write while the app is in the foreground, so this can be
+     * refused; the read-back decides whether it worked.
+     */
+    private fun pasteViaClipboard(node: AccessibilityNodeInfo, text: String): Boolean = try {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+        })
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("minis-a11y", text))
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+    } catch (_: Throwable) {
+        false
+    }
+
+    /** Error body for a failed read-back. Password values are never echoed. */
+    private fun verifyJson(node: AccessibilityNodeInfo, expected: String, attempt: InputAttempt): JSONObject {
+        val redact = try { node.isPassword } catch (_: Throwable) { false }
+        return JSONObject()
+            .put("verified", false)
+            .put("expectedChars", expected.length)
+            .put("actualChars", attempt.actual?.length ?: -1)
+            .put("actualPreview", if (redact) "<redacted>" else A11yInputVerify.preview(attempt.actual, attempt.hint))
+            .put("tried", org.json.JSONArray(attempt.tried))
+    }
+
+    /** Error reply that carries structured data alongside ok:false. */
+    private fun errData(args: OffloadArgs, code: String, message: String, data: JSONObject, exit: Int = 1): NativeOffloadResult {
+        val body = JSONObject().put("ok", false).put("error",
+            JSONObject().put("code", code).put("message", message).put("data", data)).toString()
+        return NativeOffloadResult(exit, OffloadOutput.formatBody(body, args) + "\n")
+    }
+
+    // ── seq: several steps in one call, stop at the first failure ─────────
+
+    private fun seqSub(args: OffloadArgs): NativeOffloadResult {
+        val svc = svcOrThrow()
+        val raw = args.get("steps")
+            ?: return NativeOffloadResult(2, "$TOOL seq: missing --steps '<json array>'\n$SEQ_HELP")
+        val steps = try {
+            org.json.JSONArray(raw)
+        } catch (e: Throwable) {
+            return err(args, "INVALID_ARGS", "--steps must be a JSON array: ${e.message}")
+        }
+        val t0 = SystemClock.uptimeMillis()
+        val report = org.json.JSONArray()
+        for (i in 0 until steps.length()) {
+            val step = steps.optJSONObject(i)
+            val op = step?.optString("op").orEmpty()
+            val s0 = SystemClock.uptimeMillis()
+            val result: Pair<Boolean, String> = if (step == null) {
+                Pair(false, "step is not a JSON object")
+            } else {
+                runSeqStep(svc, op, step)
+            }
+            val ms = SystemClock.uptimeMillis() - s0
+            report.put(JSONObject().put("step", i + 1).put("op", op)
+                .put("ok", result.first).put("ms", ms).put("detail", result.second))
+            if (!result.first) {
+                val body = JSONObject()
+                    .put("failedStep", i + 1)
+                    .put("failedOp", op)
+                    .put("reason", result.second)
+                    .put("screenText", screenTexts(svc))
+                    .put("steps", report)
+                    .put("totalMs", SystemClock.uptimeMillis() - t0)
+                return errData(args, "STEP_FAILED", "step ${i + 1} ($op) failed: ${result.second}", body)
+            }
+        }
+        return ok(args, JSONObject()
+            .put("stepCount", steps.length())
+            .put("steps", report)
+            .put("totalMs", SystemClock.uptimeMillis() - t0))
+    }
+
+    private fun runSeqStep(svc: MinisAccessibilityService, op: String, step: JSONObject): Pair<Boolean, String> {
+        return try {
+            when (op) {
+                "waitText" -> {
+                    val text = step.optString("text")
+                    val timeout = step.optLong("timeout", 10_000L).coerceIn(100L, 60_000L)
+                    val deadline = SystemClock.uptimeMillis() + timeout
+                    var found = textPresent(svc, text)
+                    while (!found && SystemClock.uptimeMillis() < deadline) {
+                        Thread.sleep(200L)
+                        found = textPresent(svc, text)
+                    }
+                    if (found) Pair(true, "found \"$text\"")
+                    else Pair(false, "timed out after ${timeout}ms waiting for \"$text\"")
+                }
+                "assertText" -> {
+                    val text = step.optString("text")
+                    if (textPresent(svc, text)) Pair(true, "contains \"$text\"")
+                    else Pair(false, "text \"$text\" not on screen")
+                }
+                "tapText" -> {
+                    val argv = mutableListOf("tap", "text", step.optString("text"))
+                    if (step.optBoolean("contains")) argv += "--contains"
+                    val r = tapText(OffloadArgs(argv, setOf("contains")))
+                    Pair(r.exitCode == 0, outputDetail(r))
+                }
+                "inputText" -> {
+                    val argv = mutableListOf("input", "text", step.optString("text"))
+                    if (step.has("node")) argv += listOf("--node", step.optString("node"))
+                    if (step.optBoolean("append")) argv += "--append"
+                    if (step.has("via")) argv += listOf("--via", step.optString("via"))
+                    val r = inputText(OffloadArgs(argv, setOf("append")))
+                    Pair(r.exitCode == 0, outputDetail(r))
+                }
+                "sleep" -> {
+                    Thread.sleep(step.optLong("ms", 0L).coerceIn(0L, 10_000L))
+                    Pair(true, "slept")
+                }
+                else -> Pair(false, "unknown op '$op' (use waitText|assertText|tapText|inputText|sleep)")
+            }
+        } catch (e: NotRunning) {
+            throw e
+        } catch (e: Throwable) {
+            Pair(false, "${e.javaClass.simpleName}: ${e.message ?: ""}")
+        }
+    }
+
+    private fun outputDetail(r: NativeOffloadResult): String = r.output.trim().take(300)
+
+    private fun textPresent(svc: MinisAccessibilityService, text: String): Boolean {
+        val matches = ArrayList<AccessibilityNodeInfo>()
+        for (root in svc.rootNodes()) findByTextOrDesc(root, text, contains = true, 30, 0, matches)
+        return matches.isNotEmpty()
+    }
+
+    private fun screenTexts(svc: MinisAccessibilityService): org.json.JSONArray {
+        val out = mutableListOf<String>()
+        for (root in svc.rootNodes()) collectTexts(root, out, 0)
+        return org.json.JSONArray(out.distinct().take(40))
+    }
+
+    private fun collectTexts(node: AccessibilityNodeInfo?, out: MutableList<String>, depth: Int) {
+        if (node == null || depth > 30 || out.size > 200) return
+        val t = if (node.isPassword) null else node.text?.toString()
+        if (!t.isNullOrBlank()) out += t.take(120)
+        for (i in 0 until node.childCount) collectTexts(node.getChild(i), out, depth + 1)
     }
 
     private fun inputKey(args: OffloadArgs): NativeOffloadResult {
