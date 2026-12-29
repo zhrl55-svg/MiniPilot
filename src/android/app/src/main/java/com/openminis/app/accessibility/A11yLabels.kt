@@ -144,6 +144,43 @@ object A11yLabels {
     }
 
     /**
+     * The distinct visible labels of a screen, for a tree-level diff.
+     *
+     * Only the node's *own* label counts: a clickable row has no text of its
+     * own and its children carry the words, so the set contains the words
+     * the user can actually read. Password fields contribute nothing and an
+     * editable contributes its description or hint, never the value the
+     * user typed.
+     */
+    fun labels(roots: List<AccessibilityNodeInfo>, maxNodes: Int = 300): List<String> {
+        val out = LinkedHashSet<String>()
+        val counter = intArrayOf(0)
+        for (root in roots) collectLabels(root, 0, maxNodes, counter, out)
+        return out.toList()
+    }
+
+    private fun collectLabels(
+        node: AccessibilityNodeInfo?,
+        depth: Int,
+        maxNodes: Int,
+        counter: IntArray,
+        out: MutableSet<String>,
+    ) {
+        if (node == null || depth > 30 || counter[0] >= maxNodes) return
+        counter[0]++
+        try {
+            if (!node.isPassword) {
+                val own = ownLabel(node)
+                if (own.isNotBlank()) out.add(own)
+            }
+            for (i in 0 until node.childCount) {
+                collectLabels(node.getChild(i), depth + 1, maxNodes, counter, out)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
      * One line describing what an action targets: `"支付" Button
      * com.tencent.mm:id/pay in com.tencent.mm ancestor "微信支付" [..]`.
      * Password fields are named, never read.

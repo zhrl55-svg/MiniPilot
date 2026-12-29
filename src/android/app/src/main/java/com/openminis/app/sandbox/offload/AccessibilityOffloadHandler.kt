@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import com.openminis.app.a11yflow.mapToScreen
+import com.openminis.app.accessibility.A11yGrounding
 import com.openminis.app.accessibility.A11yJournal
 import com.openminis.app.accessibility.A11yLabels
 import com.openminis.app.accessibility.AccessibilityRecoveryManager
@@ -84,7 +85,7 @@ Usage:
 
 Groups:
   ui        dump | find | info | node | screenshot
-  tap       node | xy | text | id
+  tap       node | xy | text | id | fingerprint
   input     text | clear | key
   seq       --steps '<json array>' (multi-step flow in one call)
   scroll    node | xy | to-text
@@ -102,6 +103,12 @@ Use --compact to emit on a single line; --quiet to strip the envelope.
 
 Actions return `changed` (a visible UI change was observed within ~1s),
 `settleMs`, and the resolved `target`. Pass --no-verify to skip that wait.
+
+Each dumped node carries a `fingerprint`: a short content-derived id that
+survives a re-dump (unlike `nodeId`, which is regenerated every time).
+`tap fingerprint <fp>` re-resolves that element against the live screen, so
+a target can never be clicked at a stale position; if the element changed or
+left the screen the call fails with STALE_TARGET and says what differs.
 
 First-run: enable "MiniPilot" under Settings → Accessibility, then `service ping`.
 """
@@ -134,13 +141,24 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
 `settleMs`; pass --no-verify to skip the ~1s change-detection wait.
 """
         private const val JOURNAL_HELP = "journal tail [--limit N] | clear\n"
-        private const val TAP_HELP = "tap node <id> | tap xy <x> <y> | tap text <s> | tap id <res>\n"
+        private const val TAP_HELP = """tap node <id> | tap xy <x> <y> | tap text <s> | tap id <res> | tap fingerprint <fp>
+
+  --ordinal N          tap text / tap fingerprint: pick the Nth match in
+                       reading order (1-based, top-to-bottom then left-to-right).
+  --expect-fingerprint <fp>
+                       tap node: refuse to click unless the live element still
+                       has this fingerprint; reports STALE_TARGET otherwise.
+  --expect-text <s>    after the action, require <s> to be on screen.
+  --expect-gone <s>    after the action, require <s> to be gone.
+  --expect-timeout ms  how long to wait for the expectation (default 1500).
+  --diff               report which labels appeared/disappeared (tree diff).
+"""
         private const val MAX_EDITABLE_DEPTH = 40
         /** How long a write may take to show up in the field before read-back gives up. */
         private const val READBACK_TIMEOUT_MS = 800L
         private const val READBACK_POLL_MS = 50L
         private const val INPUT_HELP = "input text <s> [--node id] [--clear|--append] [--via auto|node|paste] | input clear | input key BACK|HOME|RECENTS|NOTIFICATIONS\n"
-        private const val SEQ_HELP = "seq --steps '<json array>' : run steps in order, stop at the first failure. ops: waitText{text,timeout} | assertText{text} | tapText{text,contains} | inputText{text,node,append,via} | sleep{ms}\n"
+        private const val SEQ_HELP = "seq --steps '<json array>' : run steps in order, stop at the first failure. ops: waitText{text,timeout} | assertText{text} | assertGone{text} | tapText{text,contains,ordinal} | tapFingerprint{fingerprint,ordinal} | inputText{text,node,append,via} | sleep{ms}\n"
         private const val SCROLL_HELP = "scroll node <id> [--direction up|down|left|right] [--times n] | scroll xy <x> <y> | scroll to-text <s>\n"
         private const val GESTURE_HELP = "gesture swipe <x1> <y1> <x2> <y2> | gesture pinch <cx> <cy> [--scale f] | gesture path \"x,y:x,y\"\n"
         private const val WAIT_HELP = "wait appear | disappear | stable | activity\n"
@@ -159,7 +177,7 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
                 "clickable", "editable", "scrollable", "checked", "enabled",
                 "visible-only", "auto-scroll", "auto-dismiss", "auto-confirm",
                 "confirm", "deny", "children", "ancestors",
-                "interactive", "no-verify",
+                "interactive", "no-verify", "diff",
             ),
         )
         if (args.hasFlag("h", "help") || args.positional.isEmpty()) {
@@ -421,19 +439,53 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         ).joinToString("|")
     }
 
+    /**
+     * The name a node is shown under: its own text/description, or the label
+     * aggregated from its children when it carries none (a clickable list row
+     * usually holds the words in a child `TextView`).
+     *
+     * Password fields and editable values never enter it — [A11yLabels]
+     * redacts them — so the name is safe to put in a fingerprint and in the
+     * agent-facing dump.
+     */
+    private fun displayName(n: AccessibilityNodeInfo): String =
+        A11yLabels.labelOf(n)
+
+    /** The identity facts of a live node, for fingerprinting and staleness. */
+    private fun snapOf(n: AccessibilityNodeInfo, name: String): A11yGrounding.NodeSnap {
+        val rect = Rect()
+        try { n.getBoundsInScreen(rect) } catch (_: Throwable) {}
+        return A11yGrounding.NodeSnap(
+            role = A11yLabels.roleOf(n.className?.toString()),
+            label = name,
+            viewId = n.viewIdResourceName ?: "",
+            packageName = n.packageName?.toString() ?: "",
+            centerX = rect.centerX(),
+            centerY = rect.centerY(),
+        )
+    }
+
     private fun nodeToJson(registry: NodeRegistry, n: AccessibilityNodeInfo, depth: Int, compact: Boolean): JSONObject {
-        val id = registry.put(n)
         val rect = Rect(); n.getBoundsInScreen(rect)
         val password = n.isPassword
-        val own = A11yLabels.ownLabel(n)
-        val name = if (own.isNotBlank()) own else A11yLabels.labelOf(n)
+        val name = displayName(n)
         val text = if (password) "" else n.text?.toString() ?: ""
         val desc = if (password) "" else n.contentDescription?.toString() ?: ""
+        // [T-android-a11y-fingerprint] The node id is regenerated on every
+        // dump, so it cannot carry an intent across calls. The fingerprint is
+        // derived from what the element *is* (role, viewId, label, package)
+        // instead of where it was, so it survives a re-dump and changes only
+        // when the element itself changed. `tap fingerprint <fp>` re-resolves
+        // it against the live screen before clicking.
+        val snap = snapOf(n, name)
+        val fingerprint = A11yGrounding.fingerprint(snap)
+        val id = registry.put(n, snap)
         val obj = JSONObject()
             .put("nodeId", id)
             .put("role", A11yLabels.roleOf(n.className?.toString()))
             .put("name", name)
             .put("password", password)
+            .put("fingerprint", fingerprint)
             .put("untrusted", true)
         if (compact) {
             if (text.isNotEmpty()) obj.put("text", text)
@@ -695,6 +747,7 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
             "xy"   -> tapXY(args)
             "text" -> tapText(args)
             "id"   -> tapId(args)
+            "fingerprint" -> tapFingerprint(args)
             else   -> NativeOffloadResult(2, "$TOOL tap: unknown action\n$TAP_HELP")
         }
     }
@@ -705,7 +758,34 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
             ?: return NativeOffloadResult(2, "$TOOL tap node: missing <nodeId>\n")
         val n = svc.nodeRegistry.get(nodeId)
             ?: return err(args, "NODE_NOT_FOUND", "no live node with id=$nodeId")
+        // [T-android-a11y-fingerprint] The registry holds the node as it was
+        // when it was dumped. A recycled list row keeps the id but now shows
+        // something else, so a blind click would land on the wrong item.
+        // Re-read the node and refuse when it no longer is what the agent
+        // picked.
+        args.get("expect-fingerprint")?.let { expected ->
+            val actual = liveFingerprint(n)
+            if (actual != expected) {
+                val remembered = svc.nodeRegistry.snapshotOf(nodeId)
+                val liveShape = if (actual != null) liveSnap(n) else null
+                val diff = remembered?.let { r -> liveShape?.let { l -> A11yGrounding.staleDiff(r, l) } }
+                val detail = when {
+                    actual == null -> "the element is no longer on screen"
+                    diff != null && diff.kind != A11yGrounding.StaleKind.SAME -> diff.detail
+                    else -> "expected fingerprint $expected, but the element's live fingerprint is $actual"
+                }
+                return errData(
+                    args, "STALE_TARGET",
+                    "node $nodeId no longer matches the expected fingerprint; $detail",
+                    JSONObject().put("nodeId", nodeId)
+                        .put("expectedFingerprint", expected)
+                        .put("actualFingerprint", actual ?: "")
+                        .put("detail", detail),
+                )
+            }
+        }
         val before = probeBefore(svc, args)
+        val beforeLabels = captureLabelsIfNeeded(svc, args)
         // Capture the target before the click: a successful tap often replaces
         // the node (new activity, dialog dismissed), leaving it stale.
         val target = targetJson(n)
@@ -713,11 +793,12 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         if (!clicked) {
             return err(args, "ACTION_FAILED", "click failed on node $nodeId and coordinate fallback")
         }
-        return ok(args, finishAction(
+        val out = finishAction(
             svc, args, "tap.node", before,
             JSONObject().put("nodeId", nodeId).put("via", via).put("target", target),
             target,
-        ))
+        )
+        return finalizeTap(svc, args, out, beforeLabels)
     }
 
     private fun tapXY(args: OffloadArgs): NativeOffloadResult {
@@ -733,12 +814,14 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         val targetNode = A11yLabels.nodeAt(svc.rootNodes(), x, y)
         val target = targetNode?.let { targetJson(it) }
         val before = probeBefore(svc, args)
+        val beforeLabels = captureLabelsIfNeeded(svc, args)
         if (!dispatchTap(svc, x, y, args)) {
             return err(args, "GESTURE_FAILED", "dispatchGesture returned cancelled / timed out")
         }
         val data = JSONObject().put("x", x).put("y", y).put("action", "tap").put("via", "coordinate")
         target?.let { data.put("target", it) }
-        return ok(args, finishAction(svc, args, "tap.xy", before, data, target))
+        val out = finishAction(svc, args, "tap.xy", before, data, target)
+        return finalizeTap(svc, args, out, beforeLabels)
     }
 
     private fun tapText(args: OffloadArgs): NativeOffloadResult {
@@ -753,20 +836,208 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         // often precede the app window in traversal order. A text tap means
         // the app's label, so prefer nodes owned by the foreground package.
         val candidates = preferForeground(svc, matches)
-        val n = candidates.getOrNull(index)
+        val n = pickCandidate(candidates, args)
             ?: return err(args, "NODE_NOT_FOUND",
                 "no node with text${if (contains) " containing " else "="}\"$text\" (matches: ${matches.size})")
         val before = probeBefore(svc, args)
+        val beforeLabels = captureLabelsIfNeeded(svc, args)
         val target = targetJson(n)
         val (clicked, via) = performTapOnNode(svc, n, args)
         if (!clicked) {
             return err(args, "ACTION_FAILED", "click failed on text \"$text\" and coordinate fallback")
         }
-        return ok(args, finishAction(
+        val out = finishAction(
             svc, args, "tap.text", before,
             JSONObject().put("text", text).put("via", via).put("target", target),
             target,
-        ))
+        )
+        return finalizeTap(svc, args, out, beforeLabels)
+    }
+
+    /**
+     * Picks the node a text tap should hit.
+     *
+     * `--index N` keeps its old meaning: the Nth match in tree order (0-based).
+     * `--ordinal N` is the new one: the Nth match in *reading* order — the
+     * order a human reads the screen in, not the order the adapter happened
+     * to emit. With neither, the first match wins, exactly as before.
+     *
+     * For an ordinal the candidates are narrowed first: a row and the label
+     * inside it often carry the same text, and counting both would make
+     * "the second result" land on the wrong one. The narrower (smaller) node
+     * is the one that is visible.
+     */
+    private fun pickCandidate(
+        candidates: List<AccessibilityNodeInfo>,
+        args: OffloadArgs,
+    ): AccessibilityNodeInfo? {
+        val ordinal = args.getInt("ordinal")
+        if (ordinal == null) {
+            val index = args.getInt("index") ?: 0
+            return candidates.getOrNull(index)
+        }
+        if (ordinal < 1) return null
+        val narrowed = narrowCandidates(candidates)
+        if (narrowed.isEmpty()) return null
+        val snaps = narrowed.map { snapOf(it, displayName(it)) }
+        val idx = A11yGrounding.selectOrdinal(snaps, ordinal) ?: return null
+        return narrowed[idx]
+    }
+
+    /**
+     * Drops the candidates that merely *contain* another candidate.
+     *
+     * A clickable list row and the `TextView` inside it often share the same
+     * text; counting both would make "the second result" land on the wrong
+     * one. The narrower (smaller) node is the one that is visible.
+     */
+    private fun narrowCandidates(candidates: List<AccessibilityNodeInfo>): List<AccessibilityNodeInfo> {
+        if (candidates.size <= 1) return candidates
+        val rects = candidates.map { n ->
+            val r = Rect()
+            try { n.getBoundsInScreen(r) } catch (_: Throwable) {}
+            r
+        }
+        return candidates.filterIndexed { i, _ ->
+            val rect = rects[i]
+            if (rect.width() <= 0 || rect.height() <= 0) return@filterIndexed true
+            rects.indices.none { j ->
+                if (j == i) return@none false
+                val other = rects[j]
+                if (other.width() <= 0 || other.height() <= 0) return@none false
+                rect.contains(other) && !other.contains(rect)
+            }
+        }
+    }
+
+    /**
+     * Re-resolves an element by its content fingerprint against the *live*
+     * screen and taps it there.
+     *
+     * The alternative — remembering a node id and a coordinate — is what
+     * goes wrong on a phone: the id is regenerated on every dump and the
+     * coordinate goes stale as soon as the list scrolls. The fingerprint is
+     * derived from what the element *is*, so it survives both; if the
+     * element changed its text or left the screen, the fingerprint no longer
+     * matches and the call fails with `STALE_TARGET` instead of clicking
+     * whatever happens to sit at the old position.
+     */
+    private fun tapFingerprint(args: OffloadArgs): NativeOffloadResult {
+        val svc = svcOrThrow()
+        val fp = args.positional.getOrNull(2)?.trim()
+            ?: return NativeOffloadResult(2, "$TOOL tap fingerprint: missing <fingerprint>\n")
+        val matches = ArrayList<Pair<AccessibilityNodeInfo, A11yGrounding.NodeSnap>>()
+        for (root in svc.rootNodes()) collectByFingerprint(root, fp, matches, 0)
+        if (matches.isEmpty()) {
+            val detail = staleDetailFor(svc, fp)
+            return errData(
+                args, "STALE_TARGET",
+                "no element on screen matches fingerprint $fp; $detail",
+                JSONObject().put("fingerprint", fp).put("detail", detail),
+            )
+        }
+        val n = pickFingerprintCandidate(svc, matches, args)
+            ?: return errData(
+                args, "AMBIGUOUS_TARGET",
+                "${matches.size} elements share fingerprint $fp; pass --ordinal N to choose one",
+                JSONObject().put("fingerprint", fp).put("matches", matches.size),
+            )
+        val before = probeBefore(svc, args)
+        val beforeLabels = captureLabelsIfNeeded(svc, args)
+        val target = targetJson(n)
+        val (clicked, via) = performTapOnNode(svc, n, args)
+        if (!clicked) {
+            return err(args, "ACTION_FAILED", "click failed on fingerprint $fp and coordinate fallback")
+        }
+        val out = finishAction(
+            svc, args, "tap.fingerprint", before,
+            JSONObject().put("fingerprint", fp).put("via", via).put("target", target),
+            target,
+        )
+        return finalizeTap(svc, args, out, beforeLabels)
+    }
+
+    /** Walks the live tree collecting the nodes that carry [fp]. */
+    private fun collectByFingerprint(
+        node: AccessibilityNodeInfo?, fp: String,
+        out: MutableList<Pair<AccessibilityNodeInfo, A11yGrounding.NodeSnap>>,
+        depth: Int,
+    ) {
+        if (node == null || depth > 30 || out.size >= 64) return
+        val snap = snapOf(node, displayName(node))
+        if (A11yGrounding.fingerprint(snap) == fp) out.add(node to snap)
+        for (i in 0 until node.childCount) {
+            collectByFingerprint(node.getChild(i), fp, out, depth + 1)
+        }
+    }
+
+    /**
+     * Chooses among the elements that share a fingerprint.
+     *
+     * `--ordinal N` picks the Nth in reading order. Otherwise the foreground
+     * app wins over the system windows, an actionable element wins over a
+     * passive one, and if that still leaves more than one the call is
+     * refused rather than clicking a guess.
+     */
+    private fun pickFingerprintCandidate(
+        svc: MinisAccessibilityService,
+        matches: List<Pair<AccessibilityNodeInfo, A11yGrounding.NodeSnap>>,
+        args: OffloadArgs,
+    ): AccessibilityNodeInfo? {
+        val ordinal = args.getInt("ordinal")
+        if (ordinal != null) {
+            if (ordinal < 1) return null
+            val snaps = matches.map { it.second }
+            val idx = A11yGrounding.selectOrdinal(snaps, ordinal) ?: return null
+            return matches[idx].first
+        }
+        if (matches.size == 1) return matches[0].first
+        val pkg = try { svc.foregroundPackage().first } catch (_: Throwable) { null }
+        var pool = matches
+        if (!pkg.isNullOrBlank()) {
+            val own = pool.filter { it.second.packageName == pkg }
+            if (own.isNotEmpty()) pool = own
+        }
+        val actionable = pool.filter { A11yLabels.isActionable(it.first) }
+        if (actionable.isNotEmpty()) pool = actionable
+        return if (pool.size == 1) pool[0].first else null
+    }
+
+    /**
+     * Explains why a fingerprint no longer resolves.
+     *
+     * When the fingerprint was dumped before, the remembered snapshot says
+     * what the element looked like; the live tree may still hold a node with
+     * the same identity but a different label ("the button now reads 登录中").
+     */
+    private fun staleDetailFor(svc: MinisAccessibilityService, fp: String): String {
+        val remembered = svc.nodeRegistry.snapshotOfFingerprint(fp)
+            ?: return "it was never seen on this screen (dump first, then reuse the fingerprint)"
+        var found: A11yGrounding.NodeSnap? = null
+        for (root in svc.rootNodes()) {
+            val hit = findSameIdentity(root, remembered)
+            if (hit != null) { found = hit; break }
+        }
+        val current = found ?: return "the element is no longer on screen"
+        val diff = A11yGrounding.staleDiff(remembered, current)
+        return diff.detail
+    }
+
+    private fun findSameIdentity(
+        node: AccessibilityNodeInfo?, remembered: A11yGrounding.NodeSnap,
+    ): A11yGrounding.NodeSnap? {
+        if (node == null) return null
+        // Without a viewId, role+package match dozens of sibling Groups (the
+        // toolbar title Group would masquerade as a row label). Only attempt
+        // a same-widget lookup when the viewId actually narrows it down.
+        if (remembered.viewId.isNotBlank()) {
+            val snap = snapOf(node, displayName(node))
+            if (A11yGrounding.sameIdentity(remembered, snap)) return snap
+        }
+        for (i in 0 until node.childCount) {
+            findSameIdentity(node.getChild(i), remembered)?.let { return it }
+        }
+        return null
     }
 
     private fun findByTextOrDesc(
@@ -797,16 +1068,18 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         val n = preferForeground(svc, matches).firstOrNull()
             ?: return err(args, "NODE_NOT_FOUND", "no node with resource-id=$rid")
         val before = probeBefore(svc, args)
+        val beforeLabels = captureLabelsIfNeeded(svc, args)
         val target = targetJson(n)
         val (clicked, via) = performTapOnNode(svc, n, args)
         if (!clicked) {
             return err(args, "ACTION_FAILED", "click failed on resource-id=$rid and coordinate fallback")
         }
-        return ok(args, finishAction(
+        val out = finishAction(
             svc, args, "tap.id", before,
             JSONObject().put("resourceId", rid).put("via", via).put("target", target),
             target,
-        ))
+        )
+        return finalizeTap(svc, args, out, beforeLabels)
     }
 
     private fun findByResourceId(
@@ -834,6 +1107,104 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         val preferred = matches.filter { it.packageName?.toString() == pkg }
         return if (preferred.isNotEmpty()) preferred else matches
     }
+
+    // ── post-action verification ──────────────────────────────────────────
+
+    /**
+     * The visible labels of the current screen, or null when the caller did
+     * not ask for a diff — collecting them costs a tree walk, so it must stay
+     * opt-in.
+     */
+    private fun captureLabelsIfNeeded(svc: MinisAccessibilityService, args: OffloadArgs): List<String>? {
+        if (!args.hasFlag("diff")) return null
+        return A11yLabels.labels(svc.rootNodes())
+    }
+
+    /**
+     * Checks the action's effect at the *content* level and reports the
+     * tree diff.
+     *
+     * `changed` only says "the tree looks different"; it cannot say the
+     * click did what was meant. `--expect-text` / `--expect-gone` name the
+     * text that must (or must no longer) be on screen, and `--diff` lists
+     * the labels that appeared and disappeared — the Android-native
+     * equivalent of OpenSky's pixel-block comparison, and far more precise.
+     *
+     * The expectation is checked against the screen *after* the action has
+     * settled, so a navigation that takes a moment is not a false failure.
+     */
+    private fun finalizeTap(
+        svc: MinisAccessibilityService,
+        args: OffloadArgs,
+        data: JSONObject,
+        beforeLabels: List<String>?,
+    ): NativeOffloadResult {
+        if (beforeLabels != null) {
+            val diff = A11yGrounding.diff(beforeLabels, A11yLabels.labels(svc.rootNodes()))
+            data.put("diff", JSONObject()
+                .put("added", org.json.JSONArray(diff.added))
+                .put("removed", org.json.JSONArray(diff.removed)))
+        }
+        val expectText = args.get("expect-text")
+        val expectGone = args.get("expect-gone")
+        if (expectText == null && expectGone == null) return ok(args, data)
+
+        val timeout = (args.getLong("expect-timeout") ?: 2_000L).coerceIn(100L, 15_000L)
+        val deadline = SystemClock.uptimeMillis() + timeout
+        var satisfied = false
+        while (SystemClock.uptimeMillis() < deadline) {
+            satisfied = when {
+                expectText != null -> textPresent(svc, expectText)
+                else -> !textPresent(svc, expectGone!!)
+            }
+            if (satisfied) break
+            Thread.sleep(120L)
+        }
+        val actual = screenTexts(svc)
+        if (!satisfied) {
+            val expected = expectText ?: expectGone!!
+            val mode = if (expectText != null) "appear" else "disappear"
+            return errData(
+                args, "EXPECT_FAILED",
+                "expected \"$expected\" to $mode within ${timeout}ms after the action",
+                JSONObject()
+                    .put("expected", expected)
+                    .put("mode", mode)
+                    .put("actual", actual)
+                    .put("changed", data.optBoolean("changed")),
+            )
+        }
+        data.put("expect", JSONObject()
+            .put("text", expectText ?: expectGone)
+            .put("mode", if (expectText != null) "appear" else "disappear")
+            .put("satisfied", true))
+        return ok(args, data)
+    }
+
+    /**
+     * The live fingerprint of a node, re-read from the window.
+     *
+     * [AccessibilityNodeInfo.refresh] asks the framework for the node's
+     * current state. A recycled list row keeps the same id but now describes
+     * a different view, and the refresh is what makes that visible — without
+     * it the stale snapshot would still answer with the old text.
+     *
+     * Returns null when the node is gone: the framework cannot refresh it.
+     */
+    private fun liveFingerprint(n: AccessibilityNodeInfo): String? {
+        val refreshed = try { n.refresh() } catch (_: Throwable) { false }
+        if (!refreshed) return null
+        return A11yGrounding.fingerprint(liveSnap(n))
+    }
+
+    private fun liveSnap(n: AccessibilityNodeInfo): A11yGrounding.NodeSnap =
+        snapOf(n, displayName(n))
+
+    /** Human-readable difference between the remembered and the live shape. */
+    private fun staleDetail(
+        remembered: A11yGrounding.NodeSnap,
+        current: A11yGrounding.NodeSnap,
+    ): String = A11yGrounding.staleDiff(remembered, current).detail
 
     // ── input ────────────────────────────────────────────────────────────
 
@@ -1090,10 +1461,29 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
                     if (textPresent(svc, text)) Pair(true, "contains \"$text\"")
                     else Pair(false, "text \"$text\" not on screen")
                 }
+                // [T-android-a11y-fingerprint] The opposite of assertText: the
+                // step succeeds only when the text is gone. A tap that opened
+                // a dialog is not proven by "something changed" — the dialog
+                // title has to have disappeared.
+                "assertGone" -> {
+                    val text = step.optString("text")
+                    if (!textPresent(svc, text)) Pair(true, "\"$text\" is gone")
+                    else Pair(false, "text \"$text\" is still on screen")
+                }
                 "tapText" -> {
                     val argv = mutableListOf("tap", "text", step.optString("text"))
                     if (step.optBoolean("contains")) argv += "--contains"
+                    if (step.has("ordinal")) argv += listOf("--ordinal", step.optString("ordinal"))
                     val r = tapText(OffloadArgs(argv, setOf("contains")))
+                    Pair(r.exitCode == 0, outputDetail(r))
+                }
+                // [T-android-a11y-fingerprint] Tap by the content fingerprint
+                // a previous dump reported, so the step cannot land on a
+                // recycled row.
+                "tapFingerprint" -> {
+                    val argv = mutableListOf("tap", "fingerprint", step.optString("fingerprint"))
+                    if (step.has("ordinal")) argv += listOf("--ordinal", step.optString("ordinal"))
+                    val r = tapFingerprint(OffloadArgs(argv, emptySet()))
                     Pair(r.exitCode == 0, outputDetail(r))
                 }
                 "inputText" -> {
@@ -1108,7 +1498,7 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
                     Thread.sleep(step.optLong("ms", 0L).coerceIn(0L, 10_000L))
                     Pair(true, "slept")
                 }
-                else -> Pair(false, "unknown op '$op' (use waitText|assertText|tapText|inputText|sleep)")
+                else -> Pair(false, "unknown op '$op' (use waitText|assertText|assertGone|tapText|tapFingerprint|inputText|sleep)")
             }
         } catch (e: NotRunning) {
             throw e
