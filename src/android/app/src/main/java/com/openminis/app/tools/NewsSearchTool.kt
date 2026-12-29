@@ -282,7 +282,7 @@ object NewsSearchTool {
      * Parse a Google News RSS document. Pure JDK DOM, no Android APIs — the
      * JVM unit tests call this directly with a fixture string.
      */
-    internal fun parseRss(xml: String): List<NewsItem> {
+    internal fun parseRss(xml: String, stripSourceSuffix: Boolean = true): List<NewsItem> {
         if (xml.isBlank()) return emptyList()
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
@@ -316,7 +316,9 @@ object NewsSearchTool {
             val splitAt = rawTitle.lastIndexOf(" - ")
             val inferred = if (splitAt > 0) rawTitle.substring(splitAt + 3).trim() else ""
             val source = sourceTag.ifBlank { inferred.ifBlank { "新闻来源" } }
-            val title = if (splitAt > 0 && inferred.isNotEmpty() && inferred == source) {
+            // 兜底源（中新网 RSS）没有 <source> 标签，标题里的 " - " 是正文的一部分，
+            // 不能按 Google News 的规则当来源后缀剥掉。
+            val title = if (stripSourceSuffix && splitAt > 0 && inferred.isNotEmpty() && inferred == source) {
                 rawTitle.substring(0, splitAt)
             } else {
                 rawTitle

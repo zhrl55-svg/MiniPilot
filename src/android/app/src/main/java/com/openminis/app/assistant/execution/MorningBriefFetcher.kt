@@ -2,11 +2,14 @@ package com.openminis.app.assistant.execution
 
 import android.content.Context
 import com.openminis.app.logging.AppLogger
+import com.openminis.app.network.NetworkHttp
 import com.openminis.app.tools.NewsSearchTool
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -26,10 +29,18 @@ import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 晨报快路径的现场抓取器：天气（复用 WeatherFastAnswer）、新闻（Google News RSS）、
- * 行情（新浪 hq.sinajs.cn）。每类失败返回 null，由调用方省略该类；整个抓取有总时间预算。
+ * 晨报快路径的现场抓取器：天气（复用 WeatherFastAnswer）、新闻（Google News RSS +
+ * 国内直连兜底）、行情（新浪 hq.sinajs.cn）。每类失败返回 null，由调用方省略该类；
+ * 整个抓取有总时间预算。
+ *
+ * [2026-12-29] 新闻只剩天气和行情的现场：Google News RSS 三条查询同时
+ * `SocketTimeoutException`，播报稿里国内/国际新闻整段消失，而残缺结果又被当成
+ * 「当天缓存」锁住一整天。两处修在这里：
+ *  1. 每个类别多备一个国内直连源（中新网 RSS），与主源并发发，先到非空者胜出；
+ *  2. 抓取走 App 的网络路由层（`NetworkHttp`），和其余客户端一致。
  */
 internal object MorningBriefFetcher {
 
@@ -46,17 +57,58 @@ internal object MorningBriefFetcher {
     private const val DAY_MS = 24 * 60 * 60 * 1000L
     private const val FUTURE_SKEW_MS = 5 * 60 * 1000L
 
-    /** 三类抓取的总时间预算：到点返回已拿到的类别（或 null 降级）。 */
-    internal const val FETCH_BUDGET_MS = 8_000L
+    /** 国内直连的新闻兜底源（中新网 RSS）：Google 在国内直连不稳定，实测可用。 */
+    private const val FALLBACK_RSS_BASE = "https://www.chinanews.com.cn/rss"
 
-    private val client = OkHttpClient.Builder()
+    /** 兜底源的来源名，写进 NewsItem.source。 */
+    private const val FALLBACK_SOURCE = "中新网"
+
+    /** 兜底源比主源晚起跑多久：主源正常时它还没开始，主源挂了它顶上。 */
+    private const val FALLBACK_DELAY_MS = 250L
+
+    /** 兜底源的时间窗放宽到 48 小时（更新节奏比主源慢）。 */
+    private const val FALLBACK_WINDOW_MS = 2 * DAY_MS
+
+    /** 网络策略 tag：新闻跟其它客户端一样走 Settings > Network 的路由。 */
+    private const val NETWORK_TAG = "news"
+
+    /** 三类抓取的总时间预算：到点返回已拿到的类别（或 null 降级）。 */
+    internal const val FETCH_BUDGET_MS = 10_000L
+
+    private val baseClient = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(4, TimeUnit.SECONDS)
         .callTimeout(5, TimeUnit.SECONDS)
         .build()
 
+    /** 兜底源走国内直连，实测单次 2.8–5.4 秒，超时比主源宽一截。 */
+    private val fallbackBaseClient = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(6_500, TimeUnit.MILLISECONDS)
+        .build()
+
     private val lineRegex = Regex("""var hq_str_(\w+)="([^"]*)"""")
     private val timeRegex = Regex("""\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}""")
+
+    /** 一个新闻源：URL + 允许的时间窗。 */
+    internal data class RssSource(val url: String, val windowMs: Long)
+
+    /** 命中的源和它给的条目。 */
+    internal data class RssHit(val source: RssSource, val items: List<NewsSearchTool.NewsItem>)
+
+    /** 一类新闻：Google News 关键词 + 国内直连兜底源。 */
+    internal data class NewsCategory(
+        val key: String,
+        val googleQuery: String,
+        val fallbackUrl: String,
+    )
+
+    internal val NEWS_CATEGORIES = listOf(
+        NewsCategory("domestic", "国内新闻", "$FALLBACK_RSS_BASE/scroll-news.xml"),
+        NewsCategory("intl", "国际新闻", "$FALLBACK_RSS_BASE/world.xml"),
+        NewsCategory("finance", "财经新闻", "$FALLBACK_RSS_BASE/finance.xml"),
+    )
 
     internal fun parseSinaMarket(raw: String): JSONObject {
         val aShare = JSONObject()
@@ -102,7 +154,7 @@ internal object MorningBriefFetcher {
             .header("User-Agent", SINA_UA)
             .get()
             .build()
-        val call = client.newCall(request)
+        val call = baseClient.newCall(request)
         cont.invokeOnCancellation { runCatching { call.cancel() } }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -150,49 +202,145 @@ internal object MorningBriefFetcher {
         }
     }
 
-    private suspend fun fetchRss(query: String, now: Long): List<NewsSearchTool.NewsItem>? =
-        suspendCancellableCoroutine { cont ->
-            val encoded = URLEncoder.encode("$query when:1d", StandardCharsets.UTF_8.name())
-            val url = "$RSS_BASE?q=$encoded&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", RSS_UA)
-                .header("Accept", "application/rss+xml, application/xml, text/xml")
-                .get()
-                .build()
-            val call = client.newCall(request)
-            cont.invokeOnCancellation { runCatching { call.cancel() } }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    AppLogger.warning(TAG, "rss $query failed: ${e.javaClass.simpleName}")
-                    if (cont.isActive) cont.resumeWith(Result.success(null))
-                }
+    private suspend fun fetchRss(
+        source: RssSource,
+        now: Long,
+        client: OkHttpClient,
+        sourceName: String,
+        stripSourceSuffix: Boolean = true,
+    ): List<NewsSearchTool.NewsItem>? = suspendCancellableCoroutine { cont ->
+        val request = Request.Builder()
+            .url(source.url)
+            .header("User-Agent", RSS_UA)
+            .header("Accept", "application/rss+xml, application/xml, text/xml")
+            .get()
+            .build()
+        val call = client.newCall(request)
+        cont.invokeOnCancellation { runCatching { call.cancel() } }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                // 已有胜者时这个源是被我们取消的，不算失败（否则日志全是假警报）。
+                if (call.isCanceled()) return
+                AppLogger.warning(TAG, "rss $sourceName failed: ${e.javaClass.simpleName}")
+                if (cont.isActive) cont.resumeWith(Result.success(null))
+            }
 
-                override fun onResponse(call: Call, response: Response) {
-                    val items = runCatching {
-                        response.use { r ->
-                            if (!r.isSuccessful) {
-                                AppLogger.warning(TAG, "rss $query HTTP ${r.code}")
-                                null
-                            } else {
-                                val xml = r.body?.bytes()?.toString(Charsets.UTF_8).orEmpty()
-                                NewsSearchTool.parseRss(xml)
-                                    .filter { it.publishedAt in (now - DAY_MS)..(now + FUTURE_SKEW_MS) }
-                                    .sortedByDescending { it.publishedAt }
-                                    .take(NEWS_LIMIT)
-                            }
+            override fun onResponse(call: Call, response: Response) {
+                val items = runCatching {
+                    response.use { r ->
+                        if (!r.isSuccessful) {
+                            AppLogger.warning(TAG, "rss $sourceName HTTP ${r.code}")
+                            null
+                        } else {
+                            val xml = r.body?.bytes()?.toString(Charsets.UTF_8).orEmpty()
+                            NewsSearchTool.parseRss(xml, stripSourceSuffix)
+                                .filter { it.publishedAt in (now - source.windowMs)..(now + FUTURE_SKEW_MS) }
+                                .map { if (sourceName == FALLBACK_SOURCE) it.copy(source = FALLBACK_SOURCE) else it }
+                                .sortedByDescending { it.publishedAt }
+                                .take(NEWS_LIMIT)
                         }
-                    }.getOrNull()
-                    if (cont.isActive) cont.resumeWith(Result.success(items))
+                    }
+                }.getOrNull()
+                if (cont.isActive) cont.resumeWith(Result.success(items))
+            }
+        })
+    }
+
+    /**
+     * 并发发往多个源，先返回非空结果的那个胜出；全部失败或都为空时返回 null。
+     *
+     * 第 2 个及以后的源晚 [fallbackDelayMs] 起跑：主源正常时它还没开始（主源赢），
+     * 主源超时/为空时它顶上，且不必等主源超时耗尽预算。
+     */
+    internal suspend fun firstNonEmpty(
+        sources: List<RssSource>,
+        fallbackDelayMs: Long,
+        fetch: suspend (RssSource) -> List<NewsSearchTool.NewsItem>?,
+    ): RssHit? = coroutineScope {
+        if (sources.isEmpty()) return@coroutineScope null
+        val winner = CompletableDeferred<RssHit?>()
+        val remaining = AtomicInteger(sources.size)
+        val jobs = sources.mapIndexed { index, source ->
+            async(Dispatchers.IO) {
+                try {
+                    if (index > 0) delay(fallbackDelayMs)
+                    val items = fetch(source)
+                    if (!items.isNullOrEmpty()) winner.complete(RssHit(source, items))
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // 单个源出错不影响其它源
+                } finally {
+                    if (remaining.decrementAndGet() == 0) winner.complete(null)
                 }
-            })
+            }
         }
+        val result = winner.await()
+        // 胜者已定，取消还在跑的慢源（不 await 它们，避免拖慢整次抓取）。
+        jobs.forEach { runCatching { it.cancel() } }
+        result
+    }
+
+    private fun googleUrl(query: String): String {
+        val encoded = URLEncoder.encode("$query when:1d", StandardCharsets.UTF_8.name())
+        return "$RSS_BASE?q=$encoded&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+    }
+
+    private suspend fun fetchCategory(
+        category: NewsCategory,
+        now: Long,
+        googleClient: OkHttpClient,
+        fallbackClient: OkHttpClient,
+    ): List<NewsSearchTool.NewsItem>? {
+        val primary = RssSource(googleUrl(category.googleQuery), DAY_MS)
+        val fallback = RssSource(category.fallbackUrl, FALLBACK_WINDOW_MS)
+        val hit = firstNonEmpty(listOf(primary, fallback), FALLBACK_DELAY_MS) { source ->
+            if (source.url == primary.url) {
+                fetchRss(source, now, googleClient, category.googleQuery)
+            } else {
+                fetchRss(source, now, fallbackClient, FALLBACK_SOURCE, stripSourceSuffix = false)
+            }
+        } ?: return null
+        val via = if (hit.source == primary) "google" else "fallback"
+        AppLogger.info(TAG, "news ${category.key} via=$via count=${hit.items.size}")
+        return hit.items
+    }
+
+    /**
+     * 跨类别去重：同一件事常同时出现在滚动新闻和专频里（兜底源是滚动流，
+     * 「特朗普再施压古巴」既在国内又在国际）。专频优先，滚动流靠后。
+     */
+    internal fun dedupeAcrossCategories(
+        domestic: List<NewsSearchTool.NewsItem>?,
+        intl: List<NewsSearchTool.NewsItem>?,
+        finance: List<NewsSearchTool.NewsItem>?,
+    ): Triple<List<NewsSearchTool.NewsItem>?, List<NewsSearchTool.NewsItem>?, List<NewsSearchTool.NewsItem>?> {
+        val seen = HashSet<String>()
+        fun take(items: List<NewsSearchTool.NewsItem>?): List<NewsSearchTool.NewsItem>? {
+            if (items == null) return null
+            val kept = items.filter { seen.add(normalizeTitle(it.title)) }
+            return kept.takeIf { it.isNotEmpty() }
+        }
+        val i = take(intl)
+        val f = take(finance)
+        val d = take(domestic)
+        return Triple(d, i, f)
+    }
+
+    /** 标题归一化：去掉空白后再比，中新网与 Google 的同一件事写法常常只差空格。 */
+    private fun normalizeTitle(title: String): String = title.replace(Regex("\\s+"), "").trim()
 
     private suspend fun fetchNews(now: Long): JSONObject? = coroutineScope {
-        val domestic = async(Dispatchers.IO) { fetchRss("国内新闻", now) }
-        val intl = async(Dispatchers.IO) { fetchRss("国际新闻", now) }
-        val finance = async(Dispatchers.IO) { fetchRss("财经新闻", now) }
-        newsBlock(domestic.await(), intl.await(), finance.await())
+        // 两个源都走 App 的网络路由层（Settings > Network 的本地入口）：App 进程内的
+        // 裸直连解析不了国内域名（2026-12-29 实测 chinanews 裸连 SocketException，
+        // 经本地入口 200），入口侧由它自己的 DNS 出网。
+        val googleClient = NetworkHttp.client(NETWORK_TAG, baseClient)
+        val fallbackClient = NetworkHttp.client(NETWORK_TAG, fallbackBaseClient)
+        val domestic = async(Dispatchers.IO) { fetchCategory(NEWS_CATEGORIES[0], now, googleClient, fallbackClient) }
+        val intl = async(Dispatchers.IO) { fetchCategory(NEWS_CATEGORIES[1], now, googleClient, fallbackClient) }
+        val finance = async(Dispatchers.IO) { fetchCategory(NEWS_CATEGORIES[2], now, googleClient, fallbackClient) }
+        val (d, i, f) = dedupeAcrossCategories(domestic.await(), intl.await(), finance.await())
+        newsBlock(d, i, f)
     }
 
     suspend fun fetch(context: Context, now: Long): JSONObject? {
@@ -259,6 +407,36 @@ internal object MorningBriefCache {
         return if (runCatching { JSONObject(text) }.isSuccess) text else null
     }
 
+    /**
+     * 当天缓存是否够完整：国内新闻和国际新闻都要在。
+     *
+     * [2026-12-29] 的现场就是这个洞：天气和行情抓到了，三条新闻全超时，这份残缺
+     * 缓存被当成「今天已经有了」，于是之后每次说早安都播不出新闻。
+     */
+    fun isComplete(json: String?): Boolean {
+        val obj = json
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?: return false
+        val news = obj.optJSONObject("news") ?: return false
+        return hasItems(news, "domestic") && hasItems(news, "intl")
+    }
+
+    private fun hasItems(news: JSONObject, key: String): Boolean =
+        news.optJSONArray(key)?.length()?.let { it > 0 } == true
+
+    /**
+     * 把新抓到的内容并进旧缓存：新值覆盖同名顶层键，旧缓存里这次没抓到的
+     * 键（天气/行情/某类新闻）保留。
+     */
+    fun merge(oldJson: String?, newJson: String): String {
+        val fresh = runCatching { JSONObject(newJson) }.getOrNull() ?: return newJson
+        val old = oldJson?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return fresh.toString()
+        val merged = JSONObject(old.toString())
+        fresh.keys().forEach { key -> merged.put(key, fresh.get(key)) }
+        return merged.toString()
+    }
+
     /** 唯一临时文件 + 同目录 rename 覆盖（原子）；失败时不直接写正式文件。 */
     fun write(dir: File, dateKey: String, json: String) {
         runCatching {
@@ -284,21 +462,44 @@ internal data class MorningBriefLoadResult(val json: String?, val fetched: Boole
 
 internal object MorningBriefLoader {
     private val mutex = Mutex()
+
+    /** 同一天重抓的冷却：用户连着说几次「早上好」不该每次都重抓一遍。 */
+    private const val RETRY_COOLDOWN_MS = 10 * 60 * 1000L
+    private val lastRetryAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** 测试用：清掉重试冷却状态。 */
+    internal fun resetRetryState() {
+        lastRetryAt.clear()
+    }
+
     suspend fun loadOrFetch(
         dir: File,
         dateKey: String,
         fetch: suspend () -> JSONObject?,
     ): MorningBriefLoadResult = mutex.withLock {
-        MorningBriefCache.read(dir, dateKey)?.let { return@withLock MorningBriefLoadResult(it, false) }
+        val cached = MorningBriefCache.read(dir, dateKey)
+        if (cached != null && MorningBriefCache.isComplete(cached)) {
+            return@withLock MorningBriefLoadResult(cached, false)
+        }
+        // 缓存不完整：冷却期内直接复用旧内容，别每次开口都重抓。
+        val nowMs = System.currentTimeMillis()
+        if (cached != null && nowMs - (lastRetryAt[dateKey] ?: 0L) < RETRY_COOLDOWN_MS) {
+            return@withLock MorningBriefLoadResult(cached, false)
+        }
+        lastRetryAt[dateKey] = nowMs
         val fresh = try {
             fetch()
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
             null
-        } ?: return@withLock MorningBriefLoadResult(null, false)
-        val json = fresh.toString()
-        MorningBriefCache.write(dir, dateKey, json)
-        MorningBriefLoadResult(json, true)
+        }
+        if (fresh == null) {
+            // 重抓失败：仍返回旧缓存（哪怕只有天气和行情），总比什么都不播好。
+            return@withLock MorningBriefLoadResult(cached, false)
+        }
+        val merged = MorningBriefCache.merge(cached, fresh.toString())
+        MorningBriefCache.write(dir, dateKey, merged)
+        MorningBriefLoadResult(merged, true)
     }
 }
