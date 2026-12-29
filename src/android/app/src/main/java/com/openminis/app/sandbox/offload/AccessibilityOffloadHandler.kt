@@ -789,6 +789,7 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         // Capture the target before the click: a successful tap often replaces
         // the node (new activity, dialog dismissed), leaving it stale.
         val target = targetJson(n)
+        containerGuard(args, n, nodeId = nodeId, fingerprint = args.get("expect-fingerprint"))?.let { return it }
         val (clicked, via) = performTapOnNode(svc, n, args)
         if (!clicked) {
             return err(args, "ACTION_FAILED", "click failed on node $nodeId and coordinate fallback")
@@ -911,6 +912,64 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
     }
 
     /**
+     * Refuses a tap on an *aggregate container*.
+     *
+     * A container (the list of a settings screen, a card, a section) often
+     * carries no text of its own and shows the words of its children. Tapping
+     * it lands on whatever sits at its centre — on a settings list that is an
+     * arbitrary row, so the agent silently navigates somewhere it never
+     * asked for. Refusing is the honest answer: the target names a group,
+     * not a thing.
+     *
+     * The guard stays narrow on purpose. A clickable row, a node with a
+     * clickable ancestor (where the tap would actually land), and a passive
+     * node with a label of its own are all legitimate targets and pass.
+     */
+    private fun containerGuard(
+        args: OffloadArgs,
+        n: AccessibilityNodeInfo,
+        nodeId: String?,
+        fingerprint: String?,
+    ): NativeOffloadResult? {
+        val own = try { A11yLabels.ownLabel(n) } catch (_: Throwable) { "" }
+        // "Pressable", not "actionable": a scrollable list can be scrolled but
+        // is not a thing to press — its centre is an arbitrary child.
+        val actionable = A11yLabels.isPressable(n)
+        val hasActionableAncestor = hasActionableAncestor(n)
+        if (!A11yGrounding.isAggregateContainer(own, actionable, hasActionableAncestor)) return null
+        val role = A11yLabels.roleOf(n.className?.toString())
+        val data = JSONObject()
+            .put("role", role)
+            .put("reason", "this element only aggregates its children's text; tapping it would hit an arbitrary child")
+            .put("hint", "tap a child instead: use the fingerprint of a specific row, or `tap text <label>`")
+        nodeId?.let { data.put("nodeId", it) }
+        fingerprint?.let { data.put("fingerprint", it) }
+        return errData(
+            args = args,
+            code = "CONTAINER_TARGET",
+            message = "refusing to tap an aggregate container (role=$role): it has no text of its own, so the click would land on an arbitrary child",
+            data = data,
+        )
+    }
+
+    /**
+     * True when one of the node's ancestors is clickable.
+     *
+     * A text inside a clickable row is not a container: the tap lands on the
+     * row, which is exactly what the agent wanted.
+     */
+    private fun hasActionableAncestor(n: AccessibilityNodeInfo): Boolean {
+        var cur = try { n.parent } catch (_: Throwable) { null }
+        var level = 0
+        while (cur != null && level <= TAP_ANCESTOR_DEPTH) {
+            if (A11yLabels.isPressable(cur)) return true
+            cur = try { cur.parent } catch (_: Throwable) { null }
+            level++
+        }
+        return false
+    }
+
+    /**
      * Re-resolves an element by its content fingerprint against the *live*
      * screen and taps it there.
      *
@@ -945,6 +1004,7 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         val before = probeBefore(svc, args)
         val beforeLabels = captureLabelsIfNeeded(svc, args)
         val target = targetJson(n)
+        containerGuard(args, n, nodeId = null, fingerprint = fp)?.let { return it }
         val (clicked, via) = performTapOnNode(svc, n, args)
         if (!clicked) {
             return err(args, "ACTION_FAILED", "click failed on fingerprint $fp and coordinate fallback")

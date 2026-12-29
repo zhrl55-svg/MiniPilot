@@ -119,4 +119,30 @@ class A11yGroundingSourceTest {
         assertTrue(manual.contains("--expect-text"))
         assertTrue(manual.contains("--ordinal"))
     }
+
+    @Test
+    fun `an aggregate container is refused instead of clicked`() {
+        // Tapping a list whose label is aggregated from its children lands on
+        // whatever sits at the container's centre — a silent wrong tap.
+        val tap = body("tapFingerprint")
+        assertTrue(
+            "the fingerprint tap must check the target before clicking",
+            tap.contains("containerGuard("),
+        )
+        val guard = body("containerGuard")
+        assertTrue(
+            "the guard must use the shared aggregate-container rule",
+            guard.contains("A11yGrounding.isAggregateContainer"),
+        )
+        assertTrue("a container target must be reported as such", guard.contains("CONTAINER_TARGET"))
+    }
+
+    @Test
+    fun `a node tap refuses an aggregate container too`() {
+        val tap = body("tapNode")
+        assertTrue(
+            "the node tap must check the target before clicking",
+            tap.contains("containerGuard("),
+        )
+    }
 }

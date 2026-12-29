@@ -144,6 +144,21 @@ object A11yLabels {
     }
 
     /**
+     * True when a tap on the node itself would press *something*.
+     *
+     * [isActionable] counts a scrollable container as actionable, because it
+     * can be scrolled. That is the wrong question when the question is "is
+     * this the thing to press": a scrollable list is not a button, and
+     * tapping it lands on whatever sits at its centre. So this narrower
+     * predicate answers the press question only.
+     */
+    fun isPressable(node: AccessibilityNodeInfo): Boolean = try {
+        node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
+    } catch (_: Throwable) {
+        false
+    }
+
+    /**
      * The distinct visible labels of a screen, for a tree-level diff.
      *
      * Only the node's *own* label counts: a clickable row has no text of its

@@ -1,6 +1,7 @@
 package com.openminis.app.accessibility
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -162,5 +163,30 @@ class A11yGroundingTest {
         val ordered = listOf(right, left)
         assertEquals(1, A11yGrounding.selectOrdinal(ordered, 1))
         assertEquals(0, A11yGrounding.selectOrdinal(ordered, 2))
+    }
+
+    @Test
+    fun `an aggregate container is refused as a tap target`() {
+        // A list whose own label is empty but which aggregates its children's
+        // words: tapping it lands on whatever happens to sit at its centre.
+        assertTrue(A11yGrounding.isAggregateContainer(ownLabel = "", actionable = false, hasActionableAncestor = false))
+    }
+
+    @Test
+    fun `a clickable row is not an aggregate container`() {
+        // Settings rows expose no text of their own and are clickable: they
+        // must keep working.
+        assertFalse(A11yGrounding.isAggregateContainer(ownLabel = "", actionable = true, hasActionableAncestor = false))
+    }
+
+    @Test
+    fun `a node with a clickable ancestor is not an aggregate container`() {
+        assertFalse(A11yGrounding.isAggregateContainer(ownLabel = "", actionable = false, hasActionableAncestor = true))
+    }
+
+    @Test
+    fun `a passive node with its own label is not an aggregate container`() {
+        // A status-bar label is passive but names itself.
+        assertFalse(A11yGrounding.isAggregateContainer(ownLabel = "4G", actionable = false, hasActionableAncestor = false))
     }
 }

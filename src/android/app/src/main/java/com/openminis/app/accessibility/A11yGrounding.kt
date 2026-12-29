@@ -159,6 +159,30 @@ object A11yGrounding {
     }
 
     /**
+     * True when the node is an *aggregate container*: a group that carries no
+     * text of its own and only shows the words of its children.
+     *
+     * Tapping such a container is a silent wrong tap — the click lands on
+     * whatever happens to sit at the container's centre, which is rarely what
+     * the agent meant. The list container of a settings screen is the
+     * classic case: its label reads like a sentence of every row on the
+     * page, so it matches many searches and its centre is an arbitrary row.
+     *
+     * Three things keep a node out of this category, because they all mean
+     * "this node is the thing to press":
+     * - the node is actionable itself (a clickable row, a switch, a slider);
+     * - the node has a clickable ancestor, which is where the tap would
+     *   actually land;
+     * - the node has a label of its own (a passive text label, a status-bar
+     *   caption) and therefore names a specific thing.
+     */
+    fun isAggregateContainer(
+        ownLabel: String,
+        actionable: Boolean,
+        hasActionableAncestor: Boolean,
+    ): Boolean = ownLabel.isBlank() && !actionable && !hasActionableAncestor
+
+    /**
      * 32-bit FNV-1a. Small, stable across processes and Android versions —
      * a fingerprint that depended on `String.hashCode` would be at the mercy
      * of the platform, and one that depended on object identity would be
