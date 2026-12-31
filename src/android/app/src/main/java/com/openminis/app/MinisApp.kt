@@ -677,6 +677,10 @@ class MinisApp : Application(), ImageLoaderFactory {
         // [morning-digest] 08:00–11:00 首次前台激活时总结短信与动态并主动提醒。
         runCatching { com.openminis.app.proactive.MorningDigestRunner.install(this) }
             .onFailure { Log.w("MinisApp", "morning digest install failed: ${it.message}") }
+        // [proactive-watch] 常驻「关注检查」：读 /var/minis/shared/proactive/watchlist.json，
+        // 按条目频率检查，有变化才通知 + 投「主动汇报」会话；不走 minis-scheduled。
+        runCatching { com.openminis.app.proactive.watch.ProactiveWatchScheduler.install(this) }
+            .onFailure { Log.w("MinisApp", "proactive watch install failed: ${it.message}") }
         } catch (t: Throwable) {
             // subsystemsInitialized stays false — MainActivity will show the
             // crash-share dialog rather than composing against unassigned

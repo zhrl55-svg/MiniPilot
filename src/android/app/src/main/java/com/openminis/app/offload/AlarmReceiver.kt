@@ -50,6 +50,13 @@ class AlarmReceiver : BroadcastReceiver() {
             } catch (t: Throwable) {
                 AppLogger.warning(TAG, "reminder rescheduleAll failed: ${t.message}")
             }
+            // [proactive-watch] The watchlist alarm is dropped on reboot/update
+            // like every other AlarmManager entry; re-arm it from watchlist.json.
+            try {
+                com.openminis.app.proactive.watch.ProactiveWatchScheduler.reschedule(context)
+            } catch (t: Throwable) {
+                AppLogger.warning(TAG, "proactive-watch reschedule failed: ${t.message}")
+            }
             // The wake-word service does not survive a reboot or an app
             // update, but it must NOT be started here. These broadcasts are
             // background foreground-service exemptions, so the start would

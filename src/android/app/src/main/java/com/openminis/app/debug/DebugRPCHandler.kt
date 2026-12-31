@@ -95,6 +95,8 @@ class DebugRPCHandler(private val context: Context) {
             // [T-android-debug-prefs-rpc] SharedPreferences read/write (DEV_TOOLS only;
             // each entry re-checks BuildConfig.DEV_TOOLS inside PrefsDebugMethods).
             in PrefsDebugMethods.names -> PrefsDebugMethods.dispatch(context.applicationContext, method, params)
+            // [proactive-watch] Built-in watchlist checker status / manual run (DEV_TOOLS only).
+            in ProactiveWatchDebugMethods.names -> ProactiveWatchDebugMethods.dispatch(context.applicationContext, method, params)
             "debug.subAgents.list" -> BackupDebugMethods.subAgentsList(context)
             "debug.subAgents.upsert" -> BackupDebugMethods.subAgentsUpsert(context, params)
             "debug.subAgents.delete" -> BackupDebugMethods.subAgentsDelete(context, params)

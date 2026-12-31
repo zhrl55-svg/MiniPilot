@@ -756,6 +756,8 @@ fun SessionListScreen(
     var editSession by remember { mutableStateOf<ChatSessionEntity?>(null) }
     var showBrowserSheet by remember { mutableStateOf(false) }
     var showBrowserSettings by remember { mutableStateOf(false) }
+    // [proactive-watch] 顶部「关注检查」状态行点开的详情弹窗。
+    var showProactiveWatchDialog by remember { mutableStateOf(false) }
     // Application context, not the Activity: the pool and every WebView it
     // builds must never pin this screen. DisposableEffect releases the
     // WebViews when the screen leaves composition — nothing else calls
@@ -999,6 +1001,10 @@ fun SessionListScreen(
                             )
                             // [FEAT-261021-07] Tailscale / proxy state; nothing when neither is set up.
                             NetworkStatusBadges(onOpen = onNetworkPageClick)
+                            // [proactive-watch] 常驻「关注检查」状态：让用户知道它在跑，点开看详情。
+                            com.openminis.app.ui.components.ProactiveWatchTopStatus(
+                                onClick = { showProactiveWatchDialog = true },
+                            )
                         }
                     }
                 },
@@ -1823,6 +1829,13 @@ fun SessionListScreen(
         com.openminis.app.ui.browser.BrowserSettingsSheet(
             tabPool = browserTabPool,
             onDismiss = { showBrowserSettings = false },
+        )
+    }
+
+    // [proactive-watch] 关注检查详情 / 立即检查
+    if (showProactiveWatchDialog) {
+        com.openminis.app.ui.components.ProactiveWatchDialog(
+            onDismissRequest = { showProactiveWatchDialog = false },
         )
     }
 }

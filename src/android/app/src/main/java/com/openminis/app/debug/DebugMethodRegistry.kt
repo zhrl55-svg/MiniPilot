@@ -44,6 +44,8 @@ object DebugMethodRegistry {
                 addAll(DEBUG_ONLY_METHODS)
                 // [T-android-debug-prefs-rpc] SharedPreferences read/write RPCs.
                 addAll(PrefsDebugMethods.specs)
+                // [proactive-watch] Built-in watchlist checker RPCs.
+                addAll(ProactiveWatchDebugMethods.specs)
                 // [T-034/N2] Governed pocket audit read-only RPC.
                 addAll(PocketAuditDebugMethods.specs)
                 // [A-stage] Write switch + task payment preference.

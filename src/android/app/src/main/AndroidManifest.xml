@@ -673,6 +673,13 @@
             android:name=".scheduled.ScheduledTaskAlarmReceiver"
             android:exported="false" />
 
+        <!-- [proactive-watch] AlarmManager target for the built-in watchlist
+             checker (reads /var/minis/shared/proactive/watchlist.json). Runs
+             the due checks in-process; independent of minis-scheduled. -->
+        <receiver
+            android:name=".proactive.watch.ProactiveWatchAlarmReceiver"
+            android:exported="false" />
+
         <!-- [T-android-user-ask-notify] Answers given in a user_ask notification
              (option buttons, Allow / Cancel, the "Other…" text reply). -->
         <receiver
