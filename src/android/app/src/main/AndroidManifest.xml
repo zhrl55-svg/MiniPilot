@@ -680,6 +680,13 @@
             android:name=".proactive.watch.ProactiveWatchAlarmReceiver"
             android:exported="false" />
 
+        <!-- [proactive-patrol] AlarmManager target for the built-in proactive
+             patrol (reads patrol.json + prompt.md). Single alarm, default twice
+             a day; independent of minis-scheduled. -->
+        <receiver
+            android:name=".proactive.patrol.PatrolAlarmReceiver"
+            android:exported="false" />
+
         <!-- [T-android-user-ask-notify] Answers given in a user_ask notification
              (option buttons, Allow / Cancel, the "Other…" text reply). -->
         <receiver

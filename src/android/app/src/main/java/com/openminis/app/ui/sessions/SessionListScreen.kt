@@ -758,6 +758,8 @@ fun SessionListScreen(
     var showBrowserSettings by remember { mutableStateOf(false) }
     // [proactive-watch] 顶部「关注检查」状态行点开的详情弹窗。
     var showProactiveWatchDialog by remember { mutableStateOf(false) }
+    // [proactive-patrol] 顶部「主动巡检」状态行点开的详情弹窗。
+    var showProactivePatrolDialog by remember { mutableStateOf(false) }
     // Application context, not the Activity: the pool and every WebView it
     // builds must never pin this screen. DisposableEffect releases the
     // WebViews when the screen leaves composition — nothing else calls
@@ -1212,6 +1214,22 @@ fun SessionListScreen(
                         // Leave space for bottom FAB row
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 96.dp),
                     ) {
+                        // [proactive-patrol] 常驻「主动巡检」状态行：TopAppBar 标题槽会被
+                        // 固定高度裁掉第三行（实测 2027-01-01 语义节点 bounds 为 0），
+                        // 所以放在列表内容区最上方；显示上次时间 / 本次结论，点开看详情。
+                        item(key = "proactive_patrol_status") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 2.dp),
+                            ) {
+                                com.openminis.app.ui.components.ProactivePatrolTopStatus(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { showProactivePatrolDialog = true },
+                                )
+                            }
+                        }
+
                         // T25: search-active path used to flatten the list and skip
                         // section headers entirely. Now reuses the same grouped
                         // rendering — `displayedSessions` is already filtered by
@@ -1836,6 +1854,13 @@ fun SessionListScreen(
     if (showProactiveWatchDialog) {
         com.openminis.app.ui.components.ProactiveWatchDialog(
             onDismissRequest = { showProactiveWatchDialog = false },
+        )
+    }
+
+    // [proactive-patrol] 主动巡检详情 / 立即巡检
+    if (showProactivePatrolDialog) {
+        com.openminis.app.ui.components.ProactivePatrolDialog(
+            onDismissRequest = { showProactivePatrolDialog = false },
         )
     }
 }

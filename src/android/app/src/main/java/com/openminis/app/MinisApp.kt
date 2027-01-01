@@ -681,6 +681,10 @@ class MinisApp : Application(), ImageLoaderFactory {
         // 按条目频率检查，有变化才通知 + 投「主动汇报」会话；不走 minis-scheduled。
         runCatching { com.openminis.app.proactive.watch.ProactiveWatchScheduler.install(this) }
             .onFailure { Log.w("MinisApp", "proactive watch install failed: ${it.message}") }
+        // [proactive-patrol] 主动巡检：常驻采集四块输入（任务/记忆/项目/会话），
+        // 按可改的规则文本判断值不值得汇报，值得才通知 + 投「主动汇报」会话。
+        runCatching { com.openminis.app.proactive.patrol.PatrolScheduler.install(this) }
+            .onFailure { Log.w("MinisApp", "proactive patrol install failed: ${it.message}") }
         } catch (t: Throwable) {
             // subsystemsInitialized stays false — MainActivity will show the
             // crash-share dialog rather than composing against unassigned

@@ -97,6 +97,8 @@ class DebugRPCHandler(private val context: Context) {
             in PrefsDebugMethods.names -> PrefsDebugMethods.dispatch(context.applicationContext, method, params)
             // [proactive-watch] Built-in watchlist checker status / manual run (DEV_TOOLS only).
             in ProactiveWatchDebugMethods.names -> ProactiveWatchDebugMethods.dispatch(context.applicationContext, method, params)
+            // [proactive-patrol] Built-in proactive patrol status / digest / run (DEV_TOOLS only).
+            in ProactivePatrolDebugMethods.names -> ProactivePatrolDebugMethods.dispatch(context.applicationContext, method, params)
             "debug.subAgents.list" -> BackupDebugMethods.subAgentsList(context)
             "debug.subAgents.upsert" -> BackupDebugMethods.subAgentsUpsert(context, params)
             "debug.subAgents.delete" -> BackupDebugMethods.subAgentsDelete(context, params)
