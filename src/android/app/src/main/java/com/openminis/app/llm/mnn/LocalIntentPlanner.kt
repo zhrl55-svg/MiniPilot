@@ -94,6 +94,16 @@ class LocalIntentPlanner {
         private set
 
     /**
+     * [m-20270102-003] P0-2：最近一次 [extractArgs] 的「尽力而为」提案参数 ——
+     * 模型解析出的部分参数 + [fillByRule] 从原话推导的填已有值（含失败时只剩
+     * 规则推导的情况）。调用方把它交给 [ProposalValidator.validateLocal] 做
+     * 结构化提案校验：通过则本地执行（不再因旧三类低置信整体回退云端），
+     * 不通过才回退。不含 tool_title。
+     */
+    var lastProposalArgs: JSONObject = JSONObject()
+        private set
+
+    /**
      * few-shot 示例。
      *
      * ★ 不能用「示例值」这类占位符：0.3B 会把占位符原样抄进输出
@@ -222,6 +232,7 @@ class LocalIntentPlanner {
     ): Extraction? {
         lastRaw = ""
         lastLowConfidence = null
+        lastProposalArgs = JSONObject()
         // tool_title 由规则从用户话截，不让模型生成 —— 它只是给用户看的摘要，
         // 而模型最容易在这里抄示例把参数抽歪。
         val slots = slotsOf(def)
@@ -235,6 +246,8 @@ class LocalIntentPlanner {
         val prompt = buildPrompt(userText, slots, def)
         var raw = model.generate(prompt) ?: run {
             // 模型一次输出都没给出来 —— 没有初稿可交，只留原因。
+            // [m-20270102-003] 规则推导的提案仍可能齐全（填已有值类），留给调用方校验。
+            lastProposalArgs = fillByRule(userText, slots) ?: JSONObject()
             lastLowConfidence = LowConfidenceDraft(
                 def.name, JSONObject(), LowConfidenceReason.GENERATION_FAILED, raw = "",
             )
@@ -251,6 +264,7 @@ class LocalIntentPlanner {
                 // raw 仍是第一轮的输出，提示里写的是第一轮的失败原因，不矛盾。
                 // （写 GENERATION_FAILED 会丢掉第一轮原因，还会让提示一边说
                 // 「模型没有输出」一边贴出第一轮输出，自相矛盾。）
+                lastProposalArgs = fillByRule(userText, slots) ?: JSONObject()
                 lastLowConfidence = LowConfidenceDraft(
                     def.name, JSONObject(), parsed.reason, raw = raw,
                 )
@@ -264,8 +278,9 @@ class LocalIntentPlanner {
             is ParseOutcome.Ok -> parsed.args
             is ParseOutcome.Failed -> {
                 val reason = parsed.reason
-                // 模型没救回来 —— 路径/网址这类「原文里就有」的槽位用规则兜底。
+                // 模型没救回来 —— 路径/网址/编辑串这类「原文里就有」的槽位用规则兜底。
                 fillByRule(userText, slots) ?: run {
+                    lastProposalArgs = JSONObject()
                     lastLowConfidence = LowConfidenceDraft(
                         def.name, JSONObject(), reason, raw = raw,
                     )
@@ -280,8 +295,10 @@ class LocalIntentPlanner {
             val k = parsedKeys.next()
             args.put(k, parsedArgs.optString(k))
         }
-        // 模型漏掉的路径/网址同样用规则补上（模型给了但被防抄检查丢掉的值也算漏）。
+        // 模型漏掉的路径/网址/编辑串同样用规则补上（模型给了但被防抄检查丢掉的值也算漏）。
         fillByRule(userText, slots, args)
+        // [m-20270102-003] P0-2：尽力而为的提案（模型值 + 规则推导值），供提案校验。
+        lastProposalArgs = JSONObject(args.toString())
         // 摘要最后算：它要用到上面填好的 path/url/command，
         // 所以是「动作 + 关键参数」而不是用户原话的前 N 个字。
         args.put("tool_title", AssistantFastPath.titleFor(def.name, args, userText))
@@ -297,6 +314,9 @@ class LocalIntentPlanner {
             // [m-20270101-002] 缺的是必填参数，但已抽出的部分参数是初稿 ——
             // 不丢弃，交给云端校验。tool_title 只是展示摘要，不是工具参数，不进初稿。
             val draftArgs = JSONObject(args.toString()).also { it.remove("tool_title") }
+            // [m-20270102-003] P0-2：同样留作提案校验的输入（自由生成文本槽位缺失
+            // → 校验 held → 回退云端并带初稿）。
+            lastProposalArgs = JSONObject(draftArgs.toString())
             lastLowConfidence = LowConfidenceDraft(
                 def.name, draftArgs, LowConfidenceReason.MISSING_REQUIRED,
                 missing = missing, raw = raw,
@@ -394,23 +414,24 @@ class LocalIntentPlanner {
      *
      * 用「词」而不是「子串」：`l` 是 `ls -la` 的子串，但显然不是用户要的命令。
      */
-    private fun isVerbatim(value: String, userText: String): Boolean {
-        val words = value.trim().split(WHITESPACE).filter { it.isNotBlank() }
-        if (words.isEmpty()) return false
-        val spoken = tokenize(userText)
-        return words.all { w -> spoken.any { it.equals(w, ignoreCase = true) } }
-    }
+    private fun isVerbatim(value: String, userText: String): Boolean =
+        isVerbatimValue(value, userText)
 
     private fun tokenize(text: String): List<String> =
         text.split(TOKEN_SPLIT).map { it.trim() }.filter { it.isNotBlank() }
 
     /**
-     * 规则兜底：路径 / 网址这类值原文里就有，模型只是偶尔把它吐坏。
+     * 规则兜底：路径 / 网址 / 编辑串这类值原文里就有，模型只是偶尔把它吐坏。
      *
-     * 只补这两个槽位 —— 它们是纯「复制粘贴」型的；content / old_string
-     * 那种要理解语义的值仍然只信模型，缺了就转云端。
+     * 只补「复制粘贴」型的槽位（path / url / command / old_string / new_string）——
+     * content 那种要理解语义的值仍然只信模型，缺了就回退（提案校验会 held）。
+     *
+     * [m-20270102-003] P0-2：从 private 改为 internal，并把 old_string / new_string
+     * 纳入规则推导 —— 「把 /tmp/a.txt 里的 a 改成 b」这类句子旧串/新串都在原话里，
+     * 模型输出坏了（not-json / 值不在原话 / 漏槽）也能由规则推导出合规提案，
+     * 不再因为旧三类低置信整体回退云端。
      */
-    private fun fillByRule(
+    internal fun fillByRule(
         userText: String,
         slots: List<String>,
         into: JSONObject? = null,
@@ -428,7 +449,34 @@ class LocalIntentPlanner {
             // 抽不出命令）时才用模型的值。
             ruleCommand(userText)?.let { out.put("command", it) }
         }
+        if (slots.contains("old_string") || slots.contains("new_string")) {
+            ruleEditStrings(userText)?.let { (old, newValue) ->
+                if (slots.contains("old_string") && out.optString("old_string").isBlank()) {
+                    out.put("old_string", old)
+                }
+                if (slots.contains("new_string") && out.optString("new_string").isBlank()) {
+                    out.put("new_string", newValue)
+                }
+            }
+        }
         return if (out.length() == 0) null else out
+    }
+
+    /**
+     * [m-20270102-003] file_edit 的规则兜底：从「把 X 里的 A 改成 B」「X 里的 A 改为 B」
+     * 「把 A 换成 B」这类说法里抽出 (old_string, new_string)。两个值都必须逐词来自
+     * 原话（规则只搬运原文，不编造），且不能相同；抽不出返回 null，交给模型/云端。
+     */
+    private fun ruleEditStrings(userText: String): Pair<String, String>? {
+        for (regex in EDIT_STRING_PATTERNS) {
+            val m = regex.find(userText) ?: continue
+            val old = m.groupValues[1].trim().trim('「', '」', '“', '”', '"', '\'')
+            val newValue = m.groupValues[2].trim().trim('「', '」', '“', '”', '"', '\'')
+            if (old.isBlank() || newValue.isBlank() || old == newValue) continue
+            if (!isVerbatimValue(old, userText) || !isVerbatimValue(newValue, userText)) continue
+            return old to newValue
+        }
+        return null
     }
 
     /**
@@ -487,8 +535,30 @@ class LocalIntentPlanner {
             return false
         }
 
+        /**
+         * [m-20270102-003] 逐词校验（与 [parseArgs] 的 verbatimSlots 同一判定）：
+         * 值的每个词都在用户原话里出现过。P0-2 的 [ProposalValidator] 复用这一份，
+         * 不另写一套。
+         */
+        fun isVerbatimValue(value: String, userText: String): Boolean {
+            val words = value.trim().split(WHITESPACE).filter { it.isNotBlank() }
+            if (words.isEmpty()) return false
+            val spoken = userText.split(TOKEN_SPLIT).map { it.trim() }.filter { it.isNotBlank() }
+            return words.all { w -> spoken.any { it.equals(w, ignoreCase = true) } }
+        }
+
         /** 路径：`/tmp/data.json`、`/var/minis/memory/GLOBAL.md`。 */
         private val PATH_REGEX = Regex("""/(?:[A-Za-z0-9_.\-~]+/)*[A-Za-z0-9_.\-~]+""")
+
+        /**
+         * [m-20270102-003] file_edit 的旧串/新串规则模式（按优先级）：
+         * 「把 … 里的 A 改成/改为/换成 B」「A 改成/替换为 B」。
+         */
+        private val EDIT_STRING_PATTERNS = listOf(
+            Regex("""(?:把|将)?[^，。；;]{0,40}?里的\s*([^\s，,。；;]+)\s*(?:改成|改为|换成|替换成|替换为|更改为|为)\s*([^\s，,。；;]+)"""),
+            Regex("""(?:把|将)\s*([^\s，,。；;]+)\s*(?:改成|改为|换成|替换成|替换为|更改为)\s*([^\s，,。；;]+)"""),
+            Regex("""([^\s，,。；;]+)\s*(?:改成|改为|替换成|替换为|更改为)\s*([^\s，,。；;]+)"""),
+        )
 
         /** 网址：`https://example.com/x`、`www.baidu.com`。 */
         private val URL_REGEX = Regex("""https?://\S+|\bwww\.[A-Za-z0-9.\-]+\S*""")

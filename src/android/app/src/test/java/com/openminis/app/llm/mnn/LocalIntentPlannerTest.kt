@@ -128,6 +128,27 @@ class LocalIntentPlannerTest {
     }
 
     @Test
+    fun `fillByRule derives old and new strings from the utterance`() {
+        val out = LocalIntentPlanner().fillByRule(
+            "把 /etc/hosts 里的 127.0.0.1 改成 0.0.0.0",
+            listOf("path", "old_string", "new_string"),
+        )
+        assertEquals("/etc/hosts", out!!.optString("path"))
+        assertEquals("127.0.0.1", out.optString("old_string"))
+        assertEquals("0.0.0.0", out.optString("new_string"))
+    }
+
+    @Test
+    fun `fillByRule does not invent edit strings the utterance lacks`() {
+        val out = LocalIntentPlanner().fillByRule(
+            "修改 /tmp/a.txt 里的内容", listOf("path", "old_string", "new_string"),
+        )
+        assertEquals("/tmp/a.txt", out!!.optString("path"))
+        assertTrue(out.optString("old_string").isEmpty())
+        assertTrue(out.optString("new_string").isEmpty())
+    }
+
+    @Test
     fun `low confidence hint appends after the base system prompt`() {
         val draft = LowConfidenceDraft(
             tool = "file_read",

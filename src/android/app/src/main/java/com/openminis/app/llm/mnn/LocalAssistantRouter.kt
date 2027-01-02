@@ -136,16 +136,22 @@ object LocalAssistantRouter {
      * 用**子序列**而不是子串：「记得我更喜欢简短回答」不是
      * 「记住我更喜欢简短回答」的子串，但去掉空格标点后是它的子序列 ——
      * 模型的措辞可以变，字不能凭空多出来。
+     *
+     * [m-20270102-003] P0-2：file_edit 的参数是 old_string / new_string，没有
+     * content 槽。旧实现一律要求 content 非空，导致通过了提案校验的 file_edit
+     * 提案也会在 isSafe 被当成 unsafe 打回云端。现在按槽位分开查：有 content
+     * 查 content（file_write / memory_write），有 old/new 串查 old/new 串
+     * （file_edit；new_string 为空是「删除 old_string」的合法写法），三类槽位
+     * 全空才拒绝。
      */
     private fun safeWrite(args: JSONObject, userText: String): Boolean {
         val content = args.optString("content", "")
-        if (content.isBlank()) return false
-        if (!derivedFrom(content, userText)) return false
-        // file_edit 用的是 old_string / new_string。
         val old = args.optString("old_string", "")
-        val new = args.optString("new_string", "")
-        if (old.isNotEmpty() && !derivedFrom(old, userText)) return false
-        if (new.isNotEmpty() && !derivedFrom(new, userText)) return false
+        val newValue = args.optString("new_string", "")
+        if (content.isBlank() && old.isBlank() && newValue.isBlank()) return false
+        if (content.isNotBlank() && !derivedFrom(content, userText)) return false
+        if (old.isNotBlank() && !derivedFrom(old, userText)) return false
+        if (newValue.isNotBlank() && !derivedFrom(newValue, userText)) return false
         return true
     }
 

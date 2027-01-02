@@ -3264,6 +3264,9 @@ class ChatViewModel(
      * can't bleed warnings into a fresh prompt.
      */
     private val toolLoopDetector = ToolLoopDetector()
+    // [m-20270102-003] P0-2 hold_repeats：上次失败的调用原样重提时拦一次（返回缓存失败
+    // 原因），再提一次放行；每次 runAgentLoop 成功/失败都会更新它。
+    private val proposalRepeatGuard = com.openminis.app.llm.mnn.ProposalValidator.RepeatGuard()
 
     /**
      * Cached reference to the lazily-created [BrowserTabPool] so
@@ -11850,8 +11853,20 @@ class ChatViewModel(
         val planner = com.openminis.app.llm.mnn.LocalIntentPlanner()
         val extraction = withContext(Dispatchers.IO) {
             planner.extractArgs(userText, toolDef, model)
-        } ?: return null
-        val args = JSONObject(extraction.args.toString())
+        }
+        // [m-20270102-003] P0-2：换招抽出来的参数同样过提案校验，held 就不换这一招。
+        val verdict = com.openminis.app.llm.mnn.ProposalValidator.validateLocal(
+            toolDef.name,
+            extraction?.args ?: planner.lastProposalArgs,
+            userText,
+            toolDef,
+        )
+        com.openminis.app.llm.mnn.AssistantFastPath.trace(
+            context,
+            "proposal[alternate]: tool=${toolDef.name} source=${if (extraction != null) "model" else "rule"} ${verdict.summary()}",
+        )
+        val approved = verdict as? com.openminis.app.llm.mnn.ProposalValidator.Verdict.Approved ?: return null
+        val args = JSONObject(approved.args.toString())
         val missing = spec.requiredSlots.filter { args.optString(it).isBlank() }
         if (missing.isNotEmpty()) return null
         if (args.optString("tool_title").isBlank()) {
@@ -11925,6 +11940,8 @@ class ChatViewModel(
         }
         // [m-20270102-003] P0-1：本轮的规则命中记录（写进诊断 rules 字段）。
         val ruleHits = mutableListOf<String>()
+        // [m-20270102-003] P0-2：本轮提案校验的结构化摘要（写进诊断 proposal 字段）。
+        var proposalSummary: String? = null
 
         if (decision is com.openminis.app.assistant.routing.RouteDecision.Cloud) {
             // [m-20270101-003] A2: 同目标语义 + 同包名的记录命中时，端侧直接重放，
@@ -12007,9 +12024,39 @@ class ChatViewModel(
             val extraction = withContext(Dispatchers.IO) {
                 planner.extractArgs(userText, def, model)
             }
-            if (extraction == null) {
+            // [m-20270102-003] P0-2 结构化提案校验（调用点①：本地 0.3B 抽参 / 规则兜底）：
+            // 不再把模型输出当字符串硬塞去执行，而是统一过 ProposalValidator ——
+            // 工具名白名单（路由选定且工具表有定义）、必填、类型、值来源（填已有值
+            // 逐词/子序列来自原话，规则推导值天然合规；自由生成文本必须可由原话推出）、
+            // 危险动作单独判定。通过 → 用校验后的结构化参数本地执行；held → 只有这一类
+            // （free-text-held 等）才整体回退云端，并带初稿提示交给云端校验。
+            val proposalInput = extraction?.args ?: planner.lastProposalArgs
+            val proposalVerdict = com.openminis.app.llm.mnn.ProposalValidator.validateLocal(
+                def.name, proposalInput, userText, def,
+            )
+            fastPath.trace(
+                context,
+                "proposal[local]: tool=${def.name} source=${if (extraction != null) "model" else "rule"} " +
+                    proposalVerdict.summary(),
+            )
+            proposalSummary = proposalVerdict.summary()
+            val proposalHeld = proposalVerdict as? com.openminis.app.llm.mnn.ProposalValidator.Verdict.Held
+            if (proposalHeld != null) {
                 val lowConfidence = planner.lastLowConfidence
-                val diagReason = lowConfidence?.let { "low-confidence:${it.reason.code}" } ?: "no-args"
+                    ?: com.openminis.app.llm.mnn.LocalIntentPlanner.LowConfidenceDraft(
+                        tool = local.capability,
+                        draftArgs = JSONObject(planner.lastProposalArgs.toString()),
+                        reason = if (proposalHeld.detail.contains(":missing")) {
+                            com.openminis.app.llm.mnn.LocalIntentPlanner.LowConfidenceReason.MISSING_REQUIRED
+                        } else {
+                            com.openminis.app.llm.mnn.LocalIntentPlanner.LowConfidenceReason.VALUE_NOT_IN_UTTERANCE
+                        },
+                        missing = proposalHeld.detail.split(",")
+                            .filter { it.endsWith(":missing") }
+                            .map { it.substringBefore(":") },
+                        raw = planner.lastRaw,
+                    )
+                val diagReason = "proposal-held:${proposalHeld.reason}"
                 fastPath.trace(
                     context,
                     "no-args: tool=${local.capability} reason=$diagReason raw=${planner.lastRaw.take(160)}",
@@ -12122,12 +12169,14 @@ class ChatViewModel(
                             fallbackReason = diagReason,
                         ),
                         rules = ruleHits.toList(),
+                        proposal = proposalSummary,
                     )
                     return false
                 }
             } else {
+            val approvedArgs = (proposalVerdict as com.openminis.app.llm.mnn.ProposalValidator.Verdict.Approved).args
             val merged = JSONObject(local.args.toString())
-            val modelArgs = extraction.args
+            val modelArgs = approvedArgs
             local.missingSlots.forEach { name ->
                 if (merged.optString(name).isBlank() && modelArgs.optString(name).isNotBlank()) {
                     merged.put(name, modelArgs.optString(name))
@@ -12356,6 +12405,7 @@ class ChatViewModel(
                 fallback = false,
             ),
             rules = ruleHits.toList(),
+            proposal = proposalSummary,
         )
 
         if (local.needsConfirmation) {
@@ -16329,6 +16379,57 @@ class ChatViewModel(
         assistantId: String,
         currentText: String,
     ): ToolExecutionResult {
+        // [m-20270102-003] P0-2 提案校验器（调用点②：云端 plan，executeTool 入口）。
+        // 执行前最后一道关：工具名白名单 + 必填 + 类型 + 空值/NUL，危险动作单独判定；
+        // 与既有 preflightValidateToolCall（调用前已查一次必填）及 Guard（审批）互补：
+        // held 的调用返回 refused 结果，绝不执行，诊断记原因。hold_repeats：上次失败的
+        // 同一调用（工具名 + 参数完全一致）原样重提只拦一次，返回缓存的失败原因。
+        var proposalArgsObject: JSONObject? = null
+        var proposalCallKey: String? = null
+        runCatching { JSONObject(argsJson) }.getOrNull()?.let { parsedArgs ->
+            proposalArgsObject = parsedArgs
+            val callKey = com.openminis.app.llm.mnn.ProposalValidator.callKey(name, parsedArgs)
+            proposalCallKey = callKey
+            val verdict = com.openminis.app.llm.mnn.ProposalValidator.validateCloud(
+                name, parsedArgs, agentTools,
+            )
+            val displayTitle = parsedArgs.optString("tool_title", name).ifBlank { name }
+            when (verdict) {
+                is com.openminis.app.llm.mnn.ProposalValidator.Verdict.Held -> {
+                    AppLogger.warning(
+                        "ProposalValidator",
+                        "HELD tool=$name id=$toolId reason=${verdict.reason} detail=${verdict.detail} :: ${verdict.summary()}",
+                    )
+                    return ToolExecutionResult(
+                        "Error: tool call held by ProposalValidator before execution; nothing was executed. " +
+                            "reason=${verdict.reason} detail=${verdict.detail} :: ${verdict.summary()}",
+                        false,
+                        toolTitle = displayTitle,
+                    )
+                }
+                is com.openminis.app.llm.mnn.ProposalValidator.Verdict.Approved -> {
+                    val cached = proposalRepeatGuard.check(callKey)
+                    if (cached != null) {
+                        AppLogger.info(
+                            "ProposalValidator",
+                            "REPEAT-HELD tool=$name id=$toolId cached=\"${cached.take(120)}\" :: ${verdict.summary()}",
+                        )
+                        return ToolExecutionResult(
+                            "Error: this exact call already failed and nothing changed; held once with the cached " +
+                                "failure reason (nothing was executed). Change the arguments or the approach before " +
+                                "retrying. Cached failure: $cached",
+                            false,
+                            toolTitle = displayTitle,
+                        )
+                    }
+                    AppLogger.info(
+                        "ProposalValidator",
+                        "APPROVED tool=$name id=$toolId :: ${verdict.summary()}",
+                    )
+                }
+            }
+        }
+
         // [T-guard] Classify and audit BEFORE any branch runs. What needs a
         // card is decided by ApprovalPolicy (ask / smart / auto, default
         // auto); the kill switch is `guard_enforce`. A call the policy frees
@@ -16393,7 +16494,7 @@ class ChatViewModel(
         // bridge, which is now where checkPermission runs.
         val toolTitle = try { JSONObject(argsJson).optString("tool_title", name) } catch (_: Exception) { name }
 
-        return when (name) {
+        val result = when (name) {
             AmapSearchTool.NAME -> {
                 // [T-mnn-local] 地点查询。同步 HTTP，放 IO 线程（executeTool 已在 IO 上下文）。
                 withContext(Dispatchers.IO) {
@@ -16607,6 +16708,17 @@ class ChatViewModel(
                 )
             else -> ToolExecutionResult("Unknown tool: $name", false)
         }
+        // [m-20270102-003] P0-2 hold_repeats：记录本次调用成败（成功清空缓存），
+        // 同一次失败后的原样重提在下一次入口被拦一次并返回这里的失败原因。
+        val guardKey = proposalCallKey
+        if (guardKey != null) {
+            if (result.success) {
+                proposalRepeatGuard.recordSuccess(guardKey)
+            } else {
+                proposalRepeatGuard.recordFailure(guardKey, result.output.take(300))
+            }
+        }
+        return result
     }
 
     /**
