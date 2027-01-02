@@ -353,4 +353,84 @@ class ProposalValidatorTest {
         assertNull("changed args are not held", guard.check(c))
         assertNotNull("identical args are held", guard.check(b))
     }
+
+    // ── integer 参数归一回归（m-20270102-006：Int as Long 必崩） ─────
+
+    private fun validateTimeout(value: Any?): Verdict {
+        val args = JSONObject().put("command", "echo ok")
+        if (value != null) args.put("timeout", value)
+        return ProposalValidator.validateCloud("shell_execute", args, tools)
+    }
+
+    @Test
+    fun `integer param accepts Int and normalises to Long without ClassCastException`() {
+        // 云端 JSON 解析整数实参的常态：org.json 产出 java.lang.Integer。
+        val fromJson = ProposalValidator.validateCloud(
+            "shell_execute", JSONObject("""{"command":"echo ok","timeout":30}"""), tools,
+        )
+        fromJson as Verdict.Approved
+        assertEquals(30L, fromJson.args.get("timeout") as Long)
+        assertTrue(fromJson.summary().contains("type:ok"))
+
+        val fromPut = validateTimeout(45)
+        fromPut as Verdict.Approved
+        assertEquals(45L, fromPut.args.get("timeout") as Long)
+        assertEquals(-7L, (validateTimeout(-7) as Verdict.Approved).args.get("timeout") as Long)
+    }
+
+    @Test
+    fun `integer param accepts Long Short Byte and BigInteger`() {
+        assertEquals(50L, (validateTimeout(50L) as Verdict.Approved).args.get("timeout") as Long)
+        assertEquals(20L, (validateTimeout(20.toShort()) as Verdict.Approved).args.get("timeout") as Long)
+        assertEquals(10L, (validateTimeout(10.toByte()) as Verdict.Approved).args.get("timeout") as Long)
+        assertEquals(
+            123456789012345L,
+            (validateTimeout(java.math.BigInteger("123456789012345")) as Verdict.Approved).args.get("timeout") as Long,
+        )
+        // 超出 Long 表示范围的 BigInteger：返回结构化 Bad（held）而不是溢出或抛异常。
+        val tooBig = validateTimeout(java.math.BigInteger("999999999999999999999999"))
+        assertTrue(tooBig is Verdict.Held)
+        assertEquals(ProposalValidator.REASON_TYPE_MISMATCH, (tooBig as Verdict.Held).reason)
+    }
+
+    @Test
+    fun `integer param handles integral and fractional Double and Float`() {
+        assertEquals(30L, (validateTimeout(30.0) as Verdict.Approved).args.get("timeout") as Long)
+        assertEquals(15L, (validateTimeout(15.0f) as Verdict.Approved).args.get("timeout") as Long)
+        // org.json 的 JSONObject.put 本身拒绝非有限 Double（抛 JSONException），这里测有限非整数。
+        for (badVal in listOf(30.5, 15.25f)) {
+            val v = validateTimeout(badVal)
+            assertTrue("$badVal must be held: $v", v is Verdict.Held)
+            assertEquals(ProposalValidator.REASON_TYPE_MISMATCH, (v as Verdict.Held).reason)
+        }
+    }
+
+    @Test
+    fun `integer param handles integer string decimal string non-numeric string and null`() {
+        assertEquals(30L, (validateTimeout("30") as Verdict.Approved).args.get("timeout") as Long)
+        assertEquals(-12L, (validateTimeout("  -12  ") as Verdict.Approved).args.get("timeout") as Long)
+        // 带小数字符串与非数字字符串 → type-mismatch held，不抛异常。
+        for (s in listOf("30.5", "soon", "", "NaN", "Infinity")) {
+            val v = validateTimeout(s)
+            assertTrue("string '$s' must be held: $v", v is Verdict.Held)
+            assertEquals(ProposalValidator.REASON_TYPE_MISMATCH, (v as Verdict.Held).reason)
+        }
+        // 可选 integer 参数为 null（JSONObject.NULL 或 Kotlin null 不 put）：跳过校验、不写入归一结果。
+        val explicitNull = validateTimeout(JSONObject.NULL)
+        assertTrue("explicit null on optional param approved: $explicitNull", explicitNull is Verdict.Approved)
+        assertFalse((explicitNull as Verdict.Approved).args.has("timeout"))
+        assertTrue(validateTimeout(null) is Verdict.Approved)
+
+        // 必填 integer 参数为 null → missing-required（不崩溃）。
+        val reqIntDef = AgentToolDefinition(
+            name = "shell_execute", description = "Run shell",
+            parameters = mapOf("command" to param("string"), "timeout" to param("integer")),
+            required = listOf("command", "timeout"),
+        )
+        val reqNull = ProposalValidator.validateCloud(
+            "shell_execute", JSONObject().put("command", "ls").put("timeout", JSONObject.NULL), listOf(reqIntDef),
+        )
+        assertTrue(reqNull is Verdict.Held)
+        assertEquals(ProposalValidator.REASON_MISSING_REQUIRED, (reqNull as Verdict.Held).reason)
+    }
 }

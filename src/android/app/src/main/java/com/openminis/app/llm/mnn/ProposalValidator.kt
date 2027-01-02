@@ -346,10 +346,21 @@ object ProposalValidator {
                 } else value
             }
             "integer" -> when {
-                value is Int || value is Long -> value as Long
+                value is Byte || value is Short || value is Int || value is Long -> (value as Number).toLong()
+                value is java.math.BigInteger -> try {
+                    value.longValueExact()
+                } catch (e: ArithmeticException) {
+                    return TypedResult.Bad("not-integer")
+                }
                 value is Number -> {
                     val d = value.toDouble()
-                    if (d == Math.rint(d)) d.toLong() else return TypedResult.Bad("not-integer")
+                    // 拒绝非整数、NaN/Infinity 及超出 Long 范围的浮点（避免 toLong() 静默饱和）。
+                    if (!d.isFinite() || d != Math.rint(d) ||
+                        d < -9223372036854775808.0 || d >= 9223372036854775808.0
+                    ) {
+                        return TypedResult.Bad("not-integer")
+                    }
+                    d.toLong()
                 }
                 value is String && value.trim().matches(Regex("""-?\d+""")) -> value.trim().toLongOrNull()
                     ?: return TypedResult.Bad("not-integer")
