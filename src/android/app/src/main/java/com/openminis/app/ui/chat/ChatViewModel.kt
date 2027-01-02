@@ -11925,18 +11925,37 @@ class ChatViewModel(
                 }
             }",
         )
+        // [m-20270102-004] P1-1：有类型的两级路由结果（目的 → 动作 + 两级概率 +
+        // 阈值 + fallback 原因）。旧 route 行保持原样，新行独立可读。
+        val typedDecision = when (val d = decision) {
+            is com.openminis.app.assistant.routing.RouteDecision.Local -> d.typed
+            is com.openminis.app.assistant.routing.RouteDecision.Cloud -> d.typed
+        }
+        typedDecision?.let { fastPath.trace(context, it.traceLine()) }
         // [m-20270102-003] P0-1 不对称置信门：路由阶段的两档门记录（低门=继续本地，
         // 高门=结束本地/回退云端）。与上面一行分开写，旧格式的 route 行保持不变。
         when (val d = decision) {
             is com.openminis.app.assistant.routing.RouteDecision.Local ->
                 fastPath.trace(context, com.openminis.app.llm.mnn.FastPathController.routeTrace(d.score))
             is com.openminis.app.assistant.routing.RouteDecision.Cloud ->
-                fastPath.trace(
-                    context,
-                    com.openminis.app.llm.mnn.FastPathController.routeTrace(
-                        d.ranked.firstOrNull()?.score ?: 0, prefix = "gate: cloud",
-                    ),
-                )
+                if (d.reason.startsWith("typed-")) {
+                    // [m-20270102-004] P1-1：typed 两级路由的固定 fallback（最高叶子
+                    // 概率 < 阈值 / 缺失分支）。不是低门拒绝，单独一行写清去向。
+                    fastPath.trace(
+                        context,
+                        "gate: typed score=${d.ranked.firstOrNull()?.score ?: 0} " +
+                            "low=${com.openminis.app.llm.mnn.FastPathController.GATE_LOW} " +
+                            "high=${com.openminis.app.llm.mnn.FastPathController.GATE_HIGH} " +
+                            "-> fallback(cloud) reason=${d.reason}",
+                    )
+                } else {
+                    fastPath.trace(
+                        context,
+                        com.openminis.app.llm.mnn.FastPathController.routeTrace(
+                            d.ranked.firstOrNull()?.score ?: 0, prefix = "gate: cloud",
+                        ),
+                    )
+                }
         }
         // [m-20270102-003] P0-1：本轮的规则命中记录（写进诊断 rules 字段）。
         val ruleHits = mutableListOf<String>()

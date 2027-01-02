@@ -15,12 +15,16 @@ sealed class RouteDecision {
         val ranked: List<RouteMatch> = emptyList(),
         val summary: String = "",
         val ambiguousTime: Boolean = false,
+        /** [m-20270102-004] P1-1：有类型的两级路由结果（目的 → 动作）。 */
+        val typed: TypedRouteDecider.TypedDecision? = null,
     ) : RouteDecision()
 
     data class Cloud(
         val reason: String,
         val note: String? = null,
         val ranked: List<RouteMatch> = emptyList(),
+        /** [m-20270102-004] P1-1：有类型的两级路由结果（目的 → 动作）。 */
+        val typed: TypedRouteDecider.TypedDecision? = null,
     ) : RouteDecision()
 }
 
@@ -43,16 +47,28 @@ class AssistantRouter(
             return RouteDecision.Cloud("internal-message")
         }
         val ranked = AssistantRouteMatcher.rank(userText, routes, limit = 3)
+        // [m-20270102-004] P1-1：有类型的两级路由（目的 → 动作）+ threshold_choice。
+        // 只做归一化，不改路由分公式与 MIN_SCORE。缺失分支（目的组没有本地分支 /
+        // capability 或 action 不在注册表）与「最高叶子概率 < 阈值」一律固定
+        // fallback 云端（fail closed，不猜）——路由本身永远不执行工具。
+        val typed = TypedRouteDecider.decide(ranked)
         val best = ranked.firstOrNull()
-            ?: return RouteDecision.Cloud("no-match")
+            ?: return RouteDecision.Cloud("no-match", typed = typed)
         if (best.score < AssistantRouteMatcher.MIN_SCORE) {
-            return RouteDecision.Cloud("low-confidence", ranked = ranked)
+            return RouteDecision.Cloud("low-confidence", ranked = ranked, typed = typed)
+        }
+        if (typed.fallback) {
+            return RouteDecision.Cloud(
+                "typed-${typed.fallbackReason ?: "fallback"}",
+                ranked = ranked,
+                typed = typed,
+            )
         }
 
         val capability = LocalCapabilityRegistry.get(best.route.capability)
-            ?: return RouteDecision.Cloud("unknown-capability", ranked = ranked)
+            ?: return RouteDecision.Cloud("unknown-capability", ranked = ranked, typed = typed)
         val action = capability.action(best.route.action)
-            ?: return RouteDecision.Cloud("unknown-action", ranked = ranked)
+            ?: return RouteDecision.Cloud("unknown-action", ranked = ranked, typed = typed)
 
         // [T-media-route-long-text] 媒体指令只接受短句 / 语音转写。一段长文本
         // 里提到「暂停音乐」或「播放轻音乐」不等于用户要控制播放器 —— 那是
@@ -62,7 +78,7 @@ class AssistantRouter(
             (userText.contains('\n') ||
                 AssistantRouteMatcher.normalizeText(userText).length > MEDIA_COMMAND_MAX_LENGTH)
         ) {
-            return RouteDecision.Cloud("long-text", ranked = ranked)
+            return RouteDecision.Cloud("long-text", ranked = ranked, typed = typed)
         }
 
         val extraction = extractor.extract(userText, best.route)
@@ -78,19 +94,19 @@ class AssistantRouter(
         if (capability.id in PATH_REQUIRED_WRITE_CAPABILITIES &&
             extraction.args.optString("path").isBlank()
         ) {
-            return RouteDecision.Cloud("no-args", note = "no-args", ranked = ranked)
+            return RouteDecision.Cloud("no-args", note = "no-args", ranked = ranked, typed = typed)
         }
         if (capability.id == "reminder" && action.name == "schedule" &&
             extraction.args.optString("at").isBlank() &&
             extraction.args.optLong("after", 0L) <= 0L
         ) {
-            return RouteDecision.Cloud("no-args", note = "no-args", ranked = ranked)
+            return RouteDecision.Cloud("no-args", note = "no-args", ranked = ranked, typed = typed)
         }
         if (capability.id == "scheduled_task" && action.name == "create" &&
             extraction.args.optString("at").isBlank() &&
             extraction.args.optLong("after", 0L) <= 0L
         ) {
-            return RouteDecision.Cloud("no-args", note = "no-args", ranked = ranked)
+            return RouteDecision.Cloud("no-args", note = "no-args", ranked = ranked, typed = typed)
         }
         val readOnly = action.readOnly
         val highRisk = action.risk == CapabilityRisk.HIGH
@@ -140,14 +156,14 @@ class AssistantRouter(
             if (userText.contains('\n') || discussingReadOnlyTopic ||
                 !looksLikeReadOnlyCommand(normalized, best, capability.id)
             ) {
-                return RouteDecision.Cloud("topic-mention", ranked = ranked)
+                return RouteDecision.Cloud("topic-mention", ranked = ranked, typed = typed)
             }
         }
 
         // A write route built only from a one-character/weak keyword is too
         // easy to trigger by accident. Let the stronger cloud agent handle it.
         if (!readOnly && !best.isStrong) {
-            return RouteDecision.Cloud("weak-write-match", ranked = ranked)
+            return RouteDecision.Cloud("weak-write-match", ranked = ranked, typed = typed)
         }
         if (extraction.ambiguous && !readOnly) {
             // An ambiguous time used to raise a confirmation card so the user
@@ -168,6 +184,7 @@ class AssistantRouter(
                 ranked = ranked,
                 summary = extraction.summary,
                 ambiguousTime = true,
+                typed = typed,
             )
         }
 
@@ -185,9 +202,10 @@ class AssistantRouter(
                     ranked = ranked,
                     summary = extraction.summary,
                     ambiguousTime = extraction.ambiguous,
+                    typed = typed,
                 )
             }
-            return RouteDecision.Cloud("no-args", note = "no-args", ranked = ranked)
+            return RouteDecision.Cloud("no-args", note = "no-args", ranked = ranked, typed = typed)
         }
 
         return RouteDecision.Local(
@@ -202,6 +220,7 @@ class AssistantRouter(
             ranked = ranked,
             summary = extraction.summary,
             ambiguousTime = extraction.ambiguous,
+            typed = typed,
         )
     }
 

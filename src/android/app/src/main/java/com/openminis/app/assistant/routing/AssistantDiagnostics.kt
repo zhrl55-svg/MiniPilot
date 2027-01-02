@@ -26,6 +26,8 @@ data class AssistantDecisionRecord(
     val rules: List<String> = emptyList(),
     /** [m-20270102-003] P0-2 提案校验结果（结构化 checks 摘要）。 */
     val proposal: String? = null,
+    /** [m-20270102-004] P1-1 有类型两级路由结果（JSON 文本），老记录没有这个字段。 */
+    val typed: String? = null,
 )
 
 /**
@@ -61,7 +63,13 @@ object AssistantDiagnostics {
         gate: GateInfo? = null,
         rules: List<String> = emptyList(),
         proposal: String? = null,
+        typed: TypedRouteDecider.TypedDecision? = null,
     ) {
+        // [m-20270102-004] P1-1：路由决策自带 typed 结果时自动落盘，调用点不必逐处传。
+        val effectiveTyped = typed ?: when (decision) {
+            is RouteDecision.Local -> decision.typed
+            is RouteDecision.Cloud -> decision.typed
+        }
         val top = JSONArray()
         ranked.take(3).forEach { m ->
             top.put(
@@ -106,6 +114,7 @@ object AssistantDiagnostics {
         }
         if (rules.isNotEmpty()) row.put("rules", JSONArray(rules))
         if (!proposal.isNullOrBlank()) row.put("proposal", proposal)
+        if (effectiveTyped != null) row.put("typed", effectiveTyped.toJson())
         append(context, row)
     }
 
@@ -206,6 +215,7 @@ object AssistantDiagnostics {
                 buildList { for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let(::add) }
             }.orEmpty(),
             proposal = if (o.isNull("proposal")) null else o.optString("proposal").takeIf { it.isNotBlank() },
+            typed = if (o.isNull("typed")) null else o.optJSONObject("typed")?.toString(),
         )
     }
 
