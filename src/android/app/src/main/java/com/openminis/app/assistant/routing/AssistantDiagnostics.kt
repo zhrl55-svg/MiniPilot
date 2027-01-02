@@ -20,6 +20,24 @@ data class AssistantDecisionRecord(
     val decision: String,
     val reason: String,
     val elapsedMs: Long,
+    /** [m-20270102-003] P0-1 两档门 / fallback 标记（JSON 文本），老记录没有这个字段。 */
+    val gate: String? = null,
+    /** [m-20270102-003] P0-1 命中的有序规则（如 ["R1:failure-next"]）。 */
+    val rules: List<String> = emptyList(),
+    /** [m-20270102-003] P0-2 提案校验结果（结构化 checks 摘要）。 */
+    val proposal: String? = null,
+)
+
+/**
+ * [m-20270102-003] P0-1 两档门的诊断快照：分数 + 低/高门 + 判定 + fallback 标记。
+ */
+data class GateInfo(
+    val low: Int,
+    val high: Int,
+    val routeScore: Int?,
+    val gate: String,
+    val fallback: Boolean = false,
+    val fallbackReason: String? = null,
 )
 
 /**
@@ -40,6 +58,9 @@ object AssistantDiagnostics {
         ranked: List<RouteMatch>,
         decision: RouteDecision,
         elapsedMs: Long,
+        gate: GateInfo? = null,
+        rules: List<String> = emptyList(),
+        proposal: String? = null,
     ) {
         val top = JSONArray()
         ranked.take(3).forEach { m ->
@@ -70,6 +91,21 @@ object AssistantDiagnostics {
             }
         }
         row.put("elapsedMs", elapsedMs)
+        // [m-20270102-003] P0-1：两档门分数与 fallback 标记、命中的规则序号。
+        if (gate != null) {
+            row.put(
+                "gate",
+                JSONObject()
+                    .put("low", gate.low)
+                    .put("high", gate.high)
+                    .put("routeScore", gate.routeScore ?: -1)
+                    .put("gate", gate.gate)
+                    .put("fallback", gate.fallback)
+                    .also { g -> gate.fallbackReason?.let { g.put("fallbackReason", it) } },
+            )
+        }
+        if (rules.isNotEmpty()) row.put("rules", JSONArray(rules))
+        if (!proposal.isNullOrBlank()) row.put("proposal", proposal)
         append(context, row)
     }
 
@@ -165,6 +201,11 @@ object AssistantDiagnostics {
             decision = o.optString("decision"),
             reason = o.optString("reason"),
             elapsedMs = o.optLong("elapsedMs"),
+            gate = o.optJSONObject("gate")?.toString(),
+            rules = o.optJSONArray("rules")?.let { arr ->
+                buildList { for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let(::add) }
+            }.orEmpty(),
+            proposal = if (o.isNull("proposal")) null else o.optString("proposal").takeIf { it.isNotBlank() },
         )
     }
 

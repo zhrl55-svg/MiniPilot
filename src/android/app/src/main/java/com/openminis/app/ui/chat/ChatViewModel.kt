@@ -10324,6 +10324,14 @@ class ChatViewModel(
 
                         if (handledLocally) {
                             AppLogger.info(TAG_STREAM, "send LOCAL FAST PATH handled; skipping cloud call")
+                            // [m-20270102-003] P0-1 R3：端侧处理期间用户又发了新消息（还在队列里）——
+                            // 先把新消息处理掉（drain），被让路重排到队尾的旧指令随后再跑，顺序是
+                            // 「新消息在前、旧决策在后」。
+                            if (_promptQueue.value.isNotEmpty()) {
+                                AppLogger.info(TAG_STREAM, "send LOCAL FAST PATH draining ${_promptQueue.value.size} queued prompt(s)")
+                                drainQueuedPrompts(provider, systemPrompt, fallbackProviders, activeFallbackStrategy)
+                                AppLogger.info(TAG_STREAM, "send LOCAL FAST PATH drained queued prompts")
+                            }
                         } else {
                         AppLogger.info(TAG_STREAM, "send runAgentLoop CALL")
                         // [m-20270101-002] 低置信初稿：拼进本次云端调用的 system
@@ -11721,6 +11729,33 @@ class ChatViewModel(
             return false
         }
         val fastPath = com.openminis.app.llm.mnn.AssistantFastPath
+        // [m-20270102-003] P0-1 规则 R2（盲区 / stall → 截图通道或停）：重放前先看这个包名
+        // 最近的屏幕健康状态。BLIND（自绘界面，无障碍看不见）→ 不盲点，转截图通道
+        // （本路径回退云端，由云端用 ui screenshot）；STALLED（连续动作屏幕没变）→ 停，
+        // 不再重放同一条。
+        when (com.openminis.app.sandbox.offload.A11yScreenHealth.stateOf(candidate.appPackage)) {
+            com.openminis.app.sandbox.offload.A11yScreenHealth.State.BLIND -> {
+                fastPath.trace(
+                    context,
+                    com.openminis.app.llm.mnn.FastPathController.ruleTrace(
+                        com.openminis.app.llm.mnn.FastPathController.Rule.R2_BLIND_OR_STALL,
+                        "package=${candidate.appPackage} state=BLIND -> screenshot channel (fallback cloud)",
+                    ),
+                )
+                return false
+            }
+            com.openminis.app.sandbox.offload.A11yScreenHealth.State.STALLED -> {
+                fastPath.trace(
+                    context,
+                    com.openminis.app.llm.mnn.FastPathController.ruleTrace(
+                        com.openminis.app.llm.mnn.FastPathController.Rule.R2_BLIND_OR_STALL,
+                        "package=${candidate.appPackage} state=STALLED -> stop (no replay, fallback cloud)",
+                    ),
+                )
+                return false
+            }
+            else -> Unit
+        }
         fastPath.trace(
             context,
             "replay: candidate plan id=${candidate.id} goal=「${goal.take(60)}」 package=${candidate.appPackage}",
@@ -11791,6 +11826,56 @@ class ChatViewModel(
         return true
     }
 
+    /**
+     * [m-20270102-003] P0-1 R1 换招（carry_on）：主路由抽参失败后，按 ranked 里的次优
+     * 路由换一个工具再抽一次参数。只换一次；换招得到的决策仍需走后面的确认/安全/执行
+     * 流程。没有可换的招、抽参失败或缺必填槽位时返回 null（调用方回退云端）。
+     */
+    private suspend fun tryAlternateLocalRoute(
+        userText: String,
+        ranked: List<com.openminis.app.assistant.routing.RouteMatch>,
+        triedCapabilities: Set<String>,
+        model: com.openminis.app.llm.mnn.LocalMnnModel,
+    ): com.openminis.app.assistant.routing.RouteDecision.Local? {
+        val tools = com.openminis.app.tools.AgentTools.makeAgentTools()
+        val alternate = com.openminis.app.llm.mnn.FastPathController.findAlternate(
+            ranked,
+            triedCapabilities,
+        ) { cap -> tools.firstOrNull { it.name == cap } } ?: return null
+        val (match, toolDef) = alternate
+        val capability = match.route.capability
+        val actionName = match.route.action
+        val spec = com.openminis.app.assistant.routing.LocalCapabilityRegistry
+            .action(capability, actionName) ?: return null
+        val planner = com.openminis.app.llm.mnn.LocalIntentPlanner()
+        val extraction = withContext(Dispatchers.IO) {
+            planner.extractArgs(userText, toolDef, model)
+        } ?: return null
+        val args = JSONObject(extraction.args.toString())
+        val missing = spec.requiredSlots.filter { args.optString(it).isBlank() }
+        if (missing.isNotEmpty()) return null
+        if (args.optString("tool_title").isBlank()) {
+            args.put("tool_title", com.openminis.app.llm.mnn.AssistantFastPath.titleFor(capability, args, userText))
+        }
+        val highRisk = spec.risk == com.openminis.app.assistant.routing.CapabilityRisk.HIGH
+        val needsConfirmation = when (match.route.confirm) {
+            com.openminis.app.assistant.routing.ConfirmMode.ALWAYS -> true
+            com.openminis.app.assistant.routing.ConfirmMode.NEVER -> false
+            com.openminis.app.assistant.routing.ConfirmMode.WRITE -> highRisk && !spec.reversible
+        }
+        return com.openminis.app.assistant.routing.RouteDecision.Local(
+            route = match.route,
+            capability = capability,
+            action = actionName,
+            args = args,
+            needsConfirmation = needsConfirmation,
+            needsModelExtraction = false,
+            missingSlots = emptySet(),
+            score = match.score,
+            ranked = ranked,
+        )
+    }
+
     private suspend fun runLocalAssistantFastPath(
         userText: String,
         sessionId: String,
@@ -11825,6 +11910,21 @@ class ChatViewModel(
                 }
             }",
         )
+        // [m-20270102-003] P0-1 不对称置信门：路由阶段的两档门记录（低门=继续本地，
+        // 高门=结束本地/回退云端）。与上面一行分开写，旧格式的 route 行保持不变。
+        when (val d = decision) {
+            is com.openminis.app.assistant.routing.RouteDecision.Local ->
+                fastPath.trace(context, com.openminis.app.llm.mnn.FastPathController.routeTrace(d.score))
+            is com.openminis.app.assistant.routing.RouteDecision.Cloud ->
+                fastPath.trace(
+                    context,
+                    com.openminis.app.llm.mnn.FastPathController.routeTrace(
+                        d.ranked.firstOrNull()?.score ?: 0, prefix = "gate: cloud",
+                    ),
+                )
+        }
+        // [m-20270102-003] P0-1：本轮的规则命中记录（写进诊断 rules 字段）。
+        val ruleHits = mutableListOf<String>()
 
         if (decision is com.openminis.app.assistant.routing.RouteDecision.Cloud) {
             // [m-20270101-003] A2: 同目标语义 + 同包名的记录命中时，端侧直接重放，
@@ -11839,6 +11939,17 @@ class ChatViewModel(
                 decision.ranked,
                 decision,
                 System.currentTimeMillis() - startedAt,
+                gate = com.openminis.app.assistant.routing.GateInfo(
+                    com.openminis.app.llm.mnn.FastPathController.GATE_LOW,
+                    com.openminis.app.llm.mnn.FastPathController.GATE_HIGH,
+                    decision.ranked.firstOrNull()?.score,
+                    com.openminis.app.llm.mnn.FastPathController.gateName(
+                        com.openminis.app.llm.mnn.FastPathController.gateFor(decision.ranked.firstOrNull()?.score ?: 0),
+                    ),
+                    fallback = true,
+                    fallbackReason = decision.reason,
+                ),
+                rules = ruleHits.toList(),
             )
             if (decision.note != null) {
                 pendingFastPathNote = fastPath.cloudHandoffNote(decision.note)
@@ -11851,6 +11962,15 @@ class ChatViewModel(
             val model = com.openminis.app.llm.mnn.LocalMnnModel.get(context)
             if (!model.abiSupported() || !model.isAvailable()) {
                 fastPath.trace(context, "no-args: model-unavailable")
+                fastPath.trace(
+                    context,
+                    com.openminis.app.llm.mnn.FastPathController.failureTrace(
+                        local.score,
+                        com.openminis.app.llm.mnn.FastPathController.FailureRoute.FALLBACK_CLOUD,
+                        "model-unavailable",
+                        false,
+                    ),
+                )
                 pendingFastPathNote = fastPath.cloudHandoffNote("no-args")
                 com.openminis.app.assistant.routing.AssistantDiagnostics.record(
                     context,
@@ -11862,6 +11982,17 @@ class ChatViewModel(
                         local.ranked,
                     ),
                     System.currentTimeMillis() - startedAt,
+                    gate = com.openminis.app.assistant.routing.GateInfo(
+                        com.openminis.app.llm.mnn.FastPathController.GATE_LOW,
+                        com.openminis.app.llm.mnn.FastPathController.GATE_HIGH,
+                        local.score,
+                        com.openminis.app.llm.mnn.FastPathController.gateName(
+                            com.openminis.app.llm.mnn.FastPathController.gateFor(local.score),
+                        ),
+                        fallback = true,
+                        fallbackReason = "model-unavailable",
+                    ),
+                    rules = ruleHits.toList(),
                 )
                 return false
             }
@@ -11888,19 +12019,113 @@ class ChatViewModel(
                 // 无输出）只留原因，不留初稿。
                 pendingLowConfidenceDraft = lowConfidence?.takeIf { it.draftArgs.length() > 0 || it.raw.isNotBlank() }
                 pendingFastPathNote = fastPath.cloudHandoffNote("no-args")
-                com.openminis.app.assistant.routing.AssistantDiagnostics.record(
-                    context,
-                    userText,
-                    local.ranked,
-                    com.openminis.app.assistant.routing.RouteDecision.Cloud(
-                        diagReason,
-                        "no-args",
+                // [m-20270102-003] P0-1 R1 有序规则：失败后不直接判 Cloud。
+                // 软门放行（50 <= 路由分 < 85）时先 carry_on 换一招（换工具再抽一次）；
+                // 换招成功就在本地做完，换招失败或没有可换的招（高门/硬门）才回退云端，
+                // 并在 trace 与诊断里写明两档门分数与 fallback 标记。
+                val triedCapabilities = setOf(local.capability)
+                val alternate = if (
+                    com.openminis.app.llm.mnn.FastPathController.gateFor(local.score) ==
+                    com.openminis.app.llm.mnn.FastPathController.Gate.SOFT
+                ) {
+                    com.openminis.app.llm.mnn.FastPathController.findAlternate(
                         local.ranked,
-                    ),
-                    System.currentTimeMillis() - startedAt,
-                )
-                return false
-            }
+                        triedCapabilities,
+                    ) { cap -> com.openminis.app.tools.AgentTools.makeAgentTools().firstOrNull { it.name == cap } }
+                } else {
+                    null
+                }
+                if (alternate != null) {
+                    val altMatch = alternate.first
+                    fastPath.trace(
+                        context,
+                        com.openminis.app.llm.mnn.FastPathController.ruleTrace(
+                            com.openminis.app.llm.mnn.FastPathController.Rule.R1_FAILURE_NEXT,
+                            "from=${local.capability}(score=${local.score}) -> switch to=" +
+                                "${altMatch.route.capability}(score=${altMatch.score})",
+                        ),
+                    )
+                    ruleHits += com.openminis.app.llm.mnn.FastPathController.ruleHit(
+                        com.openminis.app.llm.mnn.FastPathController.Rule.R1_FAILURE_NEXT,
+                    )
+                    val switched = tryAlternateLocalRoute(userText, local.ranked, triedCapabilities, model)
+                    if (switched != null) {
+                        fastPath.trace(
+                            context,
+                            com.openminis.app.llm.mnn.FastPathController.routeTrace(switched.score, prefix = "gate: alternate"),
+                        )
+                        pendingLowConfidenceDraft = null
+                        local = switched
+                    } else {
+                        val reason = "switch-failed:$diagReason"
+                        fastPath.trace(
+                            context,
+                            com.openminis.app.llm.mnn.FastPathController.failureTrace(
+                                local.score,
+                                com.openminis.app.llm.mnn.FastPathController.FailureRoute.FALLBACK_CLOUD,
+                                reason,
+                                true,
+                            ),
+                        )
+                        com.openminis.app.assistant.routing.AssistantDiagnostics.record(
+                            context,
+                            userText,
+                            local.ranked,
+                            com.openminis.app.assistant.routing.RouteDecision.Cloud(
+                                diagReason,
+                                "no-args",
+                                local.ranked,
+                            ),
+                            System.currentTimeMillis() - startedAt,
+                            gate = com.openminis.app.assistant.routing.GateInfo(
+                                com.openminis.app.llm.mnn.FastPathController.GATE_LOW,
+                                com.openminis.app.llm.mnn.FastPathController.GATE_HIGH,
+                                local.score,
+                                com.openminis.app.llm.mnn.FastPathController.gateName(
+                                    com.openminis.app.llm.mnn.FastPathController.gateFor(local.score),
+                                ),
+                                fallback = true,
+                                fallbackReason = reason,
+                            ),
+                            rules = ruleHits.toList(),
+                        )
+                        return false
+                    }
+                } else {
+                    fastPath.trace(
+                        context,
+                        com.openminis.app.llm.mnn.FastPathController.failureTrace(
+                            local.score,
+                            com.openminis.app.llm.mnn.FastPathController.FailureRoute.FALLBACK_CLOUD,
+                            diagReason,
+                            false,
+                        ),
+                    )
+                    com.openminis.app.assistant.routing.AssistantDiagnostics.record(
+                        context,
+                        userText,
+                        local.ranked,
+                        com.openminis.app.assistant.routing.RouteDecision.Cloud(
+                            diagReason,
+                            "no-args",
+                            local.ranked,
+                        ),
+                        System.currentTimeMillis() - startedAt,
+                        gate = com.openminis.app.assistant.routing.GateInfo(
+                            com.openminis.app.llm.mnn.FastPathController.GATE_LOW,
+                            com.openminis.app.llm.mnn.FastPathController.GATE_HIGH,
+                            local.score,
+                            com.openminis.app.llm.mnn.FastPathController.gateName(
+                                com.openminis.app.llm.mnn.FastPathController.gateFor(local.score),
+                            ),
+                            fallback = true,
+                            fallbackReason = diagReason,
+                        ),
+                        rules = ruleHits.toList(),
+                    )
+                    return false
+                }
+            } else {
             val merged = JSONObject(local.args.toString())
             val modelArgs = extraction.args
             local.missingSlots.forEach { name ->
@@ -11916,6 +12141,15 @@ class ChatViewModel(
             val stillMissing = required.filter { merged.optString(it).isBlank() }.toSet()
             if (stillMissing.isNotEmpty()) {
                 fastPath.trace(context, "no-args: missing=$stillMissing")
+                fastPath.trace(
+                    context,
+                    com.openminis.app.llm.mnn.FastPathController.failureTrace(
+                        local.score,
+                        com.openminis.app.llm.mnn.FastPathController.FailureRoute.FALLBACK_CLOUD,
+                        "low-confidence:missing-required",
+                        false,
+                    ),
+                )
                 // [m-20270101-002] 规则参数 + 模型参数拼起来仍缺必填槽位：把已拼出
                 // 的部分参数当作初稿交云端校验（同上，拼进 system prompt）。
                 // tool_title 只是展示摘要，不是工具参数，不进初稿。
@@ -11939,6 +12173,17 @@ class ChatViewModel(
                         local.ranked,
                     ),
                     System.currentTimeMillis() - startedAt,
+                    gate = com.openminis.app.assistant.routing.GateInfo(
+                        com.openminis.app.llm.mnn.FastPathController.GATE_LOW,
+                        com.openminis.app.llm.mnn.FastPathController.GATE_HIGH,
+                        local.score,
+                        com.openminis.app.llm.mnn.FastPathController.gateName(
+                            com.openminis.app.llm.mnn.FastPathController.gateFor(local.score),
+                        ),
+                        fallback = true,
+                        fallbackReason = "low-confidence:missing-required",
+                    ),
+                    rules = ruleHits.toList(),
                 )
                 return false
             }
@@ -11947,6 +12192,7 @@ class ChatViewModel(
                 needsModelExtraction = false,
                 missingSlots = emptySet(),
             )
+            }   // end of: else (extraction != null)
         }
 
         // [T-voice-wake-local-control] A headless turn (the wake conversation)
@@ -11983,9 +12229,70 @@ class ChatViewModel(
                 local.ranked,
                 cloud,
                 System.currentTimeMillis() - startedAt,
+                gate = com.openminis.app.assistant.routing.GateInfo(
+                    com.openminis.app.llm.mnn.FastPathController.GATE_LOW,
+                    com.openminis.app.llm.mnn.FastPathController.GATE_HIGH,
+                    local.score,
+                    com.openminis.app.llm.mnn.FastPathController.gateName(
+                        com.openminis.app.llm.mnn.FastPathController.gateFor(local.score),
+                    ),
+                    fallback = true,
+                    fallbackReason = "unsafe",
+                ),
+                rules = ruleHits.toList(),
             )
             pendingFastPathNote = fastPath.cloudHandoffNote("unsafe")
             return false
+        }
+
+        // [m-20270102-003] P0-1 规则 R3（执行前复核最新用户消息）：本地动作马上要执行了，
+        // 先看一眼有没有新消息还在排队。有就说明旧决策可能已经过时 —— 不立即执行旧决策，
+        // 把旧指令放回队尾（PROGRAMMATIC，不新增气泡），返回 true 让本轮结束；发送流程
+        // 随即 drain 队列：新消息先处理，旧指令随后再跑一遍。
+        //
+        // 排队来源：界面上手打的跟进是 USER；RPC / CLI / 其他会话转发进来的是
+        // PROGRAMMATIC（submitPrompt 的 headless 规则），两者都是「用户的新消息」；
+        // 只有定时任务火苗（isScheduledFire）是系统节拍，不参与复核。
+        val queuedNewerMessages = _promptQueue.value.count { !it.isScheduledFire }
+        if (com.openminis.app.llm.mnn.FastPathController.shouldDeferForNewerUserMessage(queuedNewerMessages)) {
+            fastPath.trace(
+                context,
+                com.openminis.app.llm.mnn.FastPathController.ruleTrace(
+                    com.openminis.app.llm.mnn.FastPathController.Rule.R3_RECHECK_LATEST,
+                    "$queuedNewerMessages newer user message queued -> defer old decision (tool=${local.capability}), new message first",
+                ),
+            )
+            com.openminis.app.assistant.routing.AssistantDiagnostics.record(
+                context,
+                userText,
+                local.ranked,
+                com.openminis.app.assistant.routing.RouteDecision.Cloud(
+                    "deferred-newer-user-message",
+                    null,
+                    local.ranked,
+                ),
+                System.currentTimeMillis() - startedAt,
+                gate = com.openminis.app.assistant.routing.GateInfo(
+                    com.openminis.app.llm.mnn.FastPathController.GATE_LOW,
+                    com.openminis.app.llm.mnn.FastPathController.GATE_HIGH,
+                    local.score,
+                    com.openminis.app.llm.mnn.FastPathController.gateName(
+                        com.openminis.app.llm.mnn.FastPathController.gateFor(local.score),
+                    ),
+                    fallback = false,
+                ),
+                rules = ruleHits.toList() + com.openminis.app.llm.mnn.FastPathController.ruleHit(
+                    com.openminis.app.llm.mnn.FastPathController.Rule.R3_RECHECK_LATEST,
+                ),
+            )
+            pendingLowConfidenceDraft = null
+            pendingFastPathNote = null
+            _promptQueue.value = _promptQueue.value + QueuedPrompt(
+                id = "deferred_${System.currentTimeMillis()}_${(Math.random() * 1_000_000).toInt()}",
+                text = userText,
+                origin = QueuedPromptOrigin.PROGRAMMATIC,
+            )
+            return true
         }
 
         val localExecutor = com.openminis.app.assistant.execution.LocalCapabilityExecutor(context)
@@ -12039,6 +12346,16 @@ class ChatViewModel(
             local.ranked,
             local,
             System.currentTimeMillis() - startedAt,
+            gate = com.openminis.app.assistant.routing.GateInfo(
+                com.openminis.app.llm.mnn.FastPathController.GATE_LOW,
+                com.openminis.app.llm.mnn.FastPathController.GATE_HIGH,
+                local.score,
+                com.openminis.app.llm.mnn.FastPathController.gateName(
+                    com.openminis.app.llm.mnn.FastPathController.gateFor(local.score),
+                ),
+                fallback = false,
+            ),
+            rules = ruleHits.toList(),
         )
 
         if (local.needsConfirmation) {
@@ -12920,6 +13237,10 @@ class ChatViewModel(
         // [T-android-dsml-leak] Resends spent on DeepSeek tool calls that
         // leaked into the reasoning channel (see DsmlLeak). Per run.
         var dsmlLeakRetries = 0
+        // [m-20270102-003] P0-1 R4 done 门（云端主链路侧）：上一批工具结果里是否有
+        // 失败，以及本 run 已经提醒过几次（[DoneGate.MAX_NUDGES]，防死循环）。
+        var lastToolBatchFailed = false
+        var doneGateNudges = 0
         // [T-android-scheduled-resume-nudge] Set when a scheduled fire was
         // inserted at a tool gap of THIS loop. If the model then answers it and
         // stops while the interrupted task is unfinished, one hidden resume
@@ -14701,6 +15022,29 @@ class ChatViewModel(
                         }
                     }
                 }
+                // [m-20270102-003] P0-1 R4：云端主链路 done 门。上一批工具失败后，
+                // 模型只回一句「done / 完成 / 好了」就想收尾 → 不给结束出口：注入一次
+                // 提醒，要求它重试/换招/说明失败原因（每次失败只提醒一次，第二次放行）。
+                if (com.openminis.app.agent.DoneGate.shouldNudge(lastToolBatchFailed, doneGateNudges, turnText)) {
+                    doneGateNudges += 1
+                    lastToolBatchFailed = false
+                    AppLogger.warning(
+                        TAG_STREAM,
+                        "[done-gate] turn=$turn bare \"${turnText.take(40)}\" after failed tool call — " +
+                            "nudging (nudge=$doneGateNudges/${com.openminis.app.agent.DoneGate.MAX_NUDGES})",
+                    )
+                    agentHistory.add(
+                        LLMMessage(
+                            role = LLMMessage.Role.USER,
+                            content = com.openminis.app.agent.DoneGate.REMINDER,
+                            contentParts = listOf(AgentContentPart.Text(com.openminis.app.agent.DoneGate.REMINDER)),
+                        ),
+                    )
+                    withContext(Dispatchers.Main) {
+                        updateAssistantMessage(assistantId, accumulatedText, true, allToolBlocks)
+                    }
+                    continue
+                }
                 withContext(Dispatchers.Main) {
                     updateAssistantMessage(assistantId, accumulatedText, false, allToolBlocks)
                 }
@@ -15657,6 +16001,10 @@ class ChatViewModel(
             }
             // Flatten in tool_use order, never completion order.
             for (parts in slotResults) parts?.let { resultParts.addAll(it) }
+            // [m-20270102-003] P0-1 R4：记下这一批工具里有没有失败结果，供下一轮 done 门判定。
+            lastToolBatchFailed = resultParts
+                .filterIsInstance<AgentContentPart.ToolResult>()
+                .any { it.isError }
 
             // [T-skill-store] Fold this batch into the run trace. The result
             // parts are the authority on success: a call blocked by the loop

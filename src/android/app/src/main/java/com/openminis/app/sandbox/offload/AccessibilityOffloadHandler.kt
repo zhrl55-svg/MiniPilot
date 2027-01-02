@@ -424,6 +424,8 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         if (arr.length() == 0) {
             when (val sig = screenSig(svc)) {
                 is ScreenSig.Blind -> {
+                    // [m-20270102-003] P0-1 R2: 记下这个包名的屏幕是盲区，快路径重放前会查。
+                    A11yScreenHealth.recordBlind(sig.packageName)
                     AppLogger.info(TAG, "ui dump A11Y_BLIND: foreground ${sig.packageName} exposes no nodes")
                     return errData(
                         args, "A11Y_BLIND",
@@ -1613,6 +1615,7 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
                     .put("steps", report)
                     .put("suggestion", "ui screenshot")
                     .put("totalMs", SystemClock.uptimeMillis() - t0)
+                A11yScreenHealth.recordBlind(baseline.packageName)
                 AppLogger.info(TAG, "seq A11Y_BLIND at step 1: foreground ${baseline.packageName} exposes no nodes")
                 return errData(args, "A11Y_BLIND", "step 1: a11y blind zone in ${baseline.packageName.ifBlank { "unknown" }}; use `ui screenshot`", body)
             }
@@ -1656,6 +1659,7 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
                             .put("steps", report)
                             .put("suggestion", "ui screenshot")
                             .put("totalMs", SystemClock.uptimeMillis() - t0)
+                        A11yScreenHealth.recordBlind(sig.packageName)
                         AppLogger.info(TAG, "seq A11Y_BLIND at step ${i + 1} ($op): foreground ${sig.packageName} exposes no nodes")
                         return errData(args, "A11Y_BLIND", "step ${i + 1} ($op): a11y blind zone in ${sig.packageName.ifBlank { "unknown" }}; use `ui screenshot`", body)
                     }
@@ -1672,6 +1676,9 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
                                 .put("stallK", stallK)
                                 .put("nodeCount", sig.nodeCount)
                                 .put("totalMs", SystemClock.uptimeMillis() - t0)
+                            A11yScreenHealth.recordStalled(
+                                svc.foregroundPackage().first.orEmpty().ifBlank { startPkg },
+                            )
                             AppLogger.info(TAG, "seq STALLED at step ${i + 1} ($op): screen unchanged after $stallK action steps")
                             return errData(args, "STALLED", "step ${i + 1} ($op): stalled — screen unchanged after $stallK action steps", body)
                         }
@@ -1681,6 +1688,11 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
             }
         }
         val totalMs = SystemClock.uptimeMillis() - t0
+        // [m-20270102-003] P0-1 R2: 整条 seq 成功 → 这个包名的屏幕恢复健康。
+        A11yScreenHealth.recordHealthy(
+            replayedPlan?.appPackage?.takeIf { it.isNotBlank() }
+                ?: svc.foregroundPackage().first.orEmpty().ifBlank { startPkg },
+        )
         // [m-20270101-003] A1: --name + --record 且本次成功执行 → 落一条记录。
         // 只在成功后记录；失败的运行不沉淀（失败的步骤序列不能当模板）。
         // 重放成功只刷新使用计数，不改模板。
