@@ -9947,8 +9947,88 @@ class ChatViewModel(
         // here — clearing at this point would strip the content out from under
         // a send that then bails on the context-check paths below.
         val trimmed = text.trim()
-        // While streaming, enqueue instead of silently dropping (iOS: send vs enqueuePrompt).
+        // While streaming, classify the incoming message as a floor interjection
+        // ([m-20270102-004] P1-3) before queueing it — STOP / REPLY / STEER / FOLD.
+        // Nothing is ever dropped silently: every branch writes an `interrupt[...]`
+        // trace line (fast-path log + [Interruption] AppLogger line); FOLD passes
+        // through to the normal enqueue below.
         if (_isStreaming.value) {
+            // Only a plain user utterance is an interjection: not the answer to a
+            // deferred user_ask card, not a scheduled fire, not an envelope
+            // (<scheduled_task>/<agent_callback>/<system-reminder>), not the child
+            // steer nudge, and not a sub-agent helper VM's own traffic.
+            val isInterjection = helperConfig == null &&
+                !userAskAnswer &&
+                trimmed.isNotEmpty() &&
+                com.openminis.app.scheduled.ScheduledTaskMarker.parse(text) == null &&
+                com.openminis.app.llm.mnn.LocalAssistantRouter.isPlainInstruction(text) &&
+                text.trim() != com.openminis.app.agent.jobs.HelperRunner.STEER_NUDGE_PROMPT
+            if (isInterjection) {
+                val floor = com.openminis.app.assistant.floor.InterruptionClassifier.classify(trimmed)
+                val brief = trimmed.take(40)
+                when (floor.kind) {
+                    com.openminis.app.assistant.floor.InterruptionClassifier.Kind.STOP -> {
+                        // STOP = full stop: drop anything still queued so the cancel
+                        // does not auto-resume the queue, then cancel the live turn.
+                        val dropped = _promptQueue.value.size
+                        if (dropped > 0) {
+                            _promptQueue.value = emptyList()
+                            _messages.value = _messages.value.filterNot { it.isQueued }
+                        }
+                        val line = "interrupt[stop]: text=「$brief」 reason=${floor.reason} " +
+                            "-> cancelStream() all-stop droppedQueued=$dropped"
+                        com.openminis.app.llm.mnn.AssistantFastPath.trace(context, line)
+                        AppLogger.info(TAG_STREAM, "[Interruption] $line sid=$activeSessionId")
+                        appendSystemInfo("已停止当前任务。", "info")
+                        cancelStream()
+                        return SubmitOutcome.Rejected("interrupted_stop")
+                    }
+                    com.openminis.app.assistant.floor.InterruptionClassifier.Kind.REPLY -> {
+                        // REPLY = progress question answered from LOCAL state only:
+                        // no queue entry, no cloud call, running turn untouched.
+                        val state = buildInterruptionProgressState()
+                        val answer = com.openminis.app.assistant.floor.InterruptionClassifier.progressAnswer(state)
+                        val line = "interrupt[reply]: text=「$brief」 reason=${floor.reason} " +
+                            "-> local progress answer (no cloud call) answer=「${answer.take(140)}」"
+                        com.openminis.app.llm.mnn.AssistantFastPath.trace(context, line)
+                        AppLogger.info(TAG_STREAM, "[Interruption] $line sid=$activeSessionId")
+                        // Persist a display-only assistant bubble (mirrors the voice / translate
+                        // local-answer rows): the user sees the answer in any view of this
+                        // session (screen, RPC chat.messages.list, notification), and it stays
+                        // out of agentHistory so the running loop's next model call never sees it.
+                        persistLocalInterjectionReply(answer)
+                        appendSystemInfo(answer, "info")
+                        return SubmitOutcome.Rejected("interrupted_reply")
+                    }
+                    com.openminis.app.assistant.floor.InterruptionClassifier.Kind.STEER -> {
+                        // STEER = interrupt and redirect: enqueue the new instruction,
+                        // then cancel the current turn — cancelStream sees the queued
+                        // prompt and auto-resumes it as the next turn.
+                        val before = _promptQueue.value.size
+                        enqueuePrompt(
+                            text,
+                            if (headless && !userAskAnswer) QueuedPromptOrigin.PROGRAMMATIC else QueuedPromptOrigin.USER,
+                            prefill,
+                            ownsComposer = !headless,
+                            ownAttachments = if (headless) headlessAttachments else emptyList(),
+                        )
+                        val enqueued = _promptQueue.value.size == before + 1
+                        val line = "interrupt[steer]: text=「$brief」 reason=${floor.reason} " +
+                            "-> enqueue + cancelStream() redirect enqueued=$enqueued"
+                        com.openminis.app.llm.mnn.AssistantFastPath.trace(context, line)
+                        AppLogger.info(TAG_STREAM, "[Interruption] $line sid=$activeSessionId")
+                        if (enqueued) cancelStream()
+                        return if (enqueued) SubmitOutcome.Queued
+                        else SubmitOutcome.Rejected("interrupted_steer_enqueue_declined")
+                    }
+                    com.openminis.app.assistant.floor.InterruptionClassifier.Kind.FOLD -> {
+                        val line = "interrupt[fold]: text=「$brief」 reason=${floor.reason} -> enqueue (pass through)"
+                        com.openminis.app.llm.mnn.AssistantFastPath.trace(context, line)
+                        AppLogger.info(TAG_STREAM, "[Interruption] $line sid=$activeSessionId")
+                        // fall through to the normal enqueue below
+                    }
+                }
+            }
             // enqueuePrompt has its own blank/attachment guard and returns Unit;
             // the queue length is the acceptance signal (iOS does the same).
             val before = _promptQueue.value.size
@@ -10415,6 +10495,74 @@ class ChatViewModel(
             }
         }
         return SubmitOutcome.Sent
+    }
+
+    /**
+     * [m-20270102-004] P1-3：把插话 REPLY 的本地进度回答落成一条 **displayOnly**
+     * 助手气泡（DB + 内存 _messages），不进 agentHistory、不触发任何云端请求。
+     */
+    private fun persistLocalInterjectionReply(answer: String) {
+        val parts = """[{"type":"text","displayOnly":true,"value":${
+            com.openminis.app.tools.TranslateLanguage.partsValue(answer)
+        }}]"""
+        viewModelScope.launch {
+            try {
+                val sid = ensureSession()
+                val row = chatRepository.appendMessage(sid, "assistant", parts)
+                withContext(Dispatchers.Main) {
+                    _messages.value = _messages.value + ChatMessage(
+                        id = row.id,
+                        role = "assistant",
+                        content = answer,
+                    )
+                }
+            } catch (t: Throwable) {
+                AppLogger.warning(TAG, "[Interruption] persist reply bubble failed: ${t.message}")
+            }
+        }
+    }
+
+    /**
+     * [m-20270102-004] P1-3：收集本机会话的进度状态，供 [InterruptionClassifier]
+     * 在收到进度类插话时**本地**直接回答（不调云端、不写 agentHistory）。
+     *
+     * 来源：本 VM 最后一条 assistant 消息的工具块（正在 RUNNING/PENDING 的一步
+     * 与上一个已结束的步），缺省时落到 [SessionActivityTracker] 的实时字段；已运行
+     * 秒数取当前 run 起点；排队数取 [_promptQueue]。
+     */
+    private fun buildInterruptionProgressState(): com.openminis.app.assistant.floor.InterruptionClassifier.ProgressState {
+        val tracker = com.openminis.app.service.SessionActivityTracker
+        val startedAt = tracker.currentRunStartedAtMs.value
+        val elapsed = startedAt?.let {
+            (android.os.SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) / 1000L
+        }
+        val lastAssistant = _messages.value.lastOrNull { it.role == "assistant" }
+        val runningBlock = lastAssistant?.toolBlocks?.lastOrNull {
+            it.kind == "tool_use" &&
+                (it.toolStatus == ToolBlockStatus.RUNNING || it.toolStatus == ToolBlockStatus.PENDING)
+        }
+        val lastDoneBlock = lastAssistant?.toolBlocks?.lastOrNull {
+            it.kind == "tool_use" && it.toolStatus != null &&
+                it.toolStatus != ToolBlockStatus.RUNNING && it.toolStatus != ToolBlockStatus.PENDING &&
+                it.toolStatus != ToolBlockStatus.STREAMING
+        }
+        return com.openminis.app.assistant.floor.InterruptionClassifier.ProgressState(
+            running = _isStreaming.value,
+            elapsedSeconds = elapsed,
+            currentToolTitle = runningBlock?.toolTitle?.takeIf { it.isNotBlank() }
+                ?: tracker.currentToolTitle.value,
+            currentToolName = runningBlock?.toolName?.takeIf { it.isNotBlank() }
+                ?: tracker.currentToolName.value,
+            toolRunning = runningBlock != null || tracker.isToolRunning.value,
+            lastToolTitle = lastDoneBlock?.toolTitle?.takeIf { it.isNotBlank() }
+                ?: tracker.lastToolTitle.value,
+            lastToolName = lastDoneBlock?.toolName?.takeIf { it.isNotBlank() }
+                ?: tracker.lastToolName.value,
+            lastToolOutcome = lastDoneBlock?.toolStatus?.name?.lowercase()
+                ?: tracker.lastToolStatus.value,
+            thinking = tracker.isThinking.value,
+            queued = _promptQueue.value.size,
+        )
     }
 
     /**
