@@ -104,6 +104,51 @@ object AssistantFastPath {
     }
 
     /**
+     * [m-20270101-002] 低置信初稿的云端提示：把「用户原话 + 本地初稿 + 低置信原因」
+     * 追加到本次云端调用的 system prompt 末尾。
+     *
+     * 只有本轮有效：调用方（ChatViewModel 的发送流程）在调云端主链路之前
+     * 把这段拼进传给 `runAgentLoop` 的 system prompt，用后即弃 —— 不进对话
+     * 历史、不进 agentHistory、不改 `runAgentLoop` 本身。没有初稿时调用方
+     * 不调这个函数，system prompt 保持字节不变（不影响 prompt cache）。
+     *
+     * 安全上最关键的一句写在提示里：初稿里的值一律不可信，云端必须按用户
+     * 原话重新推导全部参数，凡是不在原话里的值都视为占位符，必须丢弃。
+     * 工具名来自规则（可信），只有参数值是模型猜的（不可信）—— 提示里
+     * 把这两者的可信度分开说清楚。
+     */
+    fun lowConfidenceHint(
+        baseSystemPrompt: String?,
+        draft: LocalIntentPlanner.LowConfidenceDraft,
+        userText: String,
+    ): String {
+        val reasonText = when (draft.reason) {
+            LocalIntentPlanner.LowConfidenceReason.NOT_JSON ->
+                "模型输出不是完整 JSON，解析失败"
+            LocalIntentPlanner.LowConfidenceReason.MISSING_REQUIRED ->
+                "必填参数不全（缺：${draft.missing.joinToString("、")}）"
+            LocalIntentPlanner.LowConfidenceReason.VALUE_NOT_IN_UTTERANCE ->
+                "解析出的参数值都不在用户原话里（疑似模型编造或照抄示例）"
+            LocalIntentPlanner.LowConfidenceReason.GENERATION_FAILED ->
+                "端侧模型没有输出"
+        }
+        val draftJson = if (draft.draftArgs.length() > 0) {
+            draft.draftArgs.toString().take(500)
+        } else {
+            "（无结构化初稿）"
+        }
+        val rawLine = draft.raw.take(200).takeIf { it.isNotBlank() }?.let {
+            "\n模型原始输出（截断，未校验）：$it"
+        } ?: ""
+        val block = "[本地初稿 · 未校验 · 不可直接执行]\n" +
+            "用户原话：「${userText.take(200)}」\n" +
+            "端侧规则已选定工具 ${draft.tool}（工具名来自规则，可信），但端侧小模型抽参置信度低，原因：$reasonText。\n" +
+            "本地初稿参数（未校验，可能含占位值或凭空编造的值）：$draftJson$rawLine\n" +
+            "请按用户原话重新推导全部工具参数，不要直接采用初稿里的参数值；初稿里任何不在用户原话里出现的值都视为占位符或模型编造，必须丢弃并重新推导；如果原话里确实没有某个必填参数，按正常流程向用户确认或说明，不要编造。"
+        return if (baseSystemPrompt.isNullOrBlank()) block else "$baseSystemPrompt\n\n$block"
+    }
+
+    /**
      * 把工具执行结果格式化成给用户看的一句话。
      *
      * 第一版不做云端总结（那会多一次往返，违背「直达」的初衷），

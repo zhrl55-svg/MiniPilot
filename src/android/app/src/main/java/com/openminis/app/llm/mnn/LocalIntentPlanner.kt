@@ -40,8 +40,57 @@ class LocalIntentPlanner {
         var raw: String = "",
     )
 
+    /**
+     * [m-20270101-002] 低置信原因：端侧抽参没抽出可用参数时，丢的是哪一类。
+     * 诊断日志（[AssistantDiagnostics]）和 trace 里用 [code] 区分三类。
+     */
+    enum class LowConfidenceReason(val code: String) {
+        /** 模型输出不是一个完整 JSON 对象（无 `{…}` / 括号不闭合 / 解析失败 / 一个要抽的槽位都没有）。 */
+        NOT_JSON("not-json"),
+
+        /** JSON 解析出来了，但必填参数（含当前意图下必不可少的可选参数）不全。 */
+        MISSING_REQUIRED("missing-required"),
+
+        /** 解析出的值全被逐词/子序列校验丢掉 —— 没有一个值来自用户原话。 */
+        VALUE_NOT_IN_UTTERANCE("value-not-in-utterance"),
+
+        /** 模型一次输出都没给出来（generate 返回 null）。没有初稿可交。 */
+        GENERATION_FAILED("generation-failed"),
+    }
+
+    /**
+     * [m-20270101-002] 低置信初稿：交给云端校验的材料，明确不可直接执行。
+     *
+     * [draftArgs] 是已抽出的部分参数（可能为空）；缺的槽位不在里面。
+     * 云端只能把它当「本地小模型猜的意图」，必须按用户原话重新推导全部
+     * 参数 —— 初稿里的值一律不可信，凡是不在原话里的都视为占位符。
+     */
+    data class LowConfidenceDraft(
+        val tool: String,
+        val draftArgs: JSONObject,
+        val reason: LowConfidenceReason,
+        /** 缺的必填槽位（仅 [LowConfidenceReason.MISSING_REQUIRED] 时非空）。 */
+        val missing: List<String> = emptyList(),
+        /** 模型原始输出（截断后进提示用，调试用）。 */
+        val raw: String = "",
+    )
+
+    /** [parseArgs] 的结果：解析成功，或失败时是哪一类低置信。 */
+    sealed class ParseOutcome {
+        data class Ok(val args: JSONObject) : ParseOutcome()
+        data class Failed(val reason: LowConfidenceReason) : ParseOutcome()
+    }
+
     /** 最近一次抽取的模型原始输出（调试/验收用）。 */
     var lastRaw: String = ""
+        private set
+
+    /**
+     * [m-20270101-002] 最近一次抽取失败时的低置信记录；成功时为 null。
+     * 调用方在 [extractArgs] 返回 null 后读它 —— 失败原因 + 部分初稿
+     * 不再丢掉，而是交给云端校验（见 [AssistantFastPath.lowConfidenceHint]）。
+     */
+    var lastLowConfidence: LowConfidenceDraft? = null
         private set
 
     /**
@@ -172,6 +221,7 @@ class LocalIntentPlanner {
         model: LocalMnnModel,
     ): Extraction? {
         lastRaw = ""
+        lastLowConfidence = null
         // tool_title 由规则从用户话截，不让模型生成 —— 它只是给用户看的摘要，
         // 而模型最容易在这里抄示例把参数抽歪。
         val slots = slotsOf(def)
@@ -183,26 +233,52 @@ class LocalIntentPlanner {
         }
 
         val prompt = buildPrompt(userText, slots, def)
-        var raw = model.generate(prompt) ?: return null
+        var raw = model.generate(prompt) ?: run {
+            // 模型一次输出都没给出来 —— 没有初稿可交，只留原因。
+            lastLowConfidence = LowConfidenceDraft(
+                def.name, JSONObject(), LowConfidenceReason.GENERATION_FAILED, raw = "",
+            )
+            return null
+        }
         lastRaw = raw
         // 0.3B 偶尔会把 JSON 吐坏（实测 `{"path": "/tmp(data.json)}`）。
         // 同一 prompt 重试一次通常就好了 —— 只在解析失败时多花一次延迟。
         var parsed = parseArgs(raw, slots, userText)
-        if (parsed == null) {
-            raw = model.generate(prompt) ?: return null
+        if (parsed is ParseOutcome.Failed) {
+            val retryRaw = model.generate(prompt)
+            if (retryRaw == null) {
+                // 重试时模型没输出 —— 但第一轮的解析失败原因更精确，留着它；
+                // raw 仍是第一轮的输出，提示里写的是第一轮的失败原因，不矛盾。
+                // （写 GENERATION_FAILED 会丢掉第一轮原因，还会让提示一边说
+                // 「模型没有输出」一边贴出第一轮输出，自相矛盾。）
+                lastLowConfidence = LowConfidenceDraft(
+                    def.name, JSONObject(), parsed.reason, raw = raw,
+                )
+                return null
+            }
+            raw = retryRaw
             lastRaw = raw
             parsed = parseArgs(raw, slots, userText)
         }
-        parsed = parsed ?: run {
-            // 模型没救回来 —— 路径/网址这类「原文里就有」的槽位用规则兜底。
-            fillByRule(userText, slots)
-        } ?: return null
+        val parsedArgs: JSONObject = when (parsed) {
+            is ParseOutcome.Ok -> parsed.args
+            is ParseOutcome.Failed -> {
+                val reason = parsed.reason
+                // 模型没救回来 —— 路径/网址这类「原文里就有」的槽位用规则兜底。
+                fillByRule(userText, slots) ?: run {
+                    lastLowConfidence = LowConfidenceDraft(
+                        def.name, JSONObject(), reason, raw = raw,
+                    )
+                    return null
+                }
+            }
+        }
 
         val args = JSONObject()
-        val parsedKeys = parsed.keys()
+        val parsedKeys = parsedArgs.keys()
         while (parsedKeys.hasNext()) {
             val k = parsedKeys.next()
-            args.put(k, parsed.optString(k))
+            args.put(k, parsedArgs.optString(k))
         }
         // 模型漏掉的路径/网址同样用规则补上（模型给了但被防抄检查丢掉的值也算漏）。
         fillByRule(userText, slots, args)
@@ -218,6 +294,13 @@ class LocalIntentPlanner {
         }
         if (missing.isNotEmpty()) {
             AppLogger.info(TAG, "端侧抽参丢弃：缺 $missing（raw=「${raw.take(80)}」）")
+            // [m-20270101-002] 缺的是必填参数，但已抽出的部分参数是初稿 ——
+            // 不丢弃，交给云端校验。tool_title 只是展示摘要，不是工具参数，不进初稿。
+            val draftArgs = JSONObject(args.toString()).also { it.remove("tool_title") }
+            lastLowConfidence = LowConfidenceDraft(
+                def.name, draftArgs, LowConfidenceReason.MISSING_REQUIRED,
+                missing = missing, raw = raw,
+            )
             return null
         }
         AppLogger.info(TAG, "端侧抽参：${def.name} ${args} ← 「${userText.take(30)}」")
@@ -254,22 +337,28 @@ class LocalIntentPlanner {
      *
      * [userText] 非空时会丢弃「用户话里没有、但示例里有」的值 ——
      * 这是照抄示例的确定性证据。
+     *
+     * 失败时返回是哪一类低置信（[LowConfidenceReason]），而不是笼统的 null：
+     * 没有完整 JSON → [NOT_JSON]；解析出的值全被逐词/子序列校验丢掉 →
+     * [VALUE_NOT_IN_UTTERANCE]；解析出来但一个要抽的槽位都没有，也算
+     * [NOT_JSON]（输出不是本工具可用的 JSON）。
      */
-    fun parseArgs(raw: String, slots: List<String>, userText: String = ""): JSONObject? {
+    fun parseArgs(raw: String, slots: List<String>, userText: String = ""): ParseOutcome {
         val text = raw.trim()
         val start = text.indexOf('{')
-        if (start < 0) return null
+        if (start < 0) return ParseOutcome.Failed(LowConfidenceReason.NOT_JSON)
         val end = text.lastIndexOf('}')
-        if (end <= start) return null
+        if (end <= start) return ParseOutcome.Failed(LowConfidenceReason.NOT_JSON)
         val obj = try {
             JSONObject(text.substring(start, end + 1))
         } catch (_: Exception) {
-            return null
+            return ParseOutcome.Failed(LowConfidenceReason.NOT_JSON)
         }
         // 只接受我们问过的参数名 —— 模型自己加的键一律丢掉。
         // （不能用 `for ((k, v) in obj)`：JSONObject 实现了 Map，
         //   Kotlin 的解构在它上面会报 component1/component2 歧义。）
         val out = JSONObject()
+        var droppedByUtterance = 0
         val keys = obj.keys()
         while (keys.hasNext()) {
             val k = keys.next()
@@ -277,17 +366,27 @@ class LocalIntentPlanner {
             val v = obj.optString(k)
             if (userText.isNotBlank()) {
                 if (k in verbatimSlots && !isVerbatim(v, userText)) {
+                    droppedByUtterance++
                     AppLogger.info(TAG, "丢弃不在用户原话里的参数 $k=$v")
                     continue
                 }
                 if (k in subsequenceSlots && !isDerivedFrom(v, userText)) {
+                    droppedByUtterance++
                     AppLogger.info(TAG, "丢弃不是用户原话子序列的参数 $k=$v")
                     continue
                 }
             }
             out.put(k, v)
         }
-        return if (out.length() == 0) null else out
+        if (out.length() == 0) {
+            val reason = if (droppedByUtterance > 0) {
+                LowConfidenceReason.VALUE_NOT_IN_UTTERANCE
+            } else {
+                LowConfidenceReason.NOT_JSON
+            }
+            return ParseOutcome.Failed(reason)
+        }
+        return ParseOutcome.Ok(out)
     }
 
     /**

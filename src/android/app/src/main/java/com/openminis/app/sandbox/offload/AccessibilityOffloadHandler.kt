@@ -4,6 +4,7 @@ import com.openminis.app.accessibility.A11yInputVerify
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Path
@@ -28,6 +29,7 @@ import com.openminis.app.sandbox.NativeOffloadResult
 import com.openminis.app.sandbox.PRootKernel
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 
 /**
  * `android-a11y-cli` — UI-layer automation surface backed by
@@ -75,6 +77,25 @@ class AccessibilityOffloadHandler(private val context: Context) : NativeOffloadH
         /** Cap for `ui dump --interactive`; beyond this the model's attention scatters. */
         private const val DEFAULT_INTERACTIVE_NODES = 120
 
+        /**
+         * [m-20270101-001] Default stall threshold for `seq`: stop with
+         * STALLED after this many consecutive action steps leave the screen
+         * unchanged. 3 is conservative on purpose: a normal flow that hits
+         * a 1–2 step slow load must never trip it.
+         */
+        private const val DEFAULT_STALL_K = 3
+
+        /** Bounds for one screen-signature walk (same depth as the dump default). */
+        private const val SIG_MAX_DEPTH = 10
+        private const val SIG_NODE_CAP = 300
+
+        /**
+         * [m-20270101-003] 重放前等记录的应用来到前台的最长时间。应用冷启动一般
+         * 1–2 秒；超时仍未就绪就返回 NO_PLAN，调用方回退原路径（不把步骤
+         * 落到错误的应用上）。
+         */
+        private const val LAUNCH_WAIT_MS = 5_000L
+
         /** How far up from a non-clickable node to look for the real click target. */
         private const val TAP_ANCESTOR_DEPTH = 5
 
@@ -87,7 +108,7 @@ Groups:
   ui        dump | find | info | node | screenshot
   tap       node | xy | text | id | fingerprint
   input     text | clear | key
-  seq       --steps '<json array>' (multi-step flow in one call)
+  seq       --steps '<json array>' [--stall-k N] [--name <goal> --record] | seq --name <goal> (multi-step flow in one call; --name replays a recorded plan)
   scroll    node | xy | to-text
   gesture   swipe | pinch | path
   wait      appear | disappear | stable | activity
@@ -122,6 +143,9 @@ First-run: enable "MiniPilot" under Settings → Accessibility, then `service pi
                                prefer it over a raw dump.
     --max-nodes N              Cap the number of emitted nodes (0 = no cap).
     --depth N                  Maximum tree depth (default 10).
+    A foreground window with zero nodes returns A11Y_BLIND (self-drawn
+                               surface: WebView / Flutter / game); use
+                               `ui screenshot` instead of retrying the dump.
 
   ui screenshot                Capture a system-wide screenshot via
                                AccessibilityService.takeScreenshot (API 30+).
@@ -158,7 +182,10 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         private const val READBACK_TIMEOUT_MS = 800L
         private const val READBACK_POLL_MS = 50L
         private const val INPUT_HELP = "input text <s> [--node id] [--clear|--append] [--via auto|node|paste] | input clear | input key BACK|HOME|RECENTS|NOTIFICATIONS\n"
-        private const val SEQ_HELP = "seq --steps '<json array>' : run steps in order, stop at the first failure. ops: waitText{text,timeout} | assertText{text} | assertGone{text} | tapText{text,contains,ordinal} | tapFingerprint{fingerprint,ordinal} | inputText{text,node,append,via} | sleep{ms}\n"
+        private const val SEQ_HELP = "seq --steps '<json array>' [--stall-k N] [--name <goal> --record] | seq --name <goal> : run steps in order, stop at the first failure. ops: waitText{text,timeout} | assertText{text} | assertGone{text} | tapText{text,contains,ordinal} | tapFingerprint{fingerprint,ordinal} | inputText{text,node,append,via} | sleep{ms}\n" +
+            "  --stall-k N            stop with STALLED after N consecutive action steps leave the screen unchanged (default 3; 1-2 slow-load steps never trigger). A screen exposing no accessibility nodes stops at once with A11Y_BLIND — use `ui screenshot` instead.\n" +
+            "  --name <goal> --record record this successful run as a replayable plan for <goal> (same goal + same foreground package replays it later). Only successful runs are recorded.\n" +
+            "  seq --name <goal>      replay the recorded plan for <goal> in the foreground package; no plan → NO_PLAN (fall back to the normal path). Any step failure aborts the whole replay — never a partial success.\n"
         private const val SCROLL_HELP = "scroll node <id> [--direction up|down|left|right] [--times n] | scroll xy <x> <y> | scroll to-text <s>\n"
         private const val GESTURE_HELP = "gesture swipe <x1> <y1> <x2> <y2> | gesture pinch <cx> <cy> [--scale f] | gesture path \"x,y:x,y\"\n"
         private const val WAIT_HELP = "wait appear | disappear | stable | activity\n"
@@ -177,7 +204,7 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
                 "clickable", "editable", "scrollable", "checked", "enabled",
                 "visible-only", "auto-scroll", "auto-dismiss", "auto-confirm",
                 "confirm", "deny", "children", "ancestors",
-                "interactive", "no-verify", "diff",
+                "interactive", "no-verify", "diff", "record",
             ),
         )
         if (args.hasFlag("h", "help") || args.positional.isEmpty()) {
@@ -385,6 +412,32 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         var informative = 0
         for (i in 0 until arr.length()) {
             if (arr.optJSONObject(i)?.optString("name").orEmpty().isNotBlank()) informative++
+        }
+        // [m-20270101-001] A foreground window that exposes zero nodes is a
+        // blind zone, not an empty screen: the surface is self-drawn
+        // (WebView / Flutter / game — e.g. WeChat Channels comments) and
+        // every a11y operation on it runs blind. Fail loudly with A11Y_BLIND
+        // so the caller switches to `ui screenshot` instead of concluding
+        // the screen is blank. An interactive dump can legitimately be empty
+        // (a page with text but no actionable nodes), so only the raw walk
+        // decides blindness: screenSig re-walks the visible nodes.
+        if (arr.length() == 0) {
+            when (val sig = screenSig(svc)) {
+                is ScreenSig.Blind -> {
+                    AppLogger.info(TAG, "ui dump A11Y_BLIND: foreground ${sig.packageName} exposes no nodes")
+                    return errData(
+                        args, "A11Y_BLIND",
+                        "foreground ${sig.packageName.ifBlank { "unknown" }} exposes no accessibility nodes; " +
+                            "use `ui screenshot` instead of `ui dump`",
+                        JSONObject()
+                            .put("packageName", sig.packageName)
+                            .put("windowCount", sig.windowCount)
+                            .put("count", 0)
+                            .put("suggestion", "ui screenshot"),
+                    )
+                }
+                else -> { /* No windows at all, or nodes exist: keep today's ok. */ }
+            }
         }
         val data = JSONObject().put("count", arr.length()).put("nodes", arr)
         if (interactive) data.put("interactive", true)
@@ -1459,19 +1512,113 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         return NativeOffloadResult(exit, OffloadOutput.formatBody(body, args) + "\n")
     }
 
+    /**
+     * [m-20270101-003] 把记录的应用拉到前台（重放前）。返回 false 表示应用
+     * 未安装或启动失败 —— 调用方回退原路径，不把步骤落到错误的应用上。
+     * （与 LocalCapabilityExecutor 的 appLaunch 同一原语。）
+     */
+    private fun launchPackage(packageName: String): Boolean {
+        val intent = runCatching {
+            context.packageManager.getLaunchIntentForPackage(packageName)
+        }.getOrNull() ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    /** [m-20270101-003] 等目标应用成为前台（最多 [timeoutMs]）。重放前确认应用已就绪。 */
+    private fun waitForForeground(
+        svc: MinisAccessibilityService,
+        packageName: String,
+        timeoutMs: Long,
+    ): Boolean {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (svc.foregroundPackage().first == packageName) return true
+            Thread.sleep(200L)
+        }
+        return svc.foregroundPackage().first == packageName
+    }
+
     // ── seq: several steps in one call, stop at the first failure ─────────
 
     private fun seqSub(args: OffloadArgs): NativeOffloadResult {
         val svc = svcOrThrow()
+        // [m-20270101-003] 记录的包名取流程开始时的前台（流程可能跨应用、在 B 里
+        // 结束；重放从 A 触发，包名必须对得上开始时的 A）。结束时的屏幕签名
+        // （fingerprint）仍取结束值，那个本来就是“命中指纹”的含义。
+        val startPkg = svc.foregroundPackage().first.orEmpty()
+        val name = args.get("name")?.trim().orEmpty()
+        val wantRecord = args.hasFlag("record")
         val raw = args.get("steps")
-            ?: return NativeOffloadResult(2, "$TOOL seq: missing --steps '<json array>'\n$SEQ_HELP")
-        val steps = try {
-            org.json.JSONArray(raw)
-        } catch (e: Throwable) {
-            return err(args, "INVALID_ARGS", "--steps must be a JSON array: ${e.message}")
+        // [m-20270101-003] A2: 只有 --name、没有 --steps 时是重放模式：按目标语义 +
+        // 开始时前台包名找记录，命中就按序重放记录里的步骤；没有记录时返回 NO_PLAN，
+        // 调用方回退原路径（重新推理），而不是在这里现编步骤。
+        // 聊天里发消息时前台是 MiniPilot 自己，包名门一定拦住 —— 此时先把记录的
+        // 应用拉到前台（用户亲口要的就是这个流程），等它就绪后再重放。
+        val steps: org.json.JSONArray
+        var replayedPlan: A11yPlan? = null
+        if (raw == null) {
+            if (name.isEmpty()) {
+                return NativeOffloadResult(2, "$TOOL seq: missing --steps '<json array>'\n$SEQ_HELP")
+            }
+            var plan = A11yPlanStore.find(context, name, startPkg)
+            if (plan == null) {
+                val byGoal = A11yPlanStore.findByGoal(context, name)
+                if (byGoal != null && byGoal.appPackage != startPkg) {
+                    AppLogger.info(TAG, "seq replay: foreground is $startPkg, launching ${byGoal.appPackage} for goal=\"${name.take(60)}\"")
+                    if (launchPackage(byGoal.appPackage) &&
+                        waitForForeground(svc, byGoal.appPackage, LAUNCH_WAIT_MS)
+                    ) {
+                        plan = byGoal
+                    } else {
+                        AppLogger.info(TAG, "seq replay: ${byGoal.appPackage} did not come to foreground in ${LAUNCH_WAIT_MS}ms")
+                    }
+                }
+            }
+            if (plan == null) {
+                val body = JSONObject()
+                    .put("goal", name)
+                    .put("package", startPkg)
+                AppLogger.info(TAG, "seq replay: no plan for goal=\"${name.take(60)}\" package=$startPkg")
+                return errData(args, "NO_PLAN", "no recorded plan for goal \"$name\" in $startPkg; fall back to the normal path", body)
+            }
+            replayedPlan = plan
+            steps = plan.steps
+            AppLogger.info(TAG, "seq replay: hit plan id=${plan.id} goal=\"${name.take(60)}\" package=${plan.appPackage} steps=${steps.length()} successCount=${plan.successCount}")
+        } else {
+            steps = try {
+                org.json.JSONArray(raw)
+            } catch (e: Throwable) {
+                return err(args, "INVALID_ARGS", "--steps must be a JSON array: ${e.message}")
+            }
         }
         val t0 = SystemClock.uptimeMillis()
         val report = org.json.JSONArray()
+        val stallK = (args.getInt("stall-k") ?: DEFAULT_STALL_K).coerceIn(1, 20)
+        val tracker = StallTracker(stallK)
+        var prevSig: String? = null
+        // [m-20270101-001] A flow that starts on a blind screen must report
+        // it at step 1 instead of polling empty frames until a timeout.
+        // (Skipped for an empty step list: there is nothing to run.)
+        if (steps.length() > 0) when (val baseline = screenSig(svc)) {
+            is ScreenSig.Blind -> {
+                val body = JSONObject()
+                    .put("failedStep", 1)
+                    .put("failedOp", steps.optJSONObject(0)?.optString("op").orEmpty())
+                    .put("reason", "a11y blind zone: foreground ${baseline.packageName} exposes no accessibility nodes")
+                    .put("screenText", screenTexts(svc))
+                    .put("steps", report)
+                    .put("suggestion", "ui screenshot")
+                    .put("totalMs", SystemClock.uptimeMillis() - t0)
+                AppLogger.info(TAG, "seq A11Y_BLIND at step 1: foreground ${baseline.packageName} exposes no nodes")
+                return errData(args, "A11Y_BLIND", "step 1: a11y blind zone in ${baseline.packageName.ifBlank { "unknown" }}; use `ui screenshot`", body)
+            }
+            is ScreenSig.Ok -> prevSig = baseline.hash
+            ScreenSig.Unknown -> { /* Transient (no windows yet): judge from the first action step. */ }
+        }
         for (i in 0 until steps.length()) {
             val step = steps.optJSONObject(i)
             val op = step?.optString("op").orEmpty()
@@ -1494,11 +1641,63 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
                     .put("totalMs", SystemClock.uptimeMillis() - t0)
                 return errData(args, "STEP_FAILED", "step ${i + 1} ($op) failed: ${result.second}", body)
             }
+            // [m-20270101-001] Stall detection: only action steps feed it.
+            // Observation steps (waitText / assertText / assertGone / sleep)
+            // neither reset nor advance the counter, so a slow load is never
+            // mistaken for a stall.
+            if (op == "tapText" || op == "tapFingerprint" || op == "inputText") {
+                when (val sig = screenSig(svc)) {
+                    is ScreenSig.Blind -> {
+                        val body = JSONObject()
+                            .put("failedStep", i + 1)
+                            .put("failedOp", op)
+                            .put("reason", "a11y blind zone: foreground ${sig.packageName} exposes no accessibility nodes")
+                            .put("screenText", screenTexts(svc))
+                            .put("steps", report)
+                            .put("suggestion", "ui screenshot")
+                            .put("totalMs", SystemClock.uptimeMillis() - t0)
+                        AppLogger.info(TAG, "seq A11Y_BLIND at step ${i + 1} ($op): foreground ${sig.packageName} exposes no nodes")
+                        return errData(args, "A11Y_BLIND", "step ${i + 1} ($op): a11y blind zone in ${sig.packageName.ifBlank { "unknown" }}; use `ui screenshot`", body)
+                    }
+                    is ScreenSig.Ok -> {
+                        val changed = prevSig == null || sig.hash != prevSig
+                        prevSig = sig.hash
+                        if (tracker.observe(changed)) {
+                            val body = JSONObject()
+                                .put("failedStep", i + 1)
+                                .put("failedOp", op)
+                                .put("reason", "screen unchanged after $stallK consecutive action steps")
+                                .put("screenText", screenTexts(svc))
+                                .put("steps", report)
+                                .put("stallK", stallK)
+                                .put("nodeCount", sig.nodeCount)
+                                .put("totalMs", SystemClock.uptimeMillis() - t0)
+                            AppLogger.info(TAG, "seq STALLED at step ${i + 1} ($op): screen unchanged after $stallK action steps")
+                            return errData(args, "STALLED", "step ${i + 1} ($op): stalled — screen unchanged after $stallK action steps", body)
+                        }
+                    }
+                    ScreenSig.Unknown -> { /* Cannot observe: judge nothing this step. */ }
+                }
+            }
+        }
+        val totalMs = SystemClock.uptimeMillis() - t0
+        // [m-20270101-003] A1: --name + --record 且本次成功执行 → 落一条记录。
+        // 只在成功后记录；失败的运行不沉淀（失败的步骤序列不能当模板）。
+        // 重放成功只刷新使用计数，不改模板。
+        if (replayedPlan != null) {
+            A11yPlanStore.markUsed(context, replayedPlan, totalMs)
+        } else if (name.isNotEmpty() && wantRecord) {
+            val endSig = screenSig(svc)
+            val fingerprint = (endSig as? ScreenSig.Ok)?.hash
+            A11yPlanStore.record(context, name, startPkg, steps, fingerprint, totalMs)
         }
         return ok(args, JSONObject()
             .put("stepCount", steps.length())
             .put("steps", report)
-            .put("totalMs", SystemClock.uptimeMillis() - t0))
+            .put("totalMs", totalMs)
+            .put("replayed", replayedPlan != null)
+            .put("planId", replayedPlan?.id ?: JSONObject.NULL)
+            .put("goal", if (name.isNotEmpty()) name else JSONObject.NULL))
     }
 
     private fun runSeqStep(svc: MinisAccessibilityService, op: String, step: JSONObject): Pair<Boolean, String> {
@@ -1586,6 +1785,98 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         val t = if (node.isPassword) null else node.text?.toString()
         if (!t.isNullOrBlank()) out += t.take(120)
         for (i in 0 until node.childCount) collectTexts(node.getChild(i), out, depth + 1)
+    }
+
+    /**
+     * [m-20270101-001] What one screen-signature observation says.
+     *
+     * Ok: the screen exposed nodes; the hash covers the sorted text set plus
+     * the sorted fingerprint set (sha1), so any content change moves it.
+     * Blind: windows exist but no visible node — a self-drawn surface that
+     * accessibility cannot see (e.g. WeChat Channels comments). Must never
+     * be mistaken for "empty screen" or for "no change".
+     * Unknown: no windows at all (transient — activity starting, screen
+     * off). Callers skip stall observation for Unknown instead of judging it.
+     */
+    private sealed interface ScreenSig {
+        data class Ok(val hash: String, val nodeCount: Int) : ScreenSig
+        data class Blind(val packageName: String, val windowCount: Int) : ScreenSig
+        data object Unknown : ScreenSig
+    }
+
+    private fun screenSig(svc: MinisAccessibilityService): ScreenSig {
+        // A stale node can throw mid-walk (displayName / getChild / bounds);
+        // a failed signature degrades to Unknown instead of turning the
+        // whole seq/dump call into INTERNAL.
+        return try {
+            screenSigUnsafe(svc)
+        } catch (_: Throwable) {
+            ScreenSig.Unknown
+        }
+    }
+
+    private fun screenSigUnsafe(svc: MinisAccessibilityService): ScreenSig {
+        val roots = svc.rootNodes()
+        if (roots.isEmpty()) return ScreenSig.Unknown
+        val texts = sortedSetOf<String>()
+        val fps = sortedSetOf<String>()
+        val remaining = intArrayOf(SIG_NODE_CAP)
+        var nodes = 0
+        for (root in roots) nodes += collectSig(root, 0, texts, fps, remaining)
+        if (nodes == 0) {
+            val (pkg, _) = svc.foregroundPackage()
+            return ScreenSig.Blind(pkg ?: "", roots.size)
+        }
+        val digest = MessageDigest.getInstance("SHA-1")
+        val joined = (texts + fps).joinToString("\n")
+        val hash = digest.digest(joined.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        return ScreenSig.Ok(hash, nodes)
+    }
+
+    /**
+     * Walks one root collecting the visible texts and node fingerprints
+     * that make up a screen signature. Mirrors [walkNode]'s visibility rule
+     * (invisible parents can still have visible children) and stops after
+     * [SIG_NODE_CAP] nodes so a huge tree cannot stall the caller.
+     * Returns the number of visible nodes counted.
+     */
+    private fun collectSig(
+        node: AccessibilityNodeInfo?,
+        depth: Int,
+        texts: MutableSet<String>,
+        fps: MutableSet<String>,
+        remaining: IntArray,
+    ): Int {
+        if (node == null || depth > SIG_MAX_DEPTH || remaining[0] <= 0) return 0
+        var count = 0
+        if (node.isVisibleToUser) {
+            remaining[0]--
+            count = 1
+            val name = displayName(node)
+            if (name.isNotBlank()) texts += name.take(120)
+            try {
+                val fp = A11yGrounding.fingerprint(snapOf(node, name))
+                fps += fp
+                // [m-20270101-001] State-only changes must move the
+                // signature too: a CheckBox/Switch flips isChecked without
+                // changing any text, and a password field never exposes its
+                // content — only its length (same rule as A11yLabels).
+                if (node.isCheckable || node.isSelected) {
+                    fps += "state:$fp:c=${node.isChecked}:s=${node.isSelected}"
+                }
+                if (node.isPassword) {
+                    fps += "pwlen:$fp:${node.text?.length ?: 0}"
+                }
+            } catch (_: Throwable) {
+                // A node that cannot be fingerprinted still counts as present.
+            }
+        }
+        for (i in 0 until node.childCount) {
+            if (remaining[0] <= 0) break
+            count += collectSig(node.getChild(i), depth + 1, texts, fps, remaining)
+        }
+        return count
     }
 
     private fun inputKey(args: OffloadArgs): NativeOffloadResult {

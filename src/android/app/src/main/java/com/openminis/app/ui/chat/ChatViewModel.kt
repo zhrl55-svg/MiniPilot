@@ -10306,6 +10306,9 @@ class ChatViewModel(
                                 ?.isAppForeground() == true
                         val allowConfirmation = !headless ||
                             (appForeground && visibleChatId != null && visibleChatId == fastPathSessionId)
+                        // [m-20270101-002] 低置信初稿只活一轮：先清掉上一轮可能残留的
+                        // （上一轮被取消、没走到云端调用时，初稿不能带到下一轮）。
+                        pendingLowConfidenceDraft = null
                         val handledLocally = if (promptAttachments.isEmpty()) {
                             runCatching {
                                 runLocalAssistantFastPath(
@@ -10323,9 +10326,19 @@ class ChatViewModel(
                             AppLogger.info(TAG_STREAM, "send LOCAL FAST PATH handled; skipping cloud call")
                         } else {
                         AppLogger.info(TAG_STREAM, "send runAgentLoop CALL")
+                        // [m-20270101-002] 低置信初稿：拼进本次云端调用的 system
+                        // prompt（仅本轮），明确标注不可直接执行；没有初稿时
+                        // system prompt 保持字节不变（不影响 prompt cache，
+                        // 高置信路径零开销）。
+                        val cloudSystemPrompt = pendingLowConfidenceDraft?.let { draft ->
+                            pendingLowConfidenceDraft = null
+                            com.openminis.app.llm.mnn.AssistantFastPath.lowConfidenceHint(
+                                systemPrompt, draft, trimmed,
+                            )
+                        } ?: systemPrompt
                         runAgentLoop(
                             provider = provider,
-                            systemPrompt = systemPrompt,
+                            systemPrompt = cloudSystemPrompt,
                             fallbackProviders = fallbackProviders,
                             fallbackStrategy = activeFallbackStrategy,
                             prefill = prefill,
@@ -11422,6 +11435,15 @@ class ChatViewModel(
      */
     private var pendingFastPathNote: String? = null
 
+    /**
+     * [m-20270101-002] 低置信初稿：端侧抽参失败时留给本轮云端调用的校验材料。
+     * 在 [runLocalAssistantFastPath] 里设置，在云端调用前拼进传给 `runAgentLoop`
+     * 的 system prompt（仅本轮），用后立即清空；上一轮被取消、没走到云端调用
+     * 时的残留，由发送流程在每次尝试端侧之前清掉（见 `pendingLowConfidenceDraft = null`
+     * 那一行），不带到下一轮。
+     */
+    private var pendingLowConfidenceDraft: com.openminis.app.llm.mnn.LocalIntentPlanner.LowConfidenceDraft? = null
+
     private enum class LocalConfirmationOutcome { CONFIRMED, CANCELLED, TIMEOUT }
     private data class LocalConfirmationResult(
         val outcome: LocalConfirmationOutcome,
@@ -11657,6 +11679,118 @@ class ChatViewModel(
         }
     }
 
+    /**
+     * [m-20270101-003] A2: 端侧重放已记录的 a11y 流程。
+     *
+     * 只有存在该目标语义的记录时才尝试（一次文件读）；没有记录直接返回 false，
+     * 调用方照旧走云端。重放本身走 android-a11y-cli 的 `seq --name`（与云端
+     * 侧同一条路，同一套按序执行 + 逐项断言 + 首败即停），所以重放失败与
+     * 没有记录一样回退云端 —— 整条放弃，不报半截成功。
+     *
+     * 触发点在规则路由判定为 Cloud 之后：单步本地能力（读文件、跑命令…）
+     * 仍优先走原来的快路径；只有规则表达不了的多步应用流程才到这里。
+     *
+     * @return true = 重放成功并已把结果写进聊天（调用方直接返回 true，
+     *   本轮不调云端）；false = 没有记录 / 包名不符 / 重放失败（调用方走云端）。
+     */
+    private suspend fun tryReplayA11yPlan(
+        userText: String,
+        sessionId: String,
+        startedAt: Long,
+        ranked: List<com.openminis.app.assistant.routing.RouteMatch>,
+    ): Boolean {
+        val goal = userText.trim()
+        if (goal.isEmpty()) return false
+        // 廉价预检：只按 goal 找，不碰无障碍服务。没有记录时到此为止，
+        // 本轮的其余行为与改动前完全一致。
+        val candidate = com.openminis.app.sandbox.offload.A11yPlanStore.findByGoal(context, goal)
+            ?: return false
+        // [m-20270101-003] 无人值守重放只在闸已放行时尝试：a11y_cli 设为 BYPASS 才
+        // 不弹框。ASK_ONCE 会弹授权框并等用户（最长 5 分钟），一条聊天消息不应
+        // 因此被拖住；NOT_ALLOWED 则根本跑不了 seq。两种都直接回退云端 ——
+        // 云端调 `seq --name` 仍按原有方式弹框授权，不受影响。
+        // （session 授权无法从这里预查：sessionGrants 是私有的；BYPASS 是唯一
+        // 能确定不弹框的状态。想用快路径重放，把 a11y_cli 设为 BYPASS：
+        // 设置 → 权限 → 集成。）
+        val level = com.openminis.app.offload.OffloadPermissionManager.getLevel("a11y_cli")
+        if (level != com.openminis.app.offload.OffloadPermissionManager.PermissionLevel.BYPASS) {
+            com.openminis.app.llm.mnn.AssistantFastPath.trace(
+                context,
+                "replay: skipped, a11y_cli level is $level (needs BYPASS for unattended replay)",
+            )
+            return false
+        }
+        val fastPath = com.openminis.app.llm.mnn.AssistantFastPath
+        fastPath.trace(
+            context,
+            "replay: candidate plan id=${candidate.id} goal=「${goal.take(60)}」 package=${candidate.appPackage}",
+        )
+        val execStarted = System.currentTimeMillis()
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                com.openminis.app.sandbox.offload.AccessibilityOffloadHandler(context).handle(
+                    com.openminis.app.sandbox.NativeOffloadRequest(
+                        pid = -1,
+                        argv = listOf("android-a11y-cli", "seq", "--name", goal),
+                        env = emptyMap(),
+                        cwd = "/",
+                        sessionId = sessionId.takeIf { it.isNotEmpty() },
+                    ),
+                )
+            }.getOrNull()
+        } ?: run {
+            fastPath.trace(context, "replay: handler threw, falling back to cloud")
+            return false
+        }
+        if (result.exitCode != 0) {
+            // NO_PLAN（包名不符）与步骤失败都一样：整条放弃，回退云端。
+            fastPath.trace(context, "replay: failed exit=${result.exitCode} output=${result.output.take(200)}")
+            return false
+        }
+        val body = runCatching { org.json.JSONObject(result.output).optJSONObject("data") }.getOrNull()
+        val stepCount = body?.optInt("stepCount", -1) ?: -1
+        val totalMs = body?.optLong("totalMs", -1L)?.takeIf { it >= 0 }
+            ?: (System.currentTimeMillis() - execStarted)
+        val planId = body?.optString("planId", candidate.id).orEmpty().ifBlank { candidate.id }
+        val elapsed = System.currentTimeMillis() - execStarted
+        val title = "已按上次的步骤完成「${goal.take(24)}」"
+        val answer = if (stepCount > 0) {
+            "按上次记录的 $stepCount 步完成，用时 ${totalMs}ms。"
+        } else {
+            "按上次记录的步骤完成。"
+        }
+        val route = com.openminis.app.assistant.routing.AssistantRoute(
+            id = "a11y_replay", label = title, capability = "a11y_replay", action = "replay",
+        )
+        val decision = com.openminis.app.assistant.routing.RouteDecision.Local(
+            route = route, capability = "a11y_replay", action = "replay",
+            args = org.json.JSONObject().put("goal", goal).put("planId", planId),
+            needsConfirmation = false, needsModelExtraction = false,
+            missingSlots = emptySet(), score = 100, ranked = ranked,
+        )
+        val toolId = "local_" + java.util.UUID.randomUUID().toString()
+        val execution = com.openminis.app.assistant.execution.LocalExecutionResult(
+            output = answer, success = true, toolName = "a11y_replay", title = title, answer = answer,
+        )
+        runCatching {
+            persistLocalExecution(sessionId, decision, toolId, execution, elapsed)
+        }.onFailure {
+            AppLogger.warning(TAG, "[T-assistant-routes] persist replay result failed: ${it.message}")
+        }
+        com.openminis.app.assistant.routing.AssistantDiagnostics.record(
+            context, userText, ranked, decision, System.currentTimeMillis() - startedAt,
+        )
+        fastPath.trace(
+            context,
+            "replay: hit planId=$planId goal=「${goal.take(60)}」 steps=$stepCount totalMs=$totalMs elapsed=${elapsed}ms",
+        )
+        AppLogger.info(
+            TAG,
+            "[T-assistant-routes] replay handled locally: planId=$planId goal=\"${goal.take(60)}\" steps=$stepCount",
+        )
+        return true
+    }
+
     private suspend fun runLocalAssistantFastPath(
         userText: String,
         sessionId: String,
@@ -11693,6 +11827,12 @@ class ChatViewModel(
         )
 
         if (decision is com.openminis.app.assistant.routing.RouteDecision.Cloud) {
+            // [m-20270101-003] A2: 同目标语义 + 同包名的记录命中时，端侧直接重放，
+            // 不调云端。没有该目标的记录时直接走原来的云端路径（一次文件读，
+            // 找不到就返回 false，不多花任何推理）。
+            if (tryReplayA11yPlan(userText, sessionId, startedAt, decision.ranked)) {
+                return true
+            }
             com.openminis.app.assistant.routing.AssistantDiagnostics.record(
                 context,
                 userText,
@@ -11737,17 +11877,23 @@ class ChatViewModel(
                 planner.extractArgs(userText, def, model)
             }
             if (extraction == null) {
+                val lowConfidence = planner.lastLowConfidence
+                val diagReason = lowConfidence?.let { "low-confidence:${it.reason.code}" } ?: "no-args"
                 fastPath.trace(
                     context,
-                    "no-args: tool=${local.capability} raw=${planner.lastRaw.take(160)}",
+                    "no-args: tool=${local.capability} reason=$diagReason raw=${planner.lastRaw.take(160)}",
                 )
+                // [m-20270101-002] 低置信初稿不丢弃：留给本轮云端调用校验（拼进
+                // system prompt），而不是让云端从零开始。没有初稿可交时（模型
+                // 无输出）只留原因，不留初稿。
+                pendingLowConfidenceDraft = lowConfidence?.takeIf { it.draftArgs.length() > 0 || it.raw.isNotBlank() }
                 pendingFastPathNote = fastPath.cloudHandoffNote("no-args")
                 com.openminis.app.assistant.routing.AssistantDiagnostics.record(
                     context,
                     userText,
                     local.ranked,
                     com.openminis.app.assistant.routing.RouteDecision.Cloud(
-                        "no-args",
+                        diagReason,
                         "no-args",
                         local.ranked,
                     ),
@@ -11770,7 +11916,30 @@ class ChatViewModel(
             val stillMissing = required.filter { merged.optString(it).isBlank() }.toSet()
             if (stillMissing.isNotEmpty()) {
                 fastPath.trace(context, "no-args: missing=$stillMissing")
+                // [m-20270101-002] 规则参数 + 模型参数拼起来仍缺必填槽位：把已拼出
+                // 的部分参数当作初稿交云端校验（同上，拼进 system prompt）。
+                // tool_title 只是展示摘要，不是工具参数，不进初稿。
+                val draftArgs = JSONObject(merged.toString()).also { it.remove("tool_title") }
+                pendingLowConfidenceDraft =
+                    com.openminis.app.llm.mnn.LocalIntentPlanner.LowConfidenceDraft(
+                        tool = local.capability,
+                        draftArgs = draftArgs,
+                        reason = com.openminis.app.llm.mnn.LocalIntentPlanner.LowConfidenceReason.MISSING_REQUIRED,
+                        missing = stillMissing.toList(),
+                        raw = planner.lastRaw,
+                    )
                 pendingFastPathNote = fastPath.cloudHandoffNote("no-args")
+                com.openminis.app.assistant.routing.AssistantDiagnostics.record(
+                    context,
+                    userText,
+                    local.ranked,
+                    com.openminis.app.assistant.routing.RouteDecision.Cloud(
+                        "low-confidence:missing-required",
+                        "no-args",
+                        local.ranked,
+                    ),
+                    System.currentTimeMillis() - startedAt,
+                )
                 return false
             }
             local = local.copy(
