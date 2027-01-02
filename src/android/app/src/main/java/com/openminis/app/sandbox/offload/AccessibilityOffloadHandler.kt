@@ -77,13 +77,9 @@ class AccessibilityOffloadHandler(private val context: Context) : NativeOffloadH
         /** Cap for `ui dump --interactive`; beyond this the model's attention scatters. */
         private const val DEFAULT_INTERACTIVE_NODES = 120
 
-        /**
-         * [m-20270101-001] Default stall threshold for `seq`: stop with
-         * STALLED after this many consecutive action steps leave the screen
-         * unchanged. 3 is conservative on purpose: a normal flow that hits
-         * a 1–2 step slow load must never trip it.
-         */
-        private const val DEFAULT_STALL_K = 3
+        // [m-20270102-004] P1-2：seq 的停滞阈值改用 [StallTracker] 两级判定
+        // （默认第 2 次重复警告、第 4 次重复停，见 StallTracker 注释）；旧的
+        // `--stall-k` 参数保留为 `--stall-stop` 的别名（见 SEQ_HELP）。
 
         /** Bounds for one screen-signature walk (same depth as the dump default). */
         private const val SIG_MAX_DEPTH = 10
@@ -108,7 +104,7 @@ Groups:
   ui        dump | find | info | node | screenshot
   tap       node | xy | text | id | fingerprint
   input     text | clear | key
-  seq       --steps '<json array>' [--stall-k N] [--name <goal> --record] | seq --name <goal> (multi-step flow in one call; --name replays a recorded plan)
+  seq       --steps '<json array>' [--stall-warn N] [--stall-stop N] [--repeat-ok] [--name <goal> --record] | seq --name <goal> (multi-step flow in one call; --name replays a recorded plan)
   scroll    node | xy | to-text
   gesture   swipe | pinch | path
   wait      appear | disappear | stable | activity
@@ -182,8 +178,10 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         private const val READBACK_TIMEOUT_MS = 800L
         private const val READBACK_POLL_MS = 50L
         private const val INPUT_HELP = "input text <s> [--node id] [--clear|--append] [--via auto|node|paste] | input clear | input key BACK|HOME|RECENTS|NOTIFICATIONS\n"
-        private const val SEQ_HELP = "seq --steps '<json array>' [--stall-k N] [--name <goal> --record] | seq --name <goal> : run steps in order, stop at the first failure. ops: waitText{text,timeout} | assertText{text} | assertGone{text} | tapText{text,contains,ordinal} | tapFingerprint{fingerprint,ordinal} | inputText{text,node,append,via} | sleep{ms}\n" +
-            "  --stall-k N            stop with STALLED after N consecutive action steps leave the screen unchanged (default 3; 1-2 slow-load steps never trigger). A screen exposing no accessibility nodes stops at once with A11Y_BLIND — use `ui screenshot` instead.\n" +
+        private const val SEQ_HELP = "seq --steps '<json array>' [--stall-warn N] [--stall-stop N] [--repeat-ok] [--name <goal> --record] | seq --name <goal> : run steps in order, stop at the first failure. ops: waitText{text,timeout} | assertText{text} | assertGone{text} | tapText{text,contains,ordinal} | tapFingerprint{fingerprint,ordinal} | inputText{text,node,append,via} | sleep{ms}\n" +
+            "  --stall-warn N         warn (record stallWarnings, keep going) at the Nth consecutive repeat of the same action+result with unchanged screen (default 2).\n" +
+            "  --stall-stop N         stop with STALLED at the Nth consecutive repeat (default 4; --stall-k is an accepted alias). Warnings do not interrupt. Errors are counted separately from repeats/unchanged steps. A screen exposing no accessibility nodes stops at once with A11Y_BLIND — use `ui screenshot` instead.\n" +
+            "  --repeat-ok            exempt: the user explicitly asked for repeats/polling — never count repeats as STALLED (a --name goal mentioning 重复/轮询/repeat/poll also exempts).\n" +
             "  --name <goal> --record record this successful run as a replayable plan for <goal> (same goal + same foreground package replays it later). Only successful runs are recorded.\n" +
             "  seq --name <goal>      replay the recorded plan for <goal> in the foreground package; no plan → NO_PLAN (fall back to the normal path). Any step failure aborts the whole replay — never a partial success.\n"
         private const val SCROLL_HELP = "scroll node <id> [--direction up|down|left|right] [--times n] | scroll xy <x> <y> | scroll to-text <s>\n"
@@ -1599,8 +1597,31 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
         }
         val t0 = SystemClock.uptimeMillis()
         val report = org.json.JSONArray()
-        val stallK = (args.getInt("stall-k") ?: DEFAULT_STALL_K).coerceIn(1, 20)
-        val tracker = StallTracker(stallK)
+        // [m-20270102-004] P1-2：两级 stall 判定（重复动作+结果 且 屏幕内容不变）。
+        // --stall-warn / --stall-stop 可调；旧参数 --stall-k 作为 --stall-stop 别名。
+        val stallWarnAt = (args.getInt("stall-warn") ?: StallTracker.DEFAULT_WARN_AT).coerceIn(1, 20)
+        val stallStopAt = (args.getInt("stall-stop")
+            ?: args.getInt("stall-k")
+            ?: StallTracker.DEFAULT_STOP_AT).coerceIn(stallWarnAt, 40)
+        // 豁免：用户明确要求重复/轮询（--repeat-ok 或目标语句里写明），
+        // 或后台任务（子 agent / 后台 job）正在进行中。
+        val stallExemptReason: String? = when {
+            args.hasFlag("repeat-ok") || (name.isNotEmpty() && StallTracker.isRepeatRequested(name)) ->
+                "user-repeat-request"
+            com.openminis.app.agent.jobs.AgentJobRegistry.list().any { it.isActive } ->
+                "background-task-running"
+            else -> null
+        }
+        val tracker = StallTracker(
+            warnAt = stallWarnAt,
+            stopAt = stallStopAt,
+            exempt = stallExemptReason != null,
+            exemptReason = stallExemptReason,
+        )
+        if (stallExemptReason != null) {
+            AppLogger.info(TAG, "seq stall detection exempt: reason=$stallExemptReason (warnAt=$stallWarnAt stopAt=$stallStopAt)")
+        }
+        val stallWarnings = org.json.JSONArray()
         var prevSig: String? = null
         // [m-20270101-001] A flow that starts on a blind screen must report
         // it at step 1 instead of polling empty frames until a timeout.
@@ -1635,20 +1656,54 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
             report.put(JSONObject().put("step", i + 1).put("op", op)
                 .put("ok", result.first).put("ms", ms).put("detail", result.second))
             if (!result.first) {
+                // [m-20270102-004] P1-2：失败步只进错误计数（errors）并打断重复链，
+                // 无变化步数与错误计数各自独立；trace 里两组计数分开显示。
+                when (val sig = screenSig(svc)) {
+                    is ScreenSig.Ok -> {
+                        val changed = prevSig == null || sig.hash != prevSig
+                        prevSig = sig.hash
+                        tracker.observe(
+                            StallTracker.Step(
+                                actionHash = StallTracker.hash(seqActionSignature(op, step)),
+                                resultHash = StallTracker.hash("fail:" + result.second.take(160)),
+                                screenHash = sig.hash,
+                                changed = changed,
+                                ok = false,
+                            ),
+                        )
+                    }
+                    else -> tracker.observe(
+                        StallTracker.Step(
+                            actionHash = StallTracker.hash(seqActionSignature(op, step)),
+                            resultHash = StallTracker.hash("fail:" + result.second.take(160)),
+                            screenHash = "",
+                            changed = false,
+                            ok = false,
+                        ),
+                    )
+                }
+                val snap = tracker.snapshot()
                 val body = JSONObject()
                     .put("failedStep", i + 1)
                     .put("failedOp", op)
                     .put("reason", result.second)
                     .put("screenText", screenTexts(svc))
                     .put("steps", report)
+                    .put("errorCount", snap.errors)
+                    .put("repeats", snap.repeats)
+                    .put("unchangedStreak", snap.unchangedStreak)
                     .put("totalMs", SystemClock.uptimeMillis() - t0)
+                AppLogger.info(
+                    TAG,
+                    "seq STEP_FAILED at step ${i + 1} ($op): ${result.second.take(120)} | ${tracker.countersLine()}",
+                )
                 return errData(args, "STEP_FAILED", "step ${i + 1} ($op) failed: ${result.second}", body)
             }
-            // [m-20270101-001] Stall detection: only action steps feed it.
+            // [m-20270102-004] P1-2 Stall detection: only action steps feed it.
             // Observation steps (waitText / assertText / assertGone / sleep)
             // neither reset nor advance the counter, so a slow load is never
             // mistaken for a stall.
-            if (op == "tapText" || op == "tapFingerprint" || op == "inputText") {
+            if (op in StallTracker.ACTION_OPS) {
                 when (val sig = screenSig(svc)) {
                     is ScreenSig.Blind -> {
                         val body = JSONObject()
@@ -1666,24 +1721,75 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
                     is ScreenSig.Ok -> {
                         val changed = prevSig == null || sig.hash != prevSig
                         prevSig = sig.hash
-                        if (tracker.observe(changed)) {
-                            val body = JSONObject()
-                                .put("failedStep", i + 1)
-                                .put("failedOp", op)
-                                .put("reason", "screen unchanged after $stallK consecutive action steps")
-                                .put("screenText", screenTexts(svc))
-                                .put("steps", report)
-                                .put("stallK", stallK)
-                                .put("nodeCount", sig.nodeCount)
-                                .put("totalMs", SystemClock.uptimeMillis() - t0)
-                            A11yScreenHealth.recordStalled(
-                                svc.foregroundPackage().first.orEmpty().ifBlank { startPkg },
-                            )
-                            AppLogger.info(TAG, "seq STALLED at step ${i + 1} ($op): screen unchanged after $stallK action steps")
-                            return errData(args, "STALLED", "step ${i + 1} ($op): stalled — screen unchanged after $stallK action steps", body)
+                        val verdict = tracker.observe(
+                            StallTracker.Step(
+                                actionHash = StallTracker.hash(seqActionSignature(op, step)),
+                                resultHash = StallTracker.hash(seqResultSignature(result)),
+                                screenHash = sig.hash,
+                                changed = changed,
+                                ok = true,
+                            ),
+                        )
+                        when (verdict) {
+                            StallTracker.Verdict.OK -> Unit
+                            StallTracker.Verdict.WARN -> {
+                                // 第 2 次重复：只警告不中断（给换招机会），记进结果。
+                                val snap = tracker.snapshot()
+                                stallWarnings.put(
+                                    JSONObject()
+                                        .put("step", i + 1)
+                                        .put("op", op)
+                                        .put("repeats", snap.repeats)
+                                        .put("message", "repeated action with unchanged screen — consider switching tactics"),
+                                )
+                                AppLogger.info(
+                                    TAG,
+                                    "seq STALL_WARN at step ${i + 1} ($op): repeated action with unchanged screen | ${tracker.countersLine()}",
+                                )
+                            }
+                            StallTracker.Verdict.STALLED -> {
+                                val snap = tracker.snapshot()
+                                val body = JSONObject()
+                                    .put("failedStep", i + 1)
+                                    .put("failedOp", op)
+                                    .put("reason", "same action repeated ${snap.repeats} times with unchanged screen (warn at $stallWarnAt, stop at $stallStopAt)")
+                                    .put("screenText", screenTexts(svc))
+                                    .put("steps", report)
+                                    .put("stallWarn", stallWarnAt)
+                                    .put("stallStop", stallStopAt)
+                                    .put("stallK", stallStopAt)
+                                    .put("repeats", snap.repeats)
+                                    .put("unchangedStreak", snap.unchangedStreak)
+                                    .put("errorCount", snap.errors)
+                                    .put("warnings", snap.warnings)
+                                    .put("stallWarnings", stallWarnings)
+                                    .put("nodeCount", sig.nodeCount)
+                                    .put("totalMs", SystemClock.uptimeMillis() - t0)
+                                A11yScreenHealth.recordStalled(
+                                    svc.foregroundPackage().first.orEmpty().ifBlank { startPkg },
+                                )
+                                AppLogger.info(
+                                    TAG,
+                                    "seq STALLED at step ${i + 1} ($op): same action repeated ${snap.repeats} times with unchanged screen | ${tracker.countersLine()}",
+                                )
+                                return errData(args, "STALLED", "step ${i + 1} ($op): stalled — same action repeated ${snap.repeats} times with unchanged screen", body)
+                            }
                         }
                     }
-                    ScreenSig.Unknown -> { /* Cannot observe: judge nothing this step. */ }
+                    ScreenSig.Unknown -> {
+                        // Cannot observe: repeat judgement needs a screen hash, so skip
+                        // repeats for this step but keep counting unchanged steps.
+                        tracker.observe(
+                            StallTracker.Step(
+                                actionHash = StallTracker.hash(seqActionSignature(op, step)),
+                                resultHash = StallTracker.hash(seqResultSignature(result)),
+                                screenHash = "",
+                                changed = prevSig == null,
+                                ok = true,
+                                screenKnown = false,
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -1703,13 +1809,51 @@ Action groups (tap/input/scroll/gesture/dialog) return `changed` and
             val fingerprint = (endSig as? ScreenSig.Ok)?.hash
             A11yPlanStore.record(context, name, startPkg, steps, fingerprint, totalMs)
         }
-        return ok(args, JSONObject()
+        val done = JSONObject()
             .put("stepCount", steps.length())
             .put("steps", report)
             .put("totalMs", totalMs)
             .put("replayed", replayedPlan != null)
             .put("planId", replayedPlan?.id ?: JSONObject.NULL)
-            .put("goal", if (name.isNotEmpty()) name else JSONObject.NULL))
+            .put("goal", if (name.isNotEmpty()) name else JSONObject.NULL)
+        if (stallWarnings.length() > 0) done.put("stallWarnings", stallWarnings)
+        val snap = tracker.snapshot()
+        if (snap.repeats > 0 || snap.unchangedStreak > 0 || snap.errors > 0 || snap.warnings > 0) {
+            done.put(
+                "stallCounters",
+                JSONObject()
+                    .put("repeats", snap.repeats)
+                    .put("unchangedStreak", snap.unchangedStreak)
+                    .put("errors", snap.errors)
+                    .put("warnings", snap.warnings),
+            )
+        }
+        if (stallExemptReason != null) done.put("stallExempt", stallExemptReason)
+        return ok(args, done)
+    }
+
+    /** [m-20270102-004] P1-2：一次动作步骤的规范化签名（op + 参数，决定「是不是同一个动作」）。 */
+    private fun seqActionSignature(op: String, step: JSONObject?): String = buildString {
+        append(op)
+        if (step != null) {
+            for (key in listOf("text", "fingerprint", "node", "contains", "append", "ordinal", "via")) {
+                if (step.has(key)) append('|').append(key).append('=').append(step.opt(key).toString())
+            }
+        }
+    }
+
+    /**
+     * [m-20270102-004] P1-2：一步动作的结果签名（成败 + 结果详情，去掉 settleMs
+     * 这类每次都不同的耗时字段）。两个签名都相同的连续步骤才算「重复动作」。
+     */
+    private fun seqResultSignature(result: Pair<Boolean, String>): String {
+        val raw = result.second
+        val normalized = runCatching {
+            val o = JSONObject(raw)
+            o.optJSONObject("data")?.remove("settleMs")
+            o.toString()
+        }.getOrDefault(raw)
+        return (if (result.first) "ok:" else "fail:") + normalized.take(400)
     }
 
     private fun runSeqStep(svc: MinisAccessibilityService, op: String, step: JSONObject): Pair<Boolean, String> {
