@@ -309,6 +309,12 @@ internal object MorningBriefFetcher {
     /**
      * 跨类别去重：同一件事常同时出现在滚动新闻和专频里（兜底源是滚动流，
      * 「特朗普再施压古巴」既在国内又在国际）。专频优先，滚动流靠后。
+     *
+     * 但去重不能把某个类别整段清空：2027-01-02 实测中新网兜底源的
+     * scroll-news.xml（国内）与 world.xml（国际）头条完全相同（前 6 条一致），
+     * 国内条目全被当成重复项后 news.domestic 整个键消失，晨报里「国内新闻」
+     * 整段不播。所以某类去重后为空时保留它抓到的原始条目——宁可跨类重复
+     * 一条标题，也不能让一整段新闻凭空消失。
      */
     internal fun dedupeAcrossCategories(
         domestic: List<NewsSearchTool.NewsItem>?,
@@ -318,8 +324,10 @@ internal object MorningBriefFetcher {
         val seen = HashSet<String>()
         fun take(items: List<NewsSearchTool.NewsItem>?): List<NewsSearchTool.NewsItem>? {
             if (items == null) return null
-            val kept = items.filter { seen.add(normalizeTitle(it.title)) }
-            return kept.takeIf { it.isNotEmpty() }
+            val valid = items.filter { it.title.isNotBlank() }
+            if (valid.isEmpty()) return null
+            val kept = valid.filter { seen.add(normalizeTitle(it.title)) }
+            return kept.takeIf { it.isNotEmpty() } ?: valid
         }
         val i = take(intl)
         val f = take(finance)

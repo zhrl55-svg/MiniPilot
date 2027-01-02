@@ -259,12 +259,13 @@ class LocalActionVoiceConfirmer(context: Context) {
                     try {
                         reader.speakLocal(text)
                         if (reader.isSpeaking.value) {
-                            // Wait for the queue to drain. The cap is generous:
-                            // a full news readout is ~200 Chinese characters and
-                            // a slow voice can take close to a minute. Stopping
-                            // on timeout also resets the capsule state, so a
-                            // wedged engine cannot leave the speaker UI stuck.
-                            val finished = withTimeoutOrNull(ANNOUNCE_TIMEOUT_MS) {
+                            // Wait for the queue to drain. The cap scales with
+                            // the text: a fixed 60 s used to cut the morning
+                            // brief off at ~59 s (20 sentences x ~8.4 s on the
+                            // provider path needs ~170 s). Stopping on timeout
+                            // still resets the capsule state, so a wedged
+                            // engine cannot leave the speaker UI stuck.
+                            val finished = withTimeoutOrNull(announceTimeoutMs(text)) {
                                 reader.isSpeaking.first { !it }
                             } != null
                             if (!finished) reader.stop()
@@ -554,8 +555,29 @@ class LocalActionVoiceConfirmer(context: Context) {
         /** 播报上限：确认提示最多二十来秒，失控时也要把麦克风还回去。 */
         private const val TTS_TIMEOUT_MS = 20_000L
 
-        /** 结果播报上限：摘要比确认提示长，念完前不能把播放器掐掉。 */
-        private const val ANNOUNCE_TIMEOUT_MS = 60_000L
+        /**
+         * 结果播报的最短等待上限：短回复沿用原来的 60s。
+         *
+         * 旧实现固定 60s，晨报约 20 句、provider TTS 实测 ~8.4s/句（合成+播放），
+         * 念完要 170s 以上，于是每天在 60s 处被 `reader.stop()` 掐断
+         * （日志 `abandon (released)`），只念出前三分之一。现在上限随字数增长。
+         */
+        private const val ANNOUNCE_MIN_TIMEOUT_MS = 60_000L
+        private const val ANNOUNCE_TIMEOUT_BASE_MS = 10_000L
+
+        /** 每字预算，与 ReadAloudPlayer.speakViaSystem 的单句预算（600ms/字）同量级。 */
+        private const val ANNOUNCE_TIMEOUT_PER_CHAR_MS = 600L
+
+        /** 失控引擎的回收上限：15 分钟。 */
+        private const val ANNOUNCE_TIMEOUT_MAX_MS = 15 * 60_000L
+
+        /**
+         * 播报等待上限：10s + 600ms/字，夹在 [60s, 15min]。
+         * 930 字的晨报约 9.5 分钟上限（实际约 3 分钟），短播报仍是 60s。
+         */
+        internal fun announceTimeoutMs(text: String): Long =
+            (ANNOUNCE_TIMEOUT_BASE_MS + text.length * ANNOUNCE_TIMEOUT_PER_CHAR_MS)
+                .coerceIn(ANNOUNCE_MIN_TIMEOUT_MS, ANNOUNCE_TIMEOUT_MAX_MS)
 
         /** 播报提示后的聆听窗口：一句话足够；超时后主动 stop 转写。 */
         // 3.5s, not 5s: the on-device engine only emits its final after

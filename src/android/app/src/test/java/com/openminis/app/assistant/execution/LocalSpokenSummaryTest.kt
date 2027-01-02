@@ -185,7 +185,7 @@ class LocalSpokenSummaryTest {
     }
 
     @Test
-    fun `morning brief speaks the whole answer up to its longer cap`() {
+    fun `morning brief speaks the whole answer without truncating`() {
         val long = "早".repeat(700)
         assertEquals(
             long,
@@ -197,7 +197,12 @@ class LocalSpokenSummaryTest {
                 success = true,
             ),
         )
-        assertEquals(800, LocalSpokenSummary.forCapability("morning_brief", "play", "", "早".repeat(900), true).length)
+        // 2027-01-02 现场：930 字晨报被旧的 800 字上限从数字中间劈开，「美股」整段丢失。
+        val fullBrief = "早".repeat(900) + "美股：道琼斯 42000.00（+0.50%）。"
+        assertEquals(
+            fullBrief,
+            LocalSpokenSummary.forCapability("morning_brief", "play", "", fullBrief, true),
+        )
         assertEquals("", LocalSpokenSummary.forCapability("morning_brief", "play", "", "早报", false))
     }
 

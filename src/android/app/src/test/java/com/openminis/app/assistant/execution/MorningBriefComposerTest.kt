@@ -171,7 +171,7 @@ class MorningBriefComposerTest {
     }
 
     @Test
-    fun `reminders come before news so the 800 char speech cap keeps them`() {
+    fun `reminders come before news`() {
         val title = "这是一个相当长的新闻标题用于把播报稿撑到八百字以上第"
         val manyNews = (1..6).joinToString(",") { "{\"title\":\"${title}${it}条超过三十字长度测试\"}" }
         val big = """
@@ -187,7 +187,7 @@ class MorningBriefComposerTest {
             "reminders must precede news",
             text.indexOf("今日提醒事项") < text.indexOf("国内新闻"),
         )
-        assertTrue(text.take(800).contains("重要提醒：交电费今天截止"))
+        assertTrue(text.indexOf("重要提醒：交电费今天截止") < text.indexOf("国内新闻"))
     }
 
     @Test

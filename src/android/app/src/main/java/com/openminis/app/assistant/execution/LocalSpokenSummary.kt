@@ -18,7 +18,6 @@ import org.json.JSONObject
 object LocalSpokenSummary {
 
     private const val MAX_CHARS = 220
-    private const val MORNING_BRIEF_MAX_CHARS = 800
 
     private val ARRAY_KEYS = listOf(
         "items", "notes", "reminders", "notifications", "events", "contacts",
@@ -72,14 +71,15 @@ object LocalSpokenSummary {
             } else {
                 ""
             }
-            // [morning-digest] 晨报正文本身就是播报稿，整段念（上限 800，见下）。
-            "morning_brief" -> answer
+            // [morning-digest] 晨报正文本身就是播报稿，整段念、不截断：稿子由
+            // MorningBriefComposer 按段限量生成（每段最多 3 条），旧上限 800 字
+            // 会把 930 字的晨报从数字中间劈开，「美股」整段丢掉。
+            "morning_brief" -> return answer.trim()
             // 晚安问候语本身就是要播报的文本。
             "good_night" -> answer
             else -> ""
         }
-        val cap = if (capability == "morning_brief") MORNING_BRIEF_MAX_CHARS else MAX_CHARS
-        return text.trim().take(cap)
+        return text.trim().take(MAX_CHARS)
     }
 
     /** Summary for a non-life tool executed through ChatViewModel.executeTool. */

@@ -110,9 +110,39 @@ class MorningBriefNewsFallbackTest {
     fun `titles differing only in whitespace count as the same story`() {
         val a = item("超级工厂助力中国绿色能源装备丰富全球供给")
         val b = item("超级工厂助力中国绿色能源 装备丰富全球供给")
-        // 专频优先：国际先收，国内那条被当成同一件事去掉。
+        // 专频优先：国际先收，国内那条被当成同一件事去掉；但国内不能因此整段为空，
+        // 保留原始条目（宁可跨类重复一条标题）。
         val (d, i, _) = MorningBriefFetcher.dedupeAcrossCategories(listOf(a), listOf(b), null)
+        assertEquals(listOf(a.title), d!!.map { it.title })
+        assertEquals(listOf(b.title), i!!.map { it.title })
+    }
+
+    @Test
+    fun `domestic is never wiped when its feed collides with intl`() {
+        // 2027-01-02 现场：中新网 scroll-news.xml（国内兜底）与 world.xml（国际兜底）
+        // 前 6 条完全相同，按 intl→finance→domestic 去重后 domestic 为空，
+        // news.domestic 整个键消失。国内抓到过就必须留在结果里。
+        val a = item("特朗普宣布对伊朗发动新一轮打击")
+        val b = item("委内瑞拉总统称已做好准备")
+        val c = item("日本本州岛附近发生地震")
+        val (d, i, f) = MorningBriefFetcher.dedupeAcrossCategories(
+            listOf(a, b, c),
+            listOf(a, b, c),
+            null,
+        )
+        assertEquals(listOf(a.title, b.title, c.title), d!!.map { it.title })
+        assertEquals(listOf(a.title, b.title, c.title), i!!.map { it.title })
+        assertNull(f)
+    }
+
+    @Test
+    fun `blank titles are ignored so a category with only junk stays absent`() {
+        val (d, i, _) = MorningBriefFetcher.dedupeAcrossCategories(
+            listOf(item("   ")),
+            listOf(item("正常标题")),
+            null,
+        )
         assertNull(d)
-        assertEquals(1, i!!.size)
+        assertEquals(listOf("正常标题"), i!!.map { it.title })
     }
 }
